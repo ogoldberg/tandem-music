@@ -134,7 +134,7 @@ export function moodById(id) {
 const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt", "weren't", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "won't", "wont", "can't", "cant", "shouldn't", "less", "nothing", "nor", "neither"]);
 // The words heard, in the order the description says them, each once.
 const inOrder = words => [...new Set([...words].sort((a, b) => a.at - b.at).map(w => w.word))];
-// What ends a clause, and with it a negation's reach.
+// What ends a clause, and with it a phrase or a negation's reach.
 const CLAUSE_END = /[,.;:!?\n\u2014\u2013]|\s-\s/;
 // A word of the description matches a listed word when it is that word, or (for a listed word of six letters or more,
 // a stem such as "melanchol") starts with it, or is it with one of these endings: "fun" matches "funny" but not
@@ -173,6 +173,7 @@ export function readMood(text) {
     const parts = w.trim().split(" ");
     for (let i = 0; i + parts.length <= tokens.length; i++) {
       if (!parts.every((x, k) => tokens[i + k].word === x && !used.has(i + k))) continue;
+      if (parts.length > 1 && CLAUSE_END.test(plain.slice(tokens[i].end, tokens[i + parts.length - 1].at))) continue;
       parts.forEach((_, k) => used.add(i + k));
       if (!turned(i)) note(m, w.trim(), tokens[i].at);
     }

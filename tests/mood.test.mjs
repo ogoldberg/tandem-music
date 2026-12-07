@@ -62,6 +62,11 @@ test("a short listed word matches itself and its endings, not a longer word that
   assert.equal(readMood("I made a window"), null);
 });
 
+test("listed phrases stay within a clause and accept a hyphen or space between words", () => {
+  for (const text of ["not bitter, sweet", "Not bitter. Sweet."]) assert.equal(readMood(text)?.mood.id, "tender", text);
+  for (const text of ["bitter-sweet", "bitter sweet"]) assert.equal(readMood(text)?.mood.id, "bittersweet", text);
+});
+
 test("the feeling named most wins, a tie goes to the first, and happy with sad is bittersweet", () => {
   assert.equal(readMood("angry, furious, a little sad").mood.id, "angry");
   assert.equal(readMood("calm then angry").mood.id, "calm");

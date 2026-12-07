@@ -9,7 +9,7 @@ import { detectKey, readChords, generateHarmony } from "./harmony.js";
 import { grooveHits, barsToCover } from "./beats.js";
 import { barOrigin, speedChange } from "./bars.js";
 import { genreChanges, harmonyStyle } from "./genre.js";
-import { moodChanges, cleanShape } from "./mood.js";
+import { moodChanges, cleanShape, MOOD_IDS } from "./mood.js";
 
 const clampPitch = m => Math.max(36, Math.min(96, m));
 
@@ -97,6 +97,16 @@ export function applyActions(project, actions, { key = null, problems = [], bars
     try { run(project, a, { key, bars, reports }); ran++; } catch (e) { problems.push({ type: a.type, message: e.message }); }
   }
   return ran;
+}
+
+// Make it feel accepts one feeling from chat. Other actions are only for Ask Tandem.
+export function feelingActions(actions) {
+  for (const a of Array.isArray(actions) ? actions : []) {
+    if (a?.type !== "set_feel" || !MOOD_IDS.includes(a.feeling)) continue;
+    try { cleanShape(a); } catch { continue; }
+    return [a];
+  }
+  return [];
 }
 
 export const MAX_SUMMARY_CHORDS = 256;

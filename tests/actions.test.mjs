@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { HANDLERS, applyActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
+import { HANDLERS, applyActions, feelingActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
 import { CHORD_QUALITIES, generateHarmony, readChords, chordName } from "../harmony.js";
 import { KEY_NAMES } from "../contour.js";
 import { GROOVES, grooveHits } from "../beats.js";
@@ -23,6 +23,16 @@ test("actions.js runs exactly the actions actions.json declares", () => {
     assert.ok(a.summary.startsWith(a.name + " "), a.name);
     assert.ok(a.description && a.params && a.parts, a.name);
   }
+});
+
+test("Make it feel takes only the first valid feeling from a reply", () => {
+  const tempo = { type: "set_tempo", bpm: 80 };
+  const calm = { type: "set_feel", feeling: "calm", room: 0.6 };
+  assert.deepEqual(feelingActions([tempo]), []);
+  assert.deepEqual(feelingActions([
+    tempo, null, { type: "set_feel", feeling: "unknown" }, { ...calm, beat: "unknown" },
+    calm, { type: "set_feel", feeling: "joyful" },
+  ]), [calm]);
 });
 
 test("each handler changes the project as the chat always has", () => {

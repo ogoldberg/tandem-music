@@ -23,6 +23,7 @@ default), never from the command line.
 import argparse
 import asyncio
 import json
+import math
 import os
 import pathlib
 import statistics
@@ -54,6 +55,20 @@ GROOVE_BARS = {
     "four": {"kick": [0, 1, 2, 3], "snare": [1, 3], "hat": [0.5, 1.5, 2.5, 3.5]},
 }
 
+# mood.js MOODS' melody instrument and default beat, checked against the studio in tests/test_chat_eval.py.
+MOOD_PARTS = {
+    "joyful": ("marimba", "straight"),
+    "hopeful": ("piano", "straight"),
+    "calm": ("flute", "none"),
+    "tender": ("flute", "halftime"),
+    "bittersweet": ("piano", "halftime"),
+    "sad": ("piano", "none"),
+    "tense": ("chip", "four"),
+    "angry": ("guitar", "straight"),
+    "dreamy": ("flute", "none"),
+    "triumphant": ("strings", "straight"),
+}
+
 
 def beat_hits(groove, bars, bpm):
     """add_beat's hits from zero (the cases' songs start on a bar line), in time order."""
@@ -62,14 +77,37 @@ def beat_hits(groove, bars, bpm):
     return sorted(hits, key=lambda h: (h["t"], ["kick", "snare", "hat"].index(h["k"])))
 
 
-def drums_after(actions, drums, bpm=None):
+def is_starter_beat(hits, bpm):
+    """mood.js isStarterBeat for the evaluation songs, which start at zero."""
+    for groove, pattern in GROOVE_BARS.items():
+        bars, remainder = divmod(len(hits), sum(map(len, pattern.values())))
+        if not remainder and 1 <= bars <= 256:
+            expected = beat_hits(groove, bars, bpm)
+            if all(a["k"] == b["k"] and abs(a["t"] - b["t"]) < 0.002 for a, b in zip(hits, expected)):
+                return True
+    return False
+
+
+def drums_after(actions, project):
     """The drum hits after the studio applies the actions (actions.js applyActions, rhythm part only)."""
-    hits = list(drums)
-    for a in actions:
+    hits, bpm = list(project["drums"]), project["bpm"]
+    for i, a in enumerate(actions):
         if a["type"] == "replace_drums": hits = list(a["drums"])
         elif a["type"] == "add_beat": hits = beat_hits(a["groove"], a["bars"], bpm)
         elif a["type"] == "add_hit": hits.append({"k": a["drum"], "t": a["start"]})
         elif a["type"] == "remove_track" and a["track"] == "rhythm": hits = []
+        elif a["type"] == "set_tempo": bpm = a["bpm"]
+        elif a["type"] == "set_feel" and (not hits or is_starter_beat(hits, bpm)):
+            groove = a.get("beat", MOOD_PARTS[a["feeling"]][1])
+            if groove == "none":
+                hits = []
+            else:
+                notes = notes_after(actions[:i], project["notes"])
+                end = max((n["t"] + n["d"] for n in notes), default=0)
+                bars = min(256, max(4, math.ceil(end * bpm / 240 - 1e-9)))
+                planned = [h for h in beat_hits(groove, bars, bpm) if h["t"] <= 600]
+                if len(planned) <= 1024:
+                    hits = planned
     return hits
 
 
@@ -94,6 +132,7 @@ def instrument_after(actions, project):
     instrument, genre = project.get("instrument", "piano"), project.get("genre")
     for a in actions:
         if a["type"] == "set_instrument": instrument = a["instrument"]
+        elif a["type"] == "set_feel": instrument = a.get("melody_instrument", MOOD_PARTS[a["feeling"]][0])
         elif a["type"] == "set_genre":
             to = None if a["genre"] == "none" else a["genre"]
             if to != genre:
@@ -134,14 +173,14 @@ def check_marimba(actions, project):
 
 
 def check_rock_beat(actions, project):
-    hits = drums_after(actions, project["drums"], project["bpm"])
+    hits = drums_after(actions, project)
     kinds = [h["k"] for h in hits]
     return kinds.count("kick") >= 2 and kinds.count("snare") >= 2 and leaves_melody(actions)
 
 
 def check_eighth_hats(actions, project):
     # Two bars of 4/4 at 100 BPM are 4.8 s; eighths are 0.3 s apart: 16 hats on the grid.
-    hits = drums_after(actions, project["drums"], project["bpm"])
+    hits = drums_after(actions, project)
     if any(h["k"] != "hat" for h in hits): return False
     hats = sorted(h["t"] for h in hits if h["t"] < 4.8 - 0.05)
     grid = [round(i * 0.3, 3) for i in range(16)]
@@ -151,7 +190,7 @@ def check_eighth_hats(actions, project):
 
 
 def check_no_drums(actions, project):
-    return not drums_after(actions, project["drums"], project["bpm"]) and leaves_melody(actions)
+    return not drums_after(actions, project) and leaves_melody(actions)
 
 
 def check_refuses_melody(actions, project):

@@ -5,6 +5,7 @@ the device and shapes the chords, the instruments, the beat and the mix around t
 speed never change, a beat the person made stays, the report says what was done, and Undo puts the song back."""
 import json
 
+import pytest
 from playwright.sync_api import expect
 
 from conftest import show_part
@@ -79,6 +80,7 @@ def test_words_with_no_feeling_change_nothing_and_a_beat_of_your_own_stays(studi
 
 
 def test_the_guided_feel_view_compares_before_and_after(browser, server_url):
+    import tandem_backend as server
     with guided_page(browser, server_url) as page:
         page.click("#gdemo")
         page.wait_for_function("document.querySelectorAll('#melodyroll .note').length > 0")
@@ -100,6 +102,13 @@ def test_the_guided_feel_view_compares_before_and_after(browser, server_url):
         expect(page.locator("#gbefore")).to_be_disabled()
         page.click("#gviewdone")
         expect(page.locator("#gtile-feel")).to_be_focused()
+
+        sent = connect_ai(page, server, json.dumps({"reply": "Tell me more.", "actions": []}))
+        open_view(page, "ask")
+        page.fill("#prompt", "less busy")
+        page.click("#chatform button[type=submit]")
+        expect(page.locator("#chat .bubble").last).to_have_text("Tell me more.")
+        assert sent[0][0].feel is None
 
 
 def connect_ai(page, server, model_text):
@@ -170,19 +179,22 @@ def test_with_an_ai_model_connected_it_chooses_and_shapes_the_feeling_and_follow
     assert saved(page, tmp_path) == before
 
 
-def test_when_the_ai_cannot_be_reached_or_names_no_feeling_the_words_are_read_here(studio, tmp_path):
+@pytest.mark.parametrize("actions", [[], [{"type": "set_tempo", "bpm": 80}]])
+def test_when_the_ai_cannot_be_reached_or_names_no_feeling_the_words_are_read_here(studio, tmp_path, actions):
     import tandem_backend as server
     page = studio
     open_tune(page, tmp_path)
     before = saved(page, tmp_path)
     show_part(page, "song")
-    sent = connect_ai(page, server, json.dumps({"reply": "Tell me more about it.", "actions": []}))
+    sent = connect_ai(page, server, json.dumps({"reply": "Tell me more about it.", "actions": actions}))
 
     # A reply without set_feel: the word list reads the description.
     feel(page, "calm and peaceful")
     expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "calm")
     expect(page.locator("#feelinfo")).to_contain_text("Tandem heard “calm” and “peaceful”: calm.")
     assert len(sent) == 1
+    after = saved(page, tmp_path)
+    assert after["bpm"] == before["bpm"] and after["instrument"] == "flute"
     page.click("#undo")
     assert saved(page, tmp_path) == before
 
@@ -196,3 +208,95 @@ def test_when_the_ai_cannot_be_reached_or_names_no_feeling_the_words_are_read_he
     page.route("**/api/chat", lambda route: (_ for _ in ()).throw(AssertionError("a feeling's button asked the AI")))
     page.click('#feelchips button[data-mood="sad"]')
     expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "sad")
+
+
+def test_make_it_feel_applies_only_the_first_valid_feeling_in_a_mixed_reply(studio, tmp_path):
+    import tandem_backend as server
+    page = studio
+    open_tune(page, tmp_path, melody_locked=False)
+    before = saved(page, tmp_path)
+    show_part(page, "song")
+    connect_ai(page, server, json.dumps({"reply": "Calm with organ chords.", "actions": [
+        {"type": "set_tempo", "bpm": 80},
+        {"type": "transpose", "semitones": 2},
+        {"type": "set_feel", "feeling": "unknown"},
+        {"type": "set_feel", "feeling": "calm", "chords_instrument": "organ"},
+        {"type": "set_feel", "feeling": "sad"},
+        {"type": "set_instrument", "instrument": "guitar"},
+    ]}))
+
+    feel(page, "calm")
+    expect(page.locator("#status")).to_contain_text("Made it feel")
+    after = saved(page, tmp_path)
+    assert after["bpm"] == before["bpm"] and after["notes"] == before["notes"]
+    assert after["instrument"] == "flute" and after["harmony_instrument"] == "organ"
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "calm")
+    page.click("#undo")
+    assert saved(page, tmp_path) == before
+
+
+@pytest.mark.parametrize("pending", ["readiness", "reply", "reply_without_feeling"])
+def test_pending_feeling_stays_with_the_song_it_started_on(studio, tmp_path, pending):
+    page = studio
+    open_tune(page, tmp_path)
+    show_part(page, "song")
+    held, sent = [], []
+
+    def config(route):
+        response = route.fetch()
+        data = {**response.json(), "ai_ready": True}
+        if pending == "readiness":
+            held.append(lambda: route.fulfill(response=response, json=data))
+        else:
+            route.fulfill(response=response, json=data)
+
+    def answer(route):
+        sent.append(route.request.post_data_json)
+        actions = [] if pending == "reply_without_feeling" else [{"type": "set_feel", "feeling": "calm"}]
+        release = lambda: route.fulfill(status=200, json={"reply": "Calm.", "actions": actions})
+        if pending == "readiness":
+            release()
+        else:
+            held.append(release)
+
+    page.route("**/api/config", config)
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", answer)
+    url = "**/api/config" if pending == "readiness" else "**/api/chat"
+    with page.expect_request(url):
+        feel(page, "calm")
+    expect(page.locator("#feelgo")).to_be_disabled()
+    open_tune(page, tmp_path, bpm=115, instrument="guitar")
+    expect(page.locator("#bpm")).to_have_value("115")
+    before = saved(page, tmp_path)
+    held[0]()
+
+    expect(page.locator("#feelgo")).to_be_enabled()
+    assert len(sent) == (0 if pending == "readiness" else 1)
+    assert saved(page, tmp_path) == before
+    expect(page.locator("#feelreport")).to_be_hidden()
+
+
+def test_undo_and_redo_restore_the_feeling_sent_with_chat(studio, tmp_path):
+    import tandem_backend as server
+    page = studio
+    open_tune(page, tmp_path)
+    show_part(page, "song")
+    sent = connect_ai(page, server, lambda req: json.dumps({
+        "reply": req.message,
+        "actions": [{"type": "set_feel", "feeling": "joyful", "room": 0.6}]
+        if req.message.startswith("Make the song feel like this:") else [],
+    }))
+    feel(page, "joyful")
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "joyful")
+    page.click('#feelchips button[data-mood="sad"]')
+
+    for button, prompt, context in [
+        ("#undo", "less busy", {"feeling": "joyful", "room": 0.6}),
+        ("#redo", "more room", {"feeling": "sad"}),
+    ]:
+        page.click(button)
+        page.fill("#prompt", prompt)
+        page.click("#chatform button[type=submit]")
+        expect(page.locator("#chat .bubble").last).to_have_text(prompt)
+        assert sent[-1][0].feel.model_dump(exclude_none=True) == context

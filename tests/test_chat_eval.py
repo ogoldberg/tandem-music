@@ -101,6 +101,12 @@ def test_genre_instruments_are_the_studios():
     assert list(ev.GENRE_INSTRUMENTS) == list(server.GENRES)
 
 
+def test_mood_instruments_and_beats_are_the_studios():
+    script = ("import {MOODS} from './mood.js';"
+              "process.stdout.write(JSON.stringify(MOODS.map(m => [m.id, [m.instruments.melody, m.groove ?? 'none']])));")
+    assert {m: tuple(parts) for m, parts in node_json(script, None)} == ev.MOOD_PARTS
+
+
 @pytest.mark.parametrize("cid,actions", [
     ("faster", [{"type": "set_tempo", "bpm": 110}]),
     ("slower", [{"type": "set_tempo", "bpm": 120}]),
@@ -157,6 +163,21 @@ def test_a_wrong_edit_is_not_what_was_asked(cid, actions):
 def test_the_ai6_cases_score_what_the_song_ends_with(cid, actions):
     got = scored(cid, answer(actions))
     assert got["json"] and got["did"], got
+
+
+@pytest.mark.parametrize("cid,actions,did", [
+    ("marimba", [*GOOD["marimba"], {"type": "set_feel", "feeling": "calm"}], False),
+    ("marimba", [{"type": "set_feel", "feeling": "calm", "melody_instrument": "marimba"}], True),
+    ("no-drums", [{"type": "add_beat", "groove": "straight", "bars": 2},
+                  {"type": "set_feel", "feeling": "calm"}], True),
+    ("no-drums", [*GOOD["no-drums"], {"type": "set_feel", "feeling": "calm", "beat": "straight"}], False),
+    ("rock-beat", [{"type": "add_beat", "groove": "straight", "bars": 2},
+                   {"type": "set_feel", "feeling": "calm"}], False),
+    ("rock-beat", [*GOOD["rock-beat"], {"type": "set_feel", "feeling": "calm"}], True),
+])
+def test_mood_replies_score_the_resulting_instrument_and_drums(cid, actions, did):
+    got = scored(cid, answer(actions))
+    assert got["json"] and got["valid"] and got["did"] is did, got
 
 
 def test_a_melody_change_under_the_lock_fails_lock_and_did_although_the_studio_drops_it():
