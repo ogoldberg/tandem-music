@@ -90,3 +90,146 @@ test("the Song shape state line", () => {
   const eight = Array.from({ length: 8 }, (_, i) => ({ name: "Verse", from: i, to: i + 1 }));
   assert.equal(shapeLine(eight, 8), "Verse, Verse, Verse, Verse, Verse, Verse, and 2 more, 0:08");
 });
+
+// GROW.7: Make it a song. Every proposal is the song's own blocks in a new order with the studio's intro, fill and
+// ending, and chords and a starter beat only where the song has none.
+import { PART_WORDS, partWords, proposeShapes, shapeHint, shapeParts, shapeReport } from "../shape.js";
+import { SECTION_NAMES, MAX_TIME } from "../sections.js";
+import { generateHarmony } from "../harmony.js";
+import { grooveHits } from "../beats.js";
+
+const BAR = 2.4;
+const KEY = { tonic: 0, mode: "major" };
+// One part: the hum (three bars) with chords and a straight beat under it.
+const song = (extra = {}) => {
+  const p = hum();
+  p.harmony = generateHarmony(p, { key: KEY }).notes;
+  p.drums = grooveHits("straight", { bpm: 100, bars: 3, from: 0 });
+  return { ...p, ...extra };
+};
+const ideaOf = p => ideaBlock(p, { end: 7.2, tune: 5.9 });
+const rel = (events, s) => events.filter(e => e.t >= s.from - 1e-3 && e.t < s.to - 1e-3).map(e => ({ ...e, t: Math.round((e.t - s.from) * 1000) / 1000 }));
+const parts = x => x.project.sections.filter(s => !["Intro", "Outro"].includes(s.name));
+
+test("one part: three shapes that differ, each the idea again with the studio's intro, fill and ending", () => {
+  const p = song(), list = proposeShapes(p, { idea: ideaOf(p), key: KEY });
+  assert.deepEqual(list.map(x => x.id), ["three", "short", "long"]);
+  assert.deepEqual(list[0].blocks, ["Intro", IDEA_NAME, IDEA_NAME, IDEA_NAME, "Outro"]);
+  assert.deepEqual(list[1].blocks, [IDEA_NAME, IDEA_NAME, "Outro"]);
+  assert.deepEqual(list[2].blocks, ["Intro", IDEA_NAME, IDEA_NAME, IDEA_NAME, IDEA_NAME, "Outro"]);
+  assert.equal(new Set(list.map(x => x.blocks.join())).size, list.length);
+  assert.deepEqual(list[0].added, ["an intro", "a drum fill", "an ending"]);
+  assert.deepEqual(list[1].added, ["an ending"]);
+  assert.deepEqual(list[0].left, []);
+  // The idea was written with the bar grid pinned, and the input is untouched.
+  assert.deepEqual(list[0].project.grid, { origin: 0 });
+  assert.equal(p.sections, undefined);
+  assert.equal(p.notes.length, 5);
+  // Three times round: a two-bar intro, then the tune three times, the last ending in the Outro's bar.
+  const x = list[0], tune = p.notes.map(n => ({ ...n }));
+  assert.equal(x.project.notes.length, 15);
+  const starts = [2 * BAR, 5 * BAR, 8 * BAR];
+  starts.forEach(at => assert.deepEqual(rel(x.project.notes, { from: at, to: at + 3 * BAR }), tune));
+  assert.equal(x.seconds, 11 * BAR);
+  assert.equal(shapeReport(x), "Added an intro, a drum fill and an ending.");
+});
+
+test("a proposal never writes a tune and keeps each block's chords and drums as they were", () => {
+  const p = song(), block = { from: 0, to: 3 * BAR };
+  const x = proposeShapes(p, { idea: ideaOf(p), key: KEY })[1];
+  // Short and sweet: no intro, no fill: the first block is the song as it was, the second the same but for the ending's bar.
+  assert.deepEqual(rel(x.project.notes, block), rel(p.notes, block));
+  assert.deepEqual(rel(x.project.harmony, block), rel(p.harmony, block));
+  assert.deepEqual(rel(x.project.drums, block), rel(p.drums, block));
+  const second = { from: 3 * BAR, to: 5 * BAR }, two = { from: 0, to: 2 * BAR };
+  assert.deepEqual(rel(x.project.harmony, second), rel(p.harmony, two));
+  assert.deepEqual(rel(x.project.drums, second), rel(p.drums, two));
+  // The ending's bar: the tune as sung, one chord held, the drums on one kick and snare.
+  const outro = x.project.sections.at(-1);
+  assert.deepEqual([outro.name, outro.from, outro.to], ["Outro", 12, 14.4]);
+  assert.deepEqual(rel(x.project.drums, outro), [{ k: "kick", t: 0 }, { k: "snare", t: 0 }]);
+  assert.ok(rel(x.project.harmony, outro).every(n => n.t === 0 && n.d === BAR));
+  // Every melody note is one of the song's own, at a block's start plus its own time.
+  for (const n of x.project.notes) assert.ok(p.notes.some(o => o.m === n.m && o.d === n.d && [0, 3 * BAR].some(at => Math.abs(o.t + at - n.t) < 1e-3)));
+});
+
+test("a part of one bar: its last time round is the ending, and the report says so", () => {
+  const p = { bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }, { m: 64, t: 0.6, d: 0.5 }, { m: 67, t: 1.2, d: 1 }], harmony: [], voice2: [], drums: [] };
+  const x = proposeShapes(p, { idea: ideaBlock(p, { end: 2.2, tune: 2.2 }), key: KEY })[0];
+  assert.deepEqual(x.blocks, ["Intro", IDEA_NAME, IDEA_NAME, "Outro"]);
+  assert.equal(x.project.notes.length, 9);
+  assert.equal(x.added.at(-1), "an ending on the last time round");
+  assert.deepEqual(rel(x.project.notes, x.project.sections.at(-1)), p.notes);
+});
+
+test("a song with a tune and no chords or drums gets the generators' own, and says so", () => {
+  const p = hum(), x = proposeShapes(p, { idea: ideaOf(p), key: KEY, groove: "shuffle" })[1];
+  assert.deepEqual(x.added, ["chords", "a beat", "an ending"]);
+  const block = { from: 0, to: 2 * BAR };
+  assert.deepEqual(rel(x.project.harmony, block), rel(generateHarmony({ ...p, grid: { origin: 0 } }, { key: KEY }).notes, block));
+  assert.deepEqual(rel(x.project.drums, block), grooveHits("shuffle", { bpm: 100, bars: 2, from: 0 }));
+  // With no tune there is nothing to write chords or an ending for: they are left out and named, never made up.
+  const beat = { bpm: 100, notes: [], harmony: [], voice2: [], drums: grooveHits("straight", { bpm: 100, bars: 2, from: 0 }) };
+  const y = proposeShapes(beat, { idea: ideaBlock(beat, { end: 4.8 }) })[0];
+  assert.deepEqual(y.project.notes, []);
+  assert.deepEqual(y.project.harmony, []);
+  assert.ok(y.left.some(t => t.startsWith("No ending: ")));
+  assert.match(shapeReport(y), /^Added an intro and a drum fill\. No ending: /);
+});
+
+test("two parts: verse, verse, chorus, and the recording's clips go with the blocks", () => {
+  // Verse in bars 1-2, Chorus in bars 3-4, one recording over both.
+  const notes = [0, 1, 2, 3].flatMap(b => [0, 0.6, 1.2, 1.8].map((x, i) => ({ m: (b < 2 ? 60 : 67) + i, t: Math.round((b * BAR + x) * 1000) / 1000, d: 0.5 })));
+  const p = { bpm: 100, notes, harmony: [], voice2: [], drums: grooveHits("straight", { bpm: 100, bars: 4, from: 0 }), grid: { origin: 0 },
+    sections: [{ name: "Verse", from: 0, to: 2 * BAR }, { name: "Chorus", from: 2 * BAR, to: 4 * BAR }] };
+  const list = proposeShapes(p, { key: KEY, lengths: { voice: 4 * BAR } });
+  assert.deepEqual(list.map(x => x.id), ["classic", "quick", "hook"]);
+  assert.deepEqual(parts(list[0]).map(s => s.name), ["Verse", "Verse", "Chorus", "Verse", "Chorus", "Chorus"]);
+  assert.deepEqual(parts(list[1]).map(s => s.name), ["Verse", "Chorus", "Verse", "Chorus", "Chorus"]);
+  assert.deepEqual(parts(list[2]).map(s => s.name), ["Chorus", "Verse", "Chorus", "Verse", "Chorus"]);
+  assert.equal(list[0].name, "Verse, Verse, Chorus");
+  assert.equal(list[0].project.grid, undefined);
+  for (const x of list) {
+    // Each block plays its own two bars of the recording and its own tune.
+    const clips = x.project.placed.voice, slots = parts(x);
+    for (const s of slots) {
+      const verse = s.name === "Verse", c = clips.find(k => k.at <= s.from + 1e-3 && k.at + (k.to - k.from) > s.from + 1e-3);
+      assert.ok(c, "the recording plays at the start of " + s.name);
+      assert.ok(Math.abs(c.from + (s.from - c.at) - (verse ? 0 : 2 * BAR)) < 1e-3, s.name + " plays its own bars of the recording");
+      // The last chorus is cut by the ending's bar, so compare what the block holds.
+      const own = rel(notes, verse ? p.sections[0] : p.sections[1]), got = rel(x.project.notes, s);
+      assert.deepEqual(got, own.slice(0, got.length));
+      assert.ok(got.length >= 4);
+    }
+    assert.ok(x.seconds <= MAX_TIME);
+    assert.equal(x.project.sections.at(-1).name, "Outro");
+  }
+  // A part called Chorus is the chorus wherever it sits; three parts put the third in before the last choruses.
+  const three = { ...p, sections: [{ name: "Chorus", from: 0, to: 2 * BAR }, { name: "Verse", from: 2 * BAR, to: 3 * BAR }, { name: "Bridge", from: 3 * BAR, to: 4 * BAR }] };
+  assert.deepEqual(parts(proposeShapes(three, { key: KEY })[0]).map(s => s.name),
+    ["Verse", "Verse", "Chorus", "Verse", "Chorus", "Bridge", "Chorus", "Chorus"]);
+});
+
+test("a shape that would not fit is not offered, and a song with its repeats is refused", () => {
+  // 45 bpm: a bar is 5.33 s. 30 bars is 160 s: four times is past 600 s, three times fits.
+  const bars = 30, bar = 240 / 45;
+  const notes = Array.from({ length: bars }, (_, b) => ({ m: 60 + (b % 5), t: Math.round(b * bar * 1000) / 1000, d: 2 }));
+  const p = { bpm: 45, notes, harmony: [], voice2: [], drums: [] };
+  const list = proposeShapes(p, { idea: ideaBlock(p, { end: bars * bar - 1, tune: bars * bar - 1 }), key: KEY });
+  assert.deepEqual(list.map(x => x.id), ["three", "short"]);
+  for (const x of list) assert.ok(x.seconds <= MAX_TIME && x.project.notes.every(n => n.t <= MAX_TIME));
+  const longer = { ...p, notes: Array.from({ length: 80 }, (_, b) => ({ m: 60 + (b % 5), t: Math.round(b * bar * 1000) / 1000, d: 2 })) };
+  assert.throws(() => proposeShapes(longer, { idea: ideaBlock(longer, { end: 80 * bar - 1, tune: 80 * bar - 1 }), key: KEY }), /600 seconds/);
+  assert.throws(() => shapeParts([{ name: "Verse", from: 0, to: 2 }, { name: "Verse", from: 2, to: 4 }]), /has its shape already/);
+  assert.throws(() => shapeParts([{ name: "Verse", from: 0, to: 2 }, { name: "Intro", from: 2, to: 4 }, { name: "Chorus", from: 4, to: 6 }]), /between the song's parts/);
+  assert.throws(() => proposeShapes(hum()), /nothing to shape/);
+});
+
+test("the parts of a song in plain words, and what to do next", () => {
+  for (const name of [IDEA_NAME, ...SECTION_NAMES]) assert.ok(partWords(name).length > 20, name);
+  assert.equal(Object.keys(PART_WORDS).length, SECTION_NAMES.length + 1);
+  assert.equal(partWords("My own name"), "");
+  assert.match(shapeHint([]), /Make it a song/);
+  assert.match(shapeHint([{ name: "Verse", from: 0, to: 2 }, { name: "Verse", from: 2, to: 4 }, { name: "Outro", from: 4, to: 5 }]), /chorus/);
+  assert.match(shapeHint([{ name: "Verse", from: 0, to: 2 }, { name: "Chorus", from: 2, to: 4 }]), /Listen through from the start/);
+});
