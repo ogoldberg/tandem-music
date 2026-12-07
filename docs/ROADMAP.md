@@ -713,6 +713,16 @@ The person describes the emotion they want the song to evoke, and Tandem helps t
   - **Depends:** SONG.1, MOOD.3
   - With a section chosen (Song shape), the feeling shapes only that section's chords and beat, so a verse can be tender and the chorus triumphant.
   - **Acceptance:** Node tests that nothing outside the section changes; an e2e test.
+- [ ] **MOOD.5** Score real models on choosing a feeling
+  - **Depends:** MOOD.2, AI.1 or AI.4
+  - MOOD.2 was tested only with canned replies. Add `tools/chat-eval` cases: descriptions with no listed word ("a rainy Sunday with nobody home", "the last day of school"), a follow-up with the `Feel:` line ("darker", "less busy"), and requests that must not use `set_feel`; score that the feeling is a sensible one, the shape is valid, and the melody and tempo are left alone. Record the results in docs/TESTING.md.
+  - **Acceptance:** `tests/test_chat_eval.py` covers the new cases with a mocked model; a results table for at least one real model.
+- [ ] **MOOD.6** Reading the words without a model: what the 2026-12-07 review left
+  - From the independent review of PR #181 (P3s, not fixed): a negation reaches only two words ("I don't want it sad" and "not at all sad" read as sad); a verb of wanting counts as a feeling ("I'd love a sad song" reads as bittersweet); the report stays on screen after Undo. The model path does not have the first two.
+  - **Acceptance:** Node tests for each reading; an e2e test that Undo clears or marks the report.
+- [ ] **MOOD.7** Check the tablet layout with the Make it feel group in the Ask Tandem panel
+  - On 2026-12-07 a local full e2e run failed `e2e/test_studio_layout.py::test_at_tablet_width_the_shortcuts_fold_so_the_tracks_show` (a panel ended 12 px below the 768 px height) while CI passed it on the same commits. The local Chromium was a different build from the one the tests pin, so it may be the environment; not confirmed.
+  - **Acceptance:** the test passes on a second machine with the pinned Chromium, or the layout is fixed.
 
 ### 9g. The band room: a long conversation in words and sounds (operator idea, 2026-12-07)
 "Imagine how a group of musicians makes a song together and communicates about what they want in the studio. It's all verbal with mouth sounds or instrumental examples. Our users should be able to have long running exchanges with the AI like that." Design: `docs/design/tandem-band-room.md` (a proposal; nothing is built, and its five "Decisions for the operator" are open). Order: JAM.1 and JAM.2 first, then JAM.3, JAM.4, JAM.5 and JAM.6, JAM.7 after SPEECH.1, JAM.8 alongside.
@@ -788,4 +798,4 @@ The person describes the emotion they want the song to evoke, and Tandem helps t
 - Added simple detected vocal target note +/- controls; VOX.3 replaced them with a visual pitch-contour editor.
 
 ## Decisions still open
-Default model for conversation (AI.5) and provider choice for generation; license audits for distribution; audio quality targets and sample library; monetization/hosting tier; whether Tandem will be distributed commercially, which decides the model weights it may ship (LIC.1). Decided in ADR-012: a native Mac app with its own local backend comes next, and a DAW plugin or a C++ audio engine such as Tracktion Engine is not planned. The account model, cloud storage and offline strategy were decided in ADR-011 (local-first, no accounts, the user's own storage and keys).
+Default model for conversation (AI.5) and provider choice for generation; license audits for distribution; audio quality targets and sample library; monetization/hosting tier; whether Tandem will be distributed commercially, which decides the model weights it may ship (LIC.1). Decided in ADR-012: a native Mac app with its own local backend comes next, and a DAW plugin or a C++ audio engine such as Tracktion Engine is not planned. Make it feel (MOOD.1, MOOD.2; listed under each task's Open line): the ten feelings and their word lists, that a feeling never changes the speed, that it is not kept in the project, that it replaces chords changed by hand, and that the model may set the drums' level and the voice's room (ADR-019). The band room (section 9g): the five decisions at the end of `docs/design/tandem-band-room.md` (whether audio ever goes to the model, proposals by default, where the conversation lives, what the session notes hold, the task names). The account model, cloud storage and offline strategy were decided in ADR-011 (local-first, no accounts, the user's own storage and keys).
