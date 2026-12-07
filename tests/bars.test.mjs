@@ -237,3 +237,35 @@ test("a first note a little off the beat the rest agree on still starts bar 1 (H
   const pickupTune = [{ m: 60, t: 1.0, d: 0.2 }, ...[0, 1, 2, 3, 4, 5, 6, 7].map(b => ({ m: 62, t: +(1.3 + b * beat).toFixed(3), d: 0.5 }))];
   assert.ok(Math.abs(barOrigin({ bpm: 100, notes: pickupTune, drums: [] }) - 1.3) < 1e-6);
 });
+
+test("a first note just after a beat that falls before zero: the studio's bars are as before, only the score starts there (HUM.2)", async () => {
+  const { scoreOrigin, fromBarLine } = await import("../bars.js");
+  const { generateHarmony } = await import("../harmony.js");
+  const { ideaBlock, withIdea } = await import("../shape.js");
+  const { repeatSection, addIntro } = await import("../sections.js");
+  const { grooveHits } = await import("../beats.js");
+  // At 100 bpm the later notes agree on a beat at -0.07 s, and the first note, at zero, is on it.
+  const p = { bpm: 100, notes: [0, 0.53, 1.13, 1.73].map((t, i) => ({ t, m: [60, 62, 64, 65][i], d: 0.4 })), drums: [], voice2: [] };
+  // The studio has no bar line before zero: bar 1 is on the first later note on the beat, not a bar after the tune.
+  assert.ok(Math.abs(barOrigin(p) - 0.53) < 1e-6, `the studio's bar 1 starts at ${barOrigin(p)}`);
+  const made = generateHarmony(p, { key: { tonic: 0, mode: "major" } });
+  assert.ok(Math.abs(made.chords[0].t - 0.53) < 1e-6);
+  const song = { ...p, harmony: made.notes };
+  const end = Math.max(...[...song.notes, ...song.harmony].map(n => n.t + n.d));
+  // The starter beat starts under the tune, Play it again repeats melody notes, and Add intro finds the chords.
+  const beat = grooveHits("straight", { bpm: 100, bars: 4, from: barOrigin(song) });
+  assert.ok(beat[0].t < 1.73, `the beat starts at ${beat[0].t}`);
+  const again = repeatSection({ ...song, ...withIdea(song, ideaBlock(song, { end })) }, 0, {});
+  assert.ok(again.notes.length > song.notes.length, "Play it again repeats melody notes");
+  assert.ok(addIntro(song, { bars: 1 }).harmony.length > song.harmony.length, "Add intro adds chords");
+  // The score counts from the beat just before zero, so the first note is on the first beat of bar 1.
+  assert.ok(Math.abs(scoreOrigin(p) + 0.07) < 1e-6, `the score's bar 1 starts at ${scoreOrigin(p)}`);
+  const moved = fromBarLine(p);
+  assert.ok(Math.abs(moved.offset + 0.07) < 1e-6);
+  assert.ok(Math.abs(moved.project.notes[0].t - 0.07) < 1e-6);
+  assert.ok(Math.abs(moved.project.notes[1].t - 0.6) < 1e-6);
+  // Elsewhere the two are the same line.
+  const late = { bpm: 100, notes: [0, 2, 4, 6, 8, 9, 10, 11, 12].map((b, i) => ({ m: 60, t: i ? +(b * 0.6 + 0.07).toFixed(3) : 0, d: 0.5 })), drums: [] };
+  assert.equal(scoreOrigin(late), barOrigin(late));
+  assert.equal(scoreOrigin({ bpm: 100, grid: { origin: 1.2 }, notes: p.notes }), 1.2);
+});

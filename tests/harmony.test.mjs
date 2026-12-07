@@ -485,15 +485,3 @@ test("each genre gives its own progressions (HARM.4)", () => {
   const iiV = names.filter(n => { const r = tuneHarmony(n, "jazz").chords.map(c => c.roman); return r.some((x, i) => x === "ii" && r[i + 1] === "V"); });
   assert.ok(iiV.length >= 4, `jazz ii-V only on ${iiV}`);
 });
-
-test("HUM.2: a first bar line just before zero still gets chords, the first from zero", () => {
-  // At 100 bpm the later notes agree on a beat at -0.07 s: the first note is on it, so bar 1 starts there.
-  const p = { bpm: 100, notes: [0, 0.53, 1.13, 1.73].map((t, i) => ({ t, m: [60, 62, 64, 65][i], d: 0.4 })) };
-  for (const style of ["chords", "bass"]) {
-    const made = generateHarmony(p, { style, key: { tonic: 0, mode: "major" } });
-    assert.ok(made.notes.length);
-    assert.equal(made.chords[0].t, 0);
-    assert.ok(made.notes.every(n => n.t >= 0 && n.d > 0));
-    assert.ok(Math.abs(made.chords.reduce((sum, c) => sum + c.d, 0) - 2.33) < 0.002, "the chords end on the bar line at 2.33 s");
-  }
-});
