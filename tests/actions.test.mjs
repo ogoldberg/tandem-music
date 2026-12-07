@@ -8,6 +8,10 @@ import { CHORD_QUALITIES, generateHarmony, readChords, chordName } from "../harm
 import { KEY_NAMES } from "../contour.js";
 import { GROOVES, grooveHits } from "../beats.js";
 import { GENRE_IDS, genreChanges, harmonyStyle } from "../genre.js";
+import { MOODS, MOOD_IDS, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
+import { VOICINGS, RHYTHMS, BASS_PATTERNS } from "../genre.js";
+import { INSTRUMENTS } from "../voices.js";
+import { channel } from "../mixer.js";
 
 const registry = JSON.parse(readFileSync(new URL("../actions.json", import.meta.url), "utf8"));
 const backend = readFileSync(new URL("../tandem_backend.py", import.meta.url), "utf8");
@@ -225,4 +229,64 @@ test("an action that cannot run on this song is skipped with its reason and chan
   applyActions(q, [{ type: "add_beat", groove: "straight", bars: 4 }], { problems });
   assert.equal(problems.length, 2);
   assert.deepEqual(q.drums, [{ k: "kick", t: 0 }]);
+});
+
+// MOOD.2: set_feel, the chat's way to Make it feel.
+test("the server's feelings and set_feel's choices are the studio's", () => {
+  const block = backend.match(/^FEELINGS=\{\n([\s\S]*?)\n\}/m);
+  assert.ok(block, "FEELINGS found in tandem_backend.py");
+  assert.deepEqual([...block[1].matchAll(/^\s+"([a-z]+)":/gm)].map(m => m[1]), MOOD_IDS);
+  assert.match(backend, /"\$FEELINGS":FEELING_IDS,"\$BEAT_CHOICES":\("none",\)\+GROOVES/);
+  const spec = registry.actions.find(a => a.name === "set_feel");
+  assert.deepEqual(Object.keys(spec.params), ["feeling", ...SHAPE_FIELDS]);
+  assert.ok(!spec.params.feeling.optional && SHAPE_FIELDS.every(f => spec.params[f].optional === true));
+  assert.deepEqual(spec.params.chords.values, [...VOICINGS]);
+  assert.deepEqual(spec.params.strum.values, Object.keys(RHYTHMS));
+  assert.deepEqual(spec.params.bass.values, [...BASS_PATTERNS]);
+  assert.deepEqual([spec.params.melody_instrument.values, spec.params.chords_instrument.values, spec.params.beat.values], ["$INSTRUMENTS", "$INSTRUMENTS", "$BEAT_CHOICES"]);
+  assert.deepEqual([spec.params.drums_level.min, spec.params.drums_level.max, spec.params.room.min, spec.params.room.max], [-30, 6, 0, 1]);
+  // Every value the server lets through is one cleanShape takes.
+  for (const v of spec.params.chords.values) cleanShape({ chords: v });
+  for (const v of BEAT_CHOICES) cleanShape({ beat: v });
+  for (const v of INSTRUMENTS) cleanShape({ melody_instrument: v, chords_instrument: v });
+  // The server's Feel line model names the same fields.
+  const made = backend.match(/^class FeelMade\(BaseModel\):([\s\S]*?)\n(?=class |\S)/m);
+  assert.deepEqual([...made[1].matchAll(/^    ([a-z_]+): /gm)].map(m => m[1]), ["feeling", ...SHAPE_FIELDS]);
+  assert.equal(MOODS.length, 10);
+});
+
+test("set_feel makes what Make it feel makes, shaped as asked, and reports it", () => {
+  const p = { ...song(), drums: [] }, before = structuredClone(p), reports = [];
+  const key = { tonic: 0, mode: "major" };
+  assert.equal(applyActions(p, [{ type: "set_feel", feeling: "tender" }], { key, bars: 6, reports }), 1);
+  const plain = moodChanges(before, "tender", { key, bars: 6, from: 0 });
+  assert.deepEqual(p, { ...before, ...plain.changes });
+  assert.deepEqual(p.notes, before.notes);
+  assert.equal(p.bpm, before.bpm);
+  assert.deepEqual(reports, [{ type: "set_feel", feeling: "tender", shape: null, report: plain.report }]);
+  // Shaped: the choices replace the feeling's own, and the report carries the cleaned shape for the Feel line.
+  const q = structuredClone(before), shaped = [];
+  applyActions(q, [{ type: "set_feel", feeling: "sad", beat: "halftime", room: 0.2, chords: "seventh", chords_instrument: "organ" }], { key, bars: 4, reports: shaped });
+  const want = moodChanges(before, "sad", { key, bars: 4, from: 0, shape: { beat: "halftime", room: 0.2, chords: "seventh", chords_instrument: "organ" } });
+  assert.deepEqual(q, { ...before, ...want.changes });
+  assert.deepEqual(q.drums, grooveHits("halftime", { bpm: 100, bars: 4 }));
+  assert.equal(q.harmony_instrument, "organ");
+  assert.equal(channel(q, "voice").room, 0.2);
+  assert.deepEqual(shaped[0].shape, { chords: "seventh", chords_instrument: "organ", beat: "halftime", room: 0.2 });
+  // Without bars from the studio the beat covers the song.
+  const r = structuredClone(before);
+  applyActions(r, [{ type: "set_feel", feeling: "joyful" }]);
+  assert.ok(r.drums.length > 0 && r.drums.at(-1).t >= before.notes.at(-1).t - 2.4);
+  // The person's own beat stays.
+  const own = song(), ownDrums = structuredClone(own.drums);
+  applyActions(own, [{ type: "set_feel", feeling: "angry" }]);
+  assert.deepEqual(own.drums, ownDrums);
+});
+
+test("a set_feel the studio cannot run changes nothing and says why", () => {
+  const p = song(), before = structuredClone(p), problems = [], reports = [];
+  assert.equal(applyActions(p, [{ type: "set_feel", feeling: "grumpy" }, { type: "set_feel", feeling: "sad", beat: "cowbell" }], { problems, reports }), 0);
+  assert.deepEqual(p, before);
+  assert.deepEqual(problems.map(x => x.type), ["set_feel", "set_feel"]);
+  assert.deepEqual(reports, []);
 });

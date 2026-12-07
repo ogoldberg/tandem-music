@@ -6,9 +6,10 @@
 // does not store: the key and the chords part's chords. AI.6: generate_harmony, add_beat and set_genre
 // run the studio's own generators; the model never writes the harmony's notes.
 import { detectKey, readChords, generateHarmony } from "./harmony.js";
-import { grooveHits } from "./beats.js";
+import { grooveHits, barsToCover } from "./beats.js";
 import { barOrigin, speedChange } from "./bars.js";
 import { genreChanges, harmonyStyle } from "./genre.js";
+import { moodChanges, cleanShape } from "./mood.js";
 
 const clampPitch = m => Math.max(36, Math.min(96, m));
 
@@ -69,18 +70,31 @@ export const HANDLERS = Object.freeze({
     const to = a.genre === "none" ? null : a.genre;
     if ((p.genre ?? null) !== to) Object.assign(p, genreChanges(to));
   },
+  // MOOD.2: Make it feel, with the feeling the model chose and the shape it gave it (mood.js moodChanges). bars is
+  // how long a starter beat is (the studio's Starter beat length), else as long as the notes; what was done is pushed
+  // to `reports` for the studio to show.
+  set_feel(p, a, { key = null, bars = null, reports = [] } = {}) {
+    const { type, feeling, ...shape } = a;
+    const from = barOrigin({ bpm: p.bpm, notes: p.notes, drums: [], harmony: p.harmony, voice2: p.voice2, grid: p.grid ?? null });
+    const end = Math.max(0, ...[p.notes, p.harmony, p.voice2].flatMap(list => (list ?? []).map(n => n.t + n.d)));
+    const { changes, report } = moodChanges(p, feeling, { key, bars: bars ?? barsToCover(end, p.bpm), from, shape });
+    if (changes.harmony) fitsChat(changes.harmony, "chords");
+    if (changes.drums) fitsChat(changes.drums, "beat");
+    Object.assign(p, changes);
+    reports.push({ type, feeling, shape: cleanShape(shape), report });
+  },
 });
 
 // Runs the server's validated actions in order; an action this studio does not know is skipped, and one that
 // cannot run on this song (chords without a melody) is skipped with its reason pushed to `problems`, leaving the
 // project as the earlier actions left it. context.key is the key the studio's key menu chose (null: the melody's).
 // Returns how many ran.
-export function applyActions(project, actions, { key = null, problems = [] } = {}) {
+export function applyActions(project, actions, { key = null, problems = [], bars = null, reports = [] } = {}) {
   let ran = 0;
   for (const a of Array.isArray(actions) ? actions : []) {
     const run = a && Object.hasOwn(HANDLERS, a.type) ? HANDLERS[a.type] : null;
     if (!run) continue;
-    try { run(project, a, { key }); ran++; } catch (e) { problems.push({ type: a.type, message: e.message }); }
+    try { run(project, a, { key, bars, reports }); ran++; } catch (e) { problems.push({ type: a.type, message: e.message }); }
   }
   return ran;
 }

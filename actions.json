@@ -1,5 +1,5 @@
 {
-  "about": "AI.7: the studio actions the chat's model may ask for, each declared once. tandem_backend.py builds the system prompt's action list, the validation (normalize_actions) and melody lock from it; actions.js runs each one in the studio. A Node test and a pytest check all three agree with this file. Param kinds: int and number are clamped to min..max; choice must be one of values (\"$INSTRUMENTS\" is voices.js INSTRUMENTS, \"$DRUMS\" kick, snare, hat, \"$GROOVES\" beats.js GROOVES ids, \"$GENRE_CHOICES\" none and genre.js GENRES ids) or the action is dropped; list keeps at most max items, each an object of item fields, an item whose choice field is not allowed is left out, and any other bad value drops the action. parts are the project parts an action changes; an object maps one param's value to its parts. Melody lock (ADR-004) drops every action that changes the melody part.",
+  "about": "AI.7: the studio actions the chat's model may ask for, each declared once. tandem_backend.py builds the system prompt's action list, the validation (normalize_actions) and melody lock from it; actions.js runs each one in the studio. A Node test and a pytest check all three agree with this file. Param kinds: int and number are clamped to min..max; choice must be one of values (\"$INSTRUMENTS\" is voices.js INSTRUMENTS, \"$DRUMS\" kick, snare, hat, \"$GROOVES\" beats.js GROOVES ids, \"$GENRE_CHOICES\" none and genre.js GENRES ids, \"$FEELINGS\" mood.js MOOD_IDS, \"$BEAT_CHOICES\" none and beats.js GROOVES ids) or the action is dropped; a param marked optional may be left out, and a bad value for it leaves only that param out; list keeps at most max items, each an object of item fields, an item whose choice field is not allowed is left out, and any other bad value drops the action. parts are the project parts an action changes; an object maps one param's value to its parts. Melody lock (ADR-004) drops every action that changes the melody part.",
   "locked_parts": ["melody"],
   "actions": [
     {
@@ -108,6 +108,24 @@
       "params": {"genre": {"kind": "choice", "values": "$GENRE_CHOICES"}},
       "parts": ["genre", "instrument", "harmony_instrument"],
       "example": {"genre": "jazz"}
+    },
+    {
+      "name": "set_feel",
+      "summary": "set_feel (feeling FEELING_NAMES; and, each optional, chords triad, seventh, power or open, strum bar, half or beats, bass rootfifth, roots, walk, octaves or held, melody_instrument and chords_instrument (an instrument above), beat none or a groove above, drums_level -30..6 in dB, room 0..1 on the voice: Tandem makes the chords, the sounds, the beat and the mix around the melody suit the feeling)",
+      "description": "Make the arrangement around the melody suit a feeling (mood.js moodChanges), as Make it feel does: the chords written again in the feeling's way in the song's key, the melody's and chords' instruments, a starter beat or none (a beat the person made stays), the drums' level and the room on the voice. The feeling gives the chord leaning; the optional params shape the rest. Never changes the melody's notes or the tempo.",
+      "params": {
+        "feeling": {"kind": "choice", "values": "$FEELINGS"},
+        "chords": {"kind": "choice", "values": ["triad", "seventh", "power", "open"], "optional": true},
+        "strum": {"kind": "choice", "values": ["bar", "half", "beats"], "optional": true},
+        "bass": {"kind": "choice", "values": ["rootfifth", "roots", "walk", "octaves", "held"], "optional": true},
+        "melody_instrument": {"kind": "choice", "values": "$INSTRUMENTS", "optional": true},
+        "chords_instrument": {"kind": "choice", "values": "$INSTRUMENTS", "optional": true},
+        "beat": {"kind": "choice", "values": "$BEAT_CHOICES", "optional": true},
+        "drums_level": {"kind": "number", "min": -30, "max": 6, "optional": true},
+        "room": {"kind": "number", "min": 0, "max": 1, "optional": true}
+      },
+      "parts": ["harmony", "harmony_instrument", "instrument", "drums", "mix"],
+      "example": {"feeling": "bittersweet", "beat": "halftime", "room": 0.3}
     }
   ]
 }

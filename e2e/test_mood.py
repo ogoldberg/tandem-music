@@ -1,4 +1,6 @@
-"""MOOD.1: Make it feel. The person says in their own words how the song should feel; Tandem reads a feeling from the words on
+"""MOOD.1 and MOOD.2: Make it feel. With an AI model connected the description goes to the chat and its set_feel action
+chooses and shapes the feeling (the model's text is canned here: e2e runs without provider credentials); without one:
+MOOD.1: Make it feel. The person says in their own words how the song should feel; Tandem reads a feeling from the words on
 the device and shapes the chords, the instruments, the beat and the mix around the tune in one edit. The melody's notes and the
 speed never change, a beat the person made stays, the report says what was done, and Undo puts the song back."""
 import json
@@ -98,3 +100,99 @@ def test_the_guided_feel_view_compares_before_and_after(browser, server_url):
         expect(page.locator("#gbefore")).to_be_disabled()
         page.click("#gviewdone")
         expect(page.locator("#gtile-feel")).to_be_focused()
+
+
+def connect_ai(page, server, model_text):
+    """Reports an AI model as connected and answers the chat with chat_plan(model_text) for the real request."""
+    sent = []
+
+    def config(route):
+        r = route.fetch()
+        route.fulfill(response=r, json={**r.json(), "ai_ready": True})
+
+    def answer(route):
+        req = server.ChatRequest.model_validate(json.loads(route.request.post_data))
+        sent.append((req, server.chat_messages(req)[-1]["content"]))
+        route.fulfill(status=200, json=server.chat_plan(model_text if isinstance(model_text, str) else model_text(req), req))
+    page.route("**/api/config", config)
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", answer)
+    return sent
+
+
+def test_with_an_ai_model_connected_it_chooses_and_shapes_the_feeling_and_follow_ups_know_it(studio, tmp_path):
+    import tandem_backend as server
+    page = studio
+    open_tune(page, tmp_path)
+    before = saved(page, tmp_path)
+    show_part(page, "song")
+
+    def model(req):
+        if req.feel is None:
+            # The melody edit is dropped by the lock, the unknown beat by validation; the rest is the feeling.
+            return json.dumps({"reply": "A rainy Sunday with tea sounds wistful and close: bittersweet, with seventh chords.", "actions": [
+                {"type": "set_feel", "feeling": "bittersweet", "chords_instrument": "organ", "room": 0.5, "beat": "cowbell"},
+                {"type": "transpose", "semitones": -2}]})
+        return json.dumps({"reply": "Darker: no drums and more room.", "actions": [{"type": "set_feel", **{**req.feel.model_dump(exclude_none=True), "beat": "none", "room": 0.7}}]})
+    sent = connect_ai(page, server, model)
+
+    # No listed word names a feeling here: the word list alone would find nothing.
+    feel(page, "a rainy Sunday with tea, nobody home")
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "bittersweet")
+    expect(page.locator("#feelinfo")).to_contain_text("Tandem’s AI chose bittersweet, shaped for your words. A rainy Sunday with tea sounds wistful and close")
+    expect(page.locator("#status")).to_have_text("Made it feel bittersweet. Play to hear it; Undo puts the song back as it was.")
+    req, prompt = sent[0]
+    assert req.message == "Make the song feel like this: a rainy Sunday with tea, nobody home" and req.feel is None
+    assert "Feel: " not in prompt
+    lines = dict(report(page))
+    assert lines["chords"] == "Chords in C major: seventh chords struck twice a bar, on organ"
+    assert lines["beat"] == "A half-time beat, played softly"
+    after = saved(page, tmp_path)
+    assert after["notes"] == TUNE and after["bpm"] == 100, "the melody and the speed are the person's"
+    assert after["harmony_instrument"] == "organ" and after["drums"]
+    assert after["mix"] == {"drums": {"level": -8}, "voice": {"room": 0.5}}
+    expect(page.locator("#chat .bubble").last).to_contain_text("What Tandem did: Chords in C major")
+
+    # A follow-up in the chat: the request carries the feeling last made, and the reply shapes it again.
+    page.fill("#prompt", "darker")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#feelinfo")).to_contain_text("Darker: no drums and more room.")
+    req, prompt = sent[1]
+    assert req.feel.model_dump(exclude_none=True) == {"feeling": "bittersweet", "chords_instrument": "organ", "room": 0.5}
+    assert 'Feel: the arrangement was last made {"feeling":"bittersweet","chords_instrument":"organ","room":0.5} with set_feel.' in prompt
+    darker = saved(page, tmp_path)
+    assert darker["drums"] == [] and darker["mix"]["voice"] == {"room": 0.7} and darker["notes"] == TUNE
+
+    # Each is one Undo.
+    page.click("#undo")
+    assert saved(page, tmp_path) == after
+    page.click("#undo")
+    assert saved(page, tmp_path) == before
+
+
+def test_when_the_ai_cannot_be_reached_or_names_no_feeling_the_words_are_read_here(studio, tmp_path):
+    import tandem_backend as server
+    page = studio
+    open_tune(page, tmp_path)
+    before = saved(page, tmp_path)
+    show_part(page, "song")
+    sent = connect_ai(page, server, json.dumps({"reply": "Tell me more about it.", "actions": []}))
+
+    # A reply without set_feel: the word list reads the description.
+    feel(page, "calm and peaceful")
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "calm")
+    expect(page.locator("#feelinfo")).to_contain_text("Tandem heard “calm” and “peaceful”: calm.")
+    assert len(sent) == 1
+    page.click("#undo")
+    assert saved(page, tmp_path) == before
+
+    # The chat's answer cannot be read (an error answer would log a console error, which fails every e2e test): said in the chat, and the words are still read here. A feeling's own button never asks the AI.
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", lambda route: route.fulfill(status=200, content_type="application/json", body="not a reply"))
+    feel(page, "joyful")
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "joyful")
+    expect(page.locator("#chat .bubble").last).to_contain_text("Could not contact the AI")
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", lambda route: (_ for _ in ()).throw(AssertionError("a feeling's button asked the AI")))
+    page.click('#feelchips button[data-mood="sad"]')
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "sad")

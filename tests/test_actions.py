@@ -53,12 +53,33 @@ AI6_LIST = (", generate_harmony (style chords or bass: Tandem writes the chords 
             "set_genre (none, pop, rock, folk, jazz, hiphop, electronic: also sets the melody and chords instruments).")
 
 
+MOOD2_EXAMPLE = ',{"type":"set_feel","feeling":"bittersweet","beat":"halftime","room":0.3}]}'
+MOOD2_LIST = (", set_feel (feeling joyful, hopeful, calm, tender, bittersweet, sad, tense, angry, dreamy, triumphant; and, each optional, "
+              "chords triad, seventh, power or open, strum bar, half or beats, bass rootfifth, roots, walk, octaves or held, "
+              "melody_instrument and chords_instrument (an instrument above), beat none or a groove above, drums_level -30..6 in dB, "
+              "room 0..1 on the voice: Tandem makes the chords, the sounds, the beat and the mix around the melody suit the feeling).")
+MOOD2_SENTENCE = (" set_feel makes the arrangement around the melody suit a feeling: the studio writes the chords again in the feeling's way, "
+                  "sets the instruments, a starter beat or none, the drums' level and the room on the voice, and never the melody's notes or the tempo.")
+MOOD2_GUIDE = ('When the user says how the song should feel (a mood, an emotion, a scene or a memory), use set_feel: choose the feeling closest '
+               'to their words (' + "; ".join(k + ": " + v for k, v in server.FEELINGS.items()) + '), shape it with the optional settings only where '
+               'their words call for it, and say in the reply which feeling you heard in their words and why. For a follow-up such as "darker", '
+               '"less busy" or "more room", send set_feel again with the feeling and every setting to keep (the last one made is on the Feel line). '
+               'Change the tempo or the melody for a feeling only when asked. Explain what you did.')
+
+
 def test_the_prompt_is_as_before_but_for_ai6_and_the_lock_note_is_unchanged():
     want = (OLD_SYSTEM.replace('{"type":"remove_track","track":"rhythm"}]}', '{"type":"remove_track","track":"rhythm"}' + AI6_EXAMPLE, 1)
             .replace("replace_drums (drums array).", "replace_drums (drums array)" + AI6_LIST, 1)
             .replace(OLD_HARMONY_SENTENCE, AI6_SENTENCE, 1))
     assert want != OLD_SYSTEM and want.count("generate_harmony") == 4
-    assert server.SYSTEM == want
+    # MOOD.2 changed it in four more places: set_feel in the example reply and the action list, a sentence saying what
+    # it does, and how to answer a feeling in place of "For mood requests make tasteful specific edits".
+    made = (want.replace('{"type":"set_genre","genre":"jazz"}]}', '{"type":"set_genre","genre":"jazz"}' + MOOD2_EXAMPLE, 1)
+            .replace("also sets the melody and chords instruments).", "also sets the melody and chords instruments)" + MOOD2_LIST, 1)
+            .replace(" Never write harmony notes yourself:", MOOD2_SENTENCE + " Never write harmony notes yourself:", 1)
+            .replace("For mood requests make tasteful specific edits; explain what you did.", MOOD2_GUIDE, 1))
+    assert made != want and made.count("set_feel") == 5
+    assert server.SYSTEM == made
     assert server.MELODY_LOCK_NOTE == OLD_LOCK_NOTE
 
 
@@ -67,7 +88,7 @@ def test_the_prompt_lists_every_registry_action_and_each_example_validates_to_it
     names = [a["name"] for a in registry["actions"]]
     assert list(server.ACTIONS) == names and len(set(names)) == len(names)
     listed = server.SYSTEM.split("Valid action types: ", 1)[1].split("\n", 1)[0]
-    names_of = {"INSTRUMENT_NAMES": INSTRUMENTS, "GROOVE_NAMES": server.GROOVES, "GENRE_NAMES": server.GENRE_IDS}
+    names_of = {"INSTRUMENT_NAMES": INSTRUMENTS, "GROOVE_NAMES": server.GROOVES, "GENRE_NAMES": server.GENRE_IDS, "FEELING_NAMES": server.FEELING_IDS}
     want = ", ".join(a["summary"] for a in registry["actions"])
     for k, v in names_of.items():
         want = want.replace(k, ", ".join(v))
@@ -169,6 +190,53 @@ def test_ai6_actions_through_the_chat_endpoint_with_a_mocked_provider(client, mo
     r = run(client("POST", "/api/chat", json={"message": "and up a tone", "project": {**project, "melody_locked": False}}))
     assert r.status_code == 200 and r.json()["actions"][-1] == {"type": "transpose", "semitones": 2}
     assert r.json()["reply"] == "Chords, a beat and jazz."
+
+
+def test_mood2_set_feel_is_validated_from_the_registry_with_optional_settings():
+    assert server.FEELING_IDS == ("joyful", "hopeful", "calm", "tender", "bittersweet", "sad", "tense", "angry", "dreamy", "triumphant")
+    ok = [{"type": "set_feel", "feeling": f} for f in server.FEELING_IDS] + [
+        {"type": "set_feel", "feeling": "sad", "chords": "seventh", "strum": "half", "bass": "held", "melody_instrument": "flute",
+         "chords_instrument": "organ", "beat": "none", "drums_level": -12, "room": 0.4}] + [
+        {"type": "set_feel", "feeling": "calm", "beat": b} for b in ("none",) + server.GROOVES]
+    assert server.normalize_actions(ok) == ok
+    # An optional setting left out, null or not allowed leaves only that setting out; numbers are clamped.
+    assert server.normalize_actions([
+        {"type": "set_feel", "feeling": "sad", "beat": "cowbell", "room": 3, "chords": "seventh", "x": 1, "bass": None, "strum": ["bar"]},
+        {"type": "set_feel", "feeling": "angry", "drums_level": 40, "room": -1, "melody_instrument": "kazoo"},
+        {"type": "set_feel", "feeling": "calm", "drums_level": float("nan"), "room": "0.5"}]) == [
+        {"type": "set_feel", "feeling": "sad", "chords": "seventh", "room": 1},
+        {"type": "set_feel", "feeling": "angry", "drums_level": 6, "room": 0},
+        {"type": "set_feel", "feeling": "calm", "room": 0.5}]
+    # The feeling itself is required and must be one of the ten.
+    for bad in ({"type": "set_feel"}, {"type": "set_feel", "feeling": "grumpy"}, {"type": "set_feel", "feeling": "Sad"},
+                {"type": "set_feel", "feeling": None, "beat": "none"}, {"type": "set_feel", "feeling": ["sad"]}):
+        assert server.normalize_actions([bad]) == [], bad
+    # No other action has an optional param, so theirs are required as before.
+    registry = json.load(open("actions.json", encoding="utf-8"))
+    assert {a["name"] for a in registry["actions"] if any(p.get("optional") for p in a["params"].values())} == {"set_feel"}
+
+
+def test_mood2_melody_lock_keeps_set_feel_and_the_feel_line_goes_before_the_project(client, monkeypatch):
+    assert server.action_parts({"type": "set_feel", "feeling": "sad"}) == {"harmony", "harmony_instrument", "instrument", "drums", "mix"}
+    assert not server.touches_melody({"type": "set_feel", "feeling": "sad"})
+    seen = []
+    async def fake(messages, config=None):
+        seen.append(messages)
+        return json.dumps({"reply": "Rainy and slow: that is sad.", "actions": [
+            {"type": "set_feel", "feeling": "sad", "beat": "halftime", "room": 9, "chords": "jazz"}, {"type": "transpose", "semitones": -2}]})
+    monkeypatch.setattr(server, "invoke_llm", fake)
+    project = {"notes": [{"m": 60, "t": 0, "d": 1}], "drums": [], "melody_locked": True}
+    r = run(client("POST", "/api/chat", json={"message": "Make the song feel like this: a rainy Sunday", "project": project}))
+    assert r.status_code == 200
+    assert r.json()["actions"] == [{"type": "set_feel", "feeling": "sad", "beat": "halftime", "room": 1}]
+    assert "Feel: " not in seen[0][-1]["content"]
+    # The studio sends the feeling last made; the model reads it on the Feel line.
+    feel = {"feeling": "sad", "beat": "halftime", "room": 1}
+    r = run(client("POST", "/api/chat", json={"message": "darker", "project": project, "feel": feel}))
+    assert r.status_code == 200
+    assert 'Feel: the arrangement was last made {"feeling":"sad","beat":"halftime","room":1.0} with set_feel.\nCurrent project: ' in seen[1][-1]["content"]
+    for bad in ({"feeling": "grumpy"}, {"feeling": "sad", "beat": "cowbell"}, {"feeling": "sad", "room": 2}, {"beat": "none"}, {"feeling": "sad", "x": 1}):
+        assert run(client("POST", "/api/chat", json={"message": "darker", "project": project, "feel": bad})).status_code == 422, bad
 
 
 def test_a_drum_hit_that_is_not_an_object_drops_the_action_instead_of_failing_the_request(client, monkeypatch):

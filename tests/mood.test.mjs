@@ -1,7 +1,7 @@
 // MOOD.1: mood.js, a feeling read from a description and the arrangement made to suit it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MOODS, MOOD_IDS, MAX_DESCRIPTION, moodById, readMood, wordMatches, isStarterBeat, moodChanges, chordWords, checkMoods } from "../mood.js";
+import { MOODS, MOOD_IDS, MAX_DESCRIPTION, moodById, readMood, wordMatches, isStarterBeat, moodChanges, chordWords, checkMoods, cleanShape, shapeMood, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
 import { generateHarmony } from "../harmony.js";
 import { grooveHits, withFills } from "../beats.js";
 import { channel } from "../mixer.js";
@@ -118,7 +118,11 @@ test("the beat: a starter beat over no drums or Tandem's own, none for a quiet f
     const r = moodChanges(own, id, { bars: 4 });
     assert.ok(!("drums" in r.changes), id);
     assert.match(r.report[2].text, /^Your own beat stays as it is/);
+    assert.ok(!("mix" in r.changes) || r.changes.mix.drums === undefined, "its level stays too");
+    assert.match(r.report[3].text, /^Room on your voice/);
   }
+  // The chat's shape may still name a level for it.
+  assert.equal(channel({ ...own, ...moodChanges(own, "joyful", { bars: 4, shape: { drums_level: -12 } }).changes }, "drums").level, -12);
   const filled = { ...p, drums: withFills(grooveHits("straight", { bpm: 100, bars: 8 }), "build", { bpm: 100 }).drums };
   assert.ok(!isStarterBeat(filled.drums, { bpm: 100, from: 0 }));
   assert.ok(!isStarterBeat([], { bpm: 100 }));
@@ -139,4 +143,51 @@ test("the speed is said when it is outside the feeling's range, and never change
   assert.match(fast.report.at(-1).text, /^Sad songs are often 55 to 85 beats a minute; yours is 150\. Tandem leaves the speed to you/);
   assert.equal(fast.report.at(-1).part, "speed");
   assert.ok(slow.report.every(r => r.part !== "speed"));
+});
+
+test("hedge words name no feeling, more negations turn a word, and a phrase's words are not counted again", () => {
+  assert.equal(readMood("kind of angry").mood.id, "angry");
+  assert.equal(readMood("still sad").mood.id, "sad");
+  assert.equal(readMood("still angry").mood.id, "angry");
+  assert.equal(readMood("kind of sad").mood.id, "sad");
+  assert.equal(readMood("full of kindness").mood.id, "tender");
+  for (const text of ["it wasn't sad", "it doesn't feel angry", "didn't want sad"]) assert.equal(readMood(text), null, text);
+  // "bitter" alone is angry: counted again after the phrase, angry would have two words and win.
+  const r = readMood("bitter sweet, furious");
+  assert.equal(r.mood.id, "bittersweet");
+  assert.deepEqual(r.words, ["bitter sweet"]);
+});
+
+test("MOOD.2: a shape replaces the feeling's own choices, keeps its chord leaning, and refuses what is not listed", () => {
+  assert.equal(cleanShape(null), null);
+  assert.equal(cleanShape({}), null);
+  assert.deepEqual(cleanShape({ beat: "none", room: 0.33, drums_level: -7.3, other: 1 }), { beat: "none", drums_level: -7.5, room: 0.35 });
+  assert.deepEqual(Object.keys(cleanShape({ room: 0, beat: "four", bass: "held", strum: "bar", chords: "open", melody_instrument: "flute", chords_instrument: "strings", drums_level: 0 })), SHAPE_FIELDS);
+  assert.deepEqual(BEAT_CHOICES, ["none", "straight", "halftime", "shuffle", "four"]);
+  for (const bad of [{ beat: "cowbell" }, { room: 2 }, { drums_level: "loud" }, { chords: "jazz" }, { melody_instrument: "kazoo" }, []]) {
+    assert.throws(() => cleanShape(bad), JSON.stringify(bad));
+  }
+  const sad = moodById("sad"), shaped = shapeMood(sad, { chords: "seventh", beat: "halftime", room: 0.1 });
+  assert.equal(shapeMood(sad, null), sad);
+  assert.deepEqual(shaped.harmony.prior, sad.harmony.prior);
+  assert.deepEqual(shaped.harmony.moves, sad.harmony.moves);
+  assert.equal(shaped.harmony.voicing, "seventh");
+  assert.equal(shaped.harmony.rhythm, sad.harmony.rhythm);
+  assert.equal(shaped.groove, "halftime");
+  assert.equal(shapeMood(moodById("joyful"), { beat: "none" }).groove, null);
+
+  const p = tune(), plain = moodChanges(p, "sad", { bars: 4 });
+  const made = moodChanges(p, "sad", { bars: 4, shape: { chords: "seventh", beat: "halftime", melody_instrument: "flute", chords_instrument: "organ", room: 0.1, drums_level: -3 } });
+  assert.deepEqual(made.changes.harmony, generateHarmony(p, { style: "chords", feel: { ...sad.harmony, voicing: "seventh" } }).notes);
+  assert.notDeepEqual(made.changes.harmony, plain.changes.harmony);
+  assert.deepEqual(made.changes.drums, grooveHits("halftime", { bpm: 100, bars: 4 }));
+  assert.equal(made.changes.instrument, "flute");
+  assert.equal(made.changes.harmony_instrument, "organ");
+  const after = { ...p, ...made.changes };
+  assert.equal(channel(after, "voice").room, 0.1);
+  assert.equal(channel(after, "drums").level, -3);
+  assert.deepEqual(after.notes, p.notes);
+  assert.equal(after.bpm, p.bpm);
+  assert.deepEqual(moodChanges(p, "sad", { bars: 4, shape: {} }), plain);
+  assert.throws(() => moodChanges(p, "sad", { shape: { beat: "cowbell" } }));
 });

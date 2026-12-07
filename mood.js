@@ -14,6 +14,11 @@
 // The tempo is told, not changed: a line says the speed such songs often have when the song's is outside it.
 // What it did is said line by line (`report`), and it is one Undo. Nothing is stored in the project: choosing the
 // feeling again, or another, makes the arrangement again.
+//
+// MOOD.2 (ADR-019): with an AI model connected the description goes to the chat, which answers with the allowlisted
+// action set_feel {feeling, ...shape}: the model chooses the feeling and may shape it (shapeMood), and the studio makes
+// the music with moodChanges exactly as above. Without a model, or when its reply names no feeling, the words are read
+// here by readMood. tandem_backend.py FEELINGS lists the same ids in the same order (a Node test checks).
 
 import { INSTRUMENTS, VOICES } from "./voices.js";
 import { GROOVES, grooveById, grooveHits } from "./beats.js";
@@ -46,7 +51,7 @@ export const MOODS = Object.freeze([
   },
   {
     id: "calm", name: "Calm", about: "Slow, held chords that rest on home, flute and strings, no drums",
-    words: ["calm", "peace", "serene", "relax", "chill", "quiet", "still", "sooth", "soothe", "tranquil", "soft", "lazy", "easy", "gentle", "mellow",
+    words: ["calm", "peace", "serene", "relax", "chill", "quiet", "stillness", "sooth", "soothe", "tranquil", "soft", "lazy", "easy", "gentle", "mellow",
       "sleep", "rest", "breath", "breathe", "meditat", "slow"],
     harmony: { prior: { 0: 0.4, 5: 0.3, 9: 0.1, 7: 0, 2: -0.1, 4: -0.1, 3: 0.2, 8: 0.2, 10: -0.1 }, voicing: "open", rhythm: "bar", bass: "held",
       moves: { "I>IV": 0.5, "IV>I": 0.6, "i>iv": 0.4, "iv>i": 0.5, "V>I": -0.2 }, stay: 0.4, split: 1.6 },
@@ -54,7 +59,7 @@ export const MOODS = Object.freeze([
   },
   {
     id: "tender", name: "Tender", about: "Warm seventh chords on piano, a soft half-time beat and room on your voice",
-    words: ["tender", "love", "lover", "loving", "romant", "warm", "sweet", "intimate", "affection", "caring", "lullaby", "cosy", "cozy", "kind",
+    words: ["tender", "love", "lover", "loving", "romant", "warm", "sweet", "intimate", "affection", "caring", "lullaby", "cosy", "cozy", "kindness",
       "embrace", "hug", "close to"],
     harmony: { prior: { 0: 0.3, 5: 0.25, 9: 0.2, 2: 0.15, 4: 0.1, 7: 0.1, 3: 0.25, 8: 0.25 }, voicing: "seventh", rhythm: "half", bass: "rootfifth",
       moves: { "I>vi": 0.5, "vi>ii": 0.5, "ii>V": 0.6, "IV>I": 0.4, "iii>vi": 0.4, "i>VI": 0.4, "VI>III": 0.4 }, stay: 1, split: 1 },
@@ -126,7 +131,7 @@ export function moodById(id) {
 }
 
 // Words that turn the next feeling word round ("not sad", "never happy"); a turned word is not counted.
-const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "don't", "dont", "less", "nothing", "nor", "neither"]);
+const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt", "weren't", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "won't", "wont", "can't", "cant", "shouldn't", "less", "nothing", "nor", "neither"]);
 // The words heard, in the order the description says them, each once.
 const inOrder = words => [...new Set([...words].sort((a, b) => a.at - b.at).map(w => w.word))];
 // What ends a clause, and with it a negation's reach.
@@ -210,9 +215,11 @@ const lower = s => s ? s[0].toLowerCase() + s.slice(1) : s;
 // project: the studio state. key: the key menu's choice ({tonic, mode}) or null for the melody's. bars: how many bars a
 // starter beat covers (the studio's beatBars), from: the bar line it starts on (bars.js barOrigin without the drums).
 // Returns {changes, report}; changes holds only the fields that change (Object.assign it inside one edit).
-export function moodChanges(project, id, { key = null, bars = 4, from = 0 } = {}) {
-  const m = moodById(id);
-  if (!m) throw Error("Choose a feeling first.");
+// shape (MOOD.2): what the chat's set_feel action asked for on top of the feeling (shapeMood); null for the feeling as listed.
+export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape = null } = {}) {
+  const listed = moodById(id);
+  if (!listed) throw Error("Choose a feeling first.");
+  const m = shapeMood(listed, shape);
   const p = project ?? {}, changes = {}, report = [];
   // The chords: made again in the feeling's way over the tune, in the key menu's key.
   if ((p.notes?.length ?? 0) > 0) {
@@ -244,10 +251,12 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0 } = {}
   }
   // The mix: the drums' level and the room on the voice.
   let mix = p.mix ?? {};
-  if (channel(p, "drums").level !== m.drums) mix = setChannel(mix, "drums", { level: m.drums });
+  // A beat the person made keeps its level too, unless the chat's shape names one.
+  const level = ours || shape?.drums_level != null;
+  if (level && channel(p, "drums").level !== m.drums) mix = setChannel(mix, "drums", { level: m.drums });
   if (channel(p, "voice").room !== m.room) mix = setChannel(mix, "voice", { room: m.room });
   if (mix !== (p.mix ?? {})) changes.mix = mix;
-  report.push({ part: "sound", text: "Drums at " + levelText(m.drums) + ", room on your voice " + lower(roomText(m.room)) });
+  report.push({ part: "sound", text: (level ? "Drums at " + levelText(m.drums) + ", room" : "Room") + " on your voice " + lower(roomText(m.room)) });
   // The speed is said, never changed.
   const [lo, hi] = m.tempo, bpm = Math.round(p.bpm ?? 100);
   if (bpm < lo || bpm > hi) {
@@ -255,6 +264,44 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0 } = {}
       ". Tandem leaves the speed to you (Timing)" });
   }
   return { changes, report };
+}
+
+// MOOD.2: a feeling shaped by the chat's set_feel action. The feeling gives the chord leaning (which chords, and how they
+// move); the shape may change how the chords are voiced (`chords`), how often they are struck (`strum`), the bass pattern
+// (`bass`), the two instruments, the starter beat (`beat`, "none" for no drums), the drums' level in dB and the room on
+// the voice. Every field is optional and each is one of the values below or a number in range; anything else is an error
+// (tandem_backend.py validates the same lists from actions.json before the studio sees the action).
+export const SHAPE_FIELDS = Object.freeze(["chords", "strum", "bass", "melody_instrument", "chords_instrument", "beat", "drums_level", "room"]);
+export const BEAT_CHOICES = Object.freeze(["none", ...GROOVES.map(g => g.id)]);
+export function cleanShape(shape) {
+  if (shape == null) return null;
+  if (typeof shape !== "object" || Array.isArray(shape)) throw Error("A feeling's shape is a set of choices.");
+  const out = {}, choice = (field, list) => {
+    if (shape[field] == null) return;
+    if (!list.includes(shape[field])) throw Error(`There is no ${field.replace("_", " ")} called ${shape[field]}.`);
+    out[field] = shape[field];
+  }, number = (field, lo, hi, step) => {
+    if (shape[field] == null) return;
+    const v = shape[field];
+    if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi) throw Error(`The ${field.replace("_", " ")} is ${lo} to ${hi}.`);
+    out[field] = Math.round(Math.round(v / step) * step * 100) / 100;
+  };
+  choice("chords", VOICINGS); choice("strum", Object.keys(RHYTHMS)); choice("bass", BASS_PATTERNS);
+  choice("melody_instrument", INSTRUMENTS); choice("chords_instrument", INSTRUMENTS); choice("beat", BEAT_CHOICES);
+  number("drums_level", -30, 6, 0.5); number("room", 0, 1, 0.05);
+  return Object.keys(out).length ? out : null;
+}
+// The feeling with the shape's choices in place of its own; the feeling itself when there is no shape.
+export function shapeMood(m, shape) {
+  const s = cleanShape(shape);
+  if (!s) return m;
+  return {
+    ...m,
+    harmony: { ...m.harmony, voicing: s.chords ?? m.harmony.voicing, rhythm: s.strum ?? m.harmony.rhythm, bass: s.bass ?? m.harmony.bass },
+    instruments: { melody: s.melody_instrument ?? m.instruments.melody, harmony: s.chords_instrument ?? m.instruments.harmony },
+    groove: s.beat == null ? m.groove : s.beat === "none" ? null : s.beat,
+    drums: s.drums_level ?? m.drums, room: s.room ?? m.room,
+  };
 }
 
 // How the feeling's chords move, from its harmony choices, in a few words.
