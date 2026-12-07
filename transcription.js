@@ -4,7 +4,7 @@
 // tools/basic-pitch/build.sh, hashes in its SHA256SUMS), not by a CDN.
 export const BASIC_PITCH_PACKAGE = "/vendor/basic-pitch-1.0.1-2/basic-pitch.mjs";
 export const BASIC_PITCH_MODEL = "/vendor/basic-pitch-1.0.1-2/model/model.json";
-import { pitchContour, mergeFragments, sungNotes, MIN_MIDI, CONTOUR_BASE_MIDI, BINS_PER_SEMITONE, CONTOUR_BIN_OFFSET } from "./contour.js";
+import { pitchContour, mergeFragments, sungNotes, takeTuning, CONCERT_PITCH, MIN_MIDI, CONTOUR_BASE_MIDI, BINS_PER_SEMITONE, CONTOUR_BIN_OFFSET } from "./contour.js";
 
 // Melody transcribed into the project stays within what /api/chat and its prompt accept
 // (arrangements under 60 s, at most 128 events per track).
@@ -88,28 +88,29 @@ export async function transcribeWithBasicPitch(audioBuffer, progress = () => {},
  * salience per frame) and `frames` (one row of note activation per frame). Pure, so the hum benchmark
  * (tools/hum-bench) scores exactly what Transcribe writes.
  */
-export function melodyFromModel({ contours, frames, onsets = null }, duration, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, sung = {} } = {}) {
-  const line = pitchContour(contours, { duration, threshold: MELODY_SALIENCE, lowest: MIN_MIDI, subharmonics: true });
-  const activation = (r, midi) => {
-    const row = frames[r];
-    if (!row) return 0;
-    let a = 0;
-    for (let p = midi - 1; p <= midi + 1; p++) a = Math.max(a, row[p - BASIC_PITCH_LOWEST_MIDI] ?? 0);
-    return a;
-  };
-  const near = (rows, r, midi) => {
+export function melodyFromModel({ contours, frames, onsets = null }, duration, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, sung = {}, tuning = {} } = {}) {
+  const heard = pitchContour(contours, { duration, threshold: MELODY_SALIENCE, lowest: MIN_MIDI, subharmonics: true });
+  // HUM.3: the notes are read against the take's own pitch (contour.js takeTuning): `own` is how far the take is
+  // from concert pitch at a frame, `line` the sung line with that taken out, and the model's outputs are looked
+  // up at the pitch that was really sung. `tuning: null` reads the take against concert pitch, as before.
+  const { offset, rate } = tuning ? takeTuning(heard, tuning) : CONCERT_PITCH;
+  const own = r => offset + rate * (heard.t[r] ?? 0);
+  const line = offset || rate ? { t: heard.t, m: heard.m.map((v, r) => v - own(r)) } : heard;
+  const near = (rows, r, note) => {
     const row = rows[r];
     if (!row) return 0;
+    const midi = Math.round(note + own(r));
     let a = 0;
     for (let p = midi - 1; p <= midi + 1; p++) a = Math.max(a, row[p - BASIC_PITCH_LOWEST_MIDI] ?? 0);
     return a;
   };
   // HUM.1: the model's onset output and the contour's salience at a pitch, for a note sung again at the same pitch.
+  const activation = (r, midi) => near(frames, r, midi);
   const strike = onsets ? (r, midi) => near(onsets, r, midi) : null;
   const salience = (r, midi) => {
     const row = contours[r];
     if (!row) return 0;
-    const centre = (midi - CONTOUR_BASE_MIDI) * BINS_PER_SEMITONE + CONTOUR_BIN_OFFSET;
+    const centre = Math.round((midi + own(r) - CONTOUR_BASE_MIDI) * BINS_PER_SEMITONE) + CONTOUR_BIN_OFFSET;
     let a = 0;
     for (let b = centre - BINS_PER_SEMITONE; b <= centre + BINS_PER_SEMITONE; b++) a = Math.max(a, row[b] ?? 0);
     return a;

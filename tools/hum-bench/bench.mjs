@@ -25,6 +25,9 @@ const clipsDir = join(args.out, "clips"), modelDir = join(args.out, "model");
 const sets = (args.sets || "").split(",").filter(Boolean);
 // --sung '{"strikeMin":0.6}' tries other contour.js sungNotes settings.
 const SUNG = args.sung ? JSON.parse(args.sung) : {};
+// --tuning null reads every take against concert pitch (HUM.3 off); --tuning '{"margin":0.1}' tries other
+// contour.js takeTuning settings.
+const TUNING = args.tuning ? JSON.parse(args.tuning) : {};
 
 export function loadModel(name) {
   const info = JSON.parse(readFileSync(join(modelDir, name + ".json"), "utf8"));
@@ -45,7 +48,7 @@ function written(notes, bpm) {
 export function scoreClip(name) {
   const truth = JSON.parse(readFileSync(join(clipsDir, name + ".truth.json"), "utf8"));
   const model = loadModel(name);
-  const notes = melodyFromModel(model, model.duration, { sung: SUNG });
+  const notes = melodyFromModel(model, model.duration, { sung: SUNG, tuning: TUNING });
   const sung = truth.sung || truth.notes;
   const ns = noteScores(sung, notes);
   const errors = noteErrors(sung, notes, ns.pairs);

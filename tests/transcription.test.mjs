@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeBasicPitchNotes, resampleForBasicPitch, transcribeWithBasicPitch, detectVocalTargets, slowBackendNote, BASIC_PITCH_SAMPLE_RATE, PROJECT_MELODY_LIMITS, VOCAL_TARGET_LIMITS } from "../transcription.js";
+import { melodyFromModel, normalizeBasicPitchNotes, resampleForBasicPitch, transcribeWithBasicPitch, detectVocalTargets, slowBackendNote, BASIC_PITCH_SAMPLE_RATE, PROJECT_MELODY_LIMITS, VOCAL_TARGET_LIMITS } from "../transcription.js";
 import { frameTime } from "../contour.js";
 test("sorts and converts Basic Pitch notes into portable project schema",()=>{
   assert.deepEqual(normalizeBasicPitchNotes([
@@ -180,4 +180,33 @@ test("each progress step names TensorFlow.js's backend, and only the cpu backend
   assert.match(slowBackendNote("cpu",{server:true}),/server listener is quicker/);
   assert.equal(slowBackendNote("webgl",{server:true}),"");
   assert.equal(slowBackendNote(null),"");
+});
+
+// HUM.3: what the model hears of a tune sung `centsAt(t)` cents from concert pitch: the contour's peak split between
+// two bins so the pitch between them is kept, the note activation at the nearest key.
+const HUM_TUNE=[60,62,64,65,67,65,64,62,60,64,67,72,67,64,62,60,62,64,65,67,69,67,65,64,62,60,59,60,64,62];
+function hummed(centsAt){
+  const contours=[],frames=[],seconds=HUM_TUNE.length*.5+.3;
+  for(let r=0;frameTime(r)<seconds;r++){
+    const t=frameTime(r),c=new Array(264).fill(0),f=new Array(88).fill(0);
+    if(t%.5<.44&&t/.5<HUM_TUNE.length){
+      const m=HUM_TUNE[Math.floor(t/.5)]+centsAt(t)/100,bin=(m-21)*3+1,lo=Math.floor(bin);
+      c[lo]=.9*(1-(bin-lo));c[lo+1]=.9*(bin-lo);f[Math.round(m)-21]=.7;
+    }
+    contours.push(c);frames.push(f);
+  }
+  return {contours,frames,seconds};
+}
+test("a take sung flat, or sinking as it goes, is read against its own pitch (HUM.3)",()=>{
+  for(const centsAt of [()=>-45,t=>-70*t/15,t=>40-80*t/15]){
+    const {contours,frames,seconds}=hummed(centsAt);
+    assert.deepEqual(melodyFromModel({contours,frames},seconds).map(n=>n.m),HUM_TUNE);
+  }
+  // Against concert pitch the sinking take's later notes come out a semitone low.
+  const {contours,frames,seconds}=hummed(t=>-70*t/15);
+  assert.notDeepEqual(melodyFromModel({contours,frames},seconds,{tuning:null}).map(n=>n.m),HUM_TUNE);
+});
+test("a take at concert pitch is read exactly as before (HUM.3)",()=>{
+  const {contours,frames,seconds}=hummed(()=>0);
+  assert.deepEqual(melodyFromModel({contours,frames},seconds),melodyFromModel({contours,frames},seconds,{tuning:null}));
 });

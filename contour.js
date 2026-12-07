@@ -260,6 +260,59 @@ const median = values => {
   return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
 };
 
+// HUM.3: a take's own tuning. Someone humming with no instrument is rarely at concert pitch and often sinks as the
+// take goes on, so a pitch halfway between two semitones is only wrong against a piano, not against the take.
+// `takeTuning` reads how far the held pitches sit from the semitones (`offset`, semitones at time zero, -0.5 to
+// 0.5) and how fast that moves (`rate`, semitones a second), so a note is `m - offset - rate * t` rounded.
+// Only held pitch counts: the line median-smoothed over `smooth` frames each side, where it moves less than
+// `still` semitones across `reach` frames each side. Each such frame is a point on the circle of one semitone;
+// the take's tuning is the drift over the take (up to `maxDrift` semitones either way, in `driftStep`s) and the
+// offset that gather the points best (the mean resultant length R). A drift is believed only when it gathers
+// them `margin` better than no drift does: on real singing in tune a drift gathers them up to 0.09 better by
+// chance, a take sinking 70 cents 0.55 better. A take that does not drift and is within `least` semitones of
+// concert pitch is read as it is (rounding there only moves the notes the singer placed badly, either way), and
+// so is one with fewer than `minFrames` held frames or one whose points do not gather (`minGather`).
+export const TUNING_OPTIONS = Object.freeze({ smooth: 7, still: 0.15, reach: 3, maxDrift: 1, driftStep: 0.05, margin: 0.15, least: 0.2, minFrames: 40, minGather: 0.2 });
+export const CONCERT_PITCH = Object.freeze({ offset: 0, rate: 0, gather: 0 });
+export function takeTuning(line, options = {}) {
+  const { smooth, still, reach, maxDrift, driftStep, margin, least, minFrames, minGather } = { ...TUNING_OPTIONS, ...options };
+  const { t, m } = line, n = t.length;
+  const sm = new Float64Array(n).fill(NaN);
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(m[i])) continue;
+    const near = [];
+    for (let k = Math.max(0, i - smooth); k <= Math.min(n - 1, i + smooth); k++) if (Number.isFinite(m[k])) near.push(m[k]);
+    sm[i] = median(near);
+  }
+  const at = [], pitch = [];
+  for (let i = reach; i < n - reach; i++) {
+    let held = true;
+    for (let k = i - reach; held && k <= i + reach; k++) if (!Number.isFinite(m[k])) held = false;
+    if (held && Math.abs(sm[i + reach] - sm[i - reach]) < still) { at.push(t[i]); pitch.push(sm[i]); }
+  }
+  if (at.length < minFrames) return CONCERT_PITCH;
+  const t0 = at[0], length = Math.max(1e-6, at.at(-1) - t0), TAU = 2 * Math.PI;
+  const gathered = drift => {
+    let c = 0, s = 0;
+    for (let i = 0; i < at.length; i++) { const a = TAU * (pitch[i] - drift * (at[i] - t0) / length); c += Math.cos(a); s += Math.sin(a); }
+    return { drift, r: Math.hypot(c, s) / at.length, offset: Math.atan2(s, c) / TAU };
+  };
+  const none = gathered(0);
+  let best = none;
+  for (let k = 1; k * driftStep <= maxDrift + 1e-9; k++) for (const d of [k * driftStep, -k * driftStep]) {
+    const g = gathered(d);
+    if (g.r > best.r) best = g;
+  }
+  if (best.r - none.r < margin) best = none;
+  if (best.r < minGather) return CONCERT_PITCH;
+  const rate = best.drift / length;
+  // `best.offset` is the offset at the first held frame; the offset at time zero is one semitone-circle turn back.
+  let offset = best.offset - rate * t0;
+  offset -= Math.round(offset);
+  if (!rate && Math.abs(offset) < least) return CONCERT_PITCH;
+  return { offset, rate, gather: best.r };
+}
+
 // TRANS.2: a hummed melody as notes, built from the sung pitch line rather than from Basic Pitch's
 // note events, so a note lasts as long as its pitch is held, a new note starts where the pitch steps
 // to another, and a slide joins the note it settles on. `line` is pitchContour's {t, m};

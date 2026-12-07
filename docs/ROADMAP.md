@@ -179,9 +179,14 @@ This is the working task list, in strategic order: protect the deployment, prove
   - **Acceptance:** a tune sung in free time is barred where it was sung in Export MusicXML; a first note within a thirty-second of the beat is on the beat; a project on the grid is written as before (`node --test tests/bars.test.mjs tests/notation.test.mjs tests/humbench.test.mjs && python -m pytest tests/test_notation.py -q`).
   - Done: `bars.js` `fromBarLine`, used by `notation.js` `musicXml`; `barOrigin`. Three `csd-dev` takes get a wrong bar-origin guess with it (written score 66.8 to 64.0 there).
 
-- [ ] **HUM.3** A take sung flat or sinking is read against its own pitch, and legato onsets
+- [x] **HUM.3** A take sung flat or sinking is read against its own pitch
   - From HUM.0: a synthetic take that sinks 70 cents has 27.6 semitone errors per 100 notes and its key is never right; legato hums' notes are found 50 to 80 ms late and repeated notes in them are not struck again.
-  - **Acceptance:** the take's distance from concert pitch and its drift are estimated before rounding to semitones; the sinking and flat hums' semitone errors fall without `csd-dev` getting worse; `csd-test` is not used.
+  - **Acceptance:** the take's distance from concert pitch and its drift are estimated before rounding to semitones; the sinking and flat hums' semitone errors fall without `csd-dev` getting worse; `csd-test` is not used (`node --test tests/contour.test.mjs tests/transcription.test.mjs`).
+  - Done: `contour.js` `takeTuning`, used by `transcription.js` `melodyFromModel`. Semitone errors per 100 notes: sinking hums 27.6 to 0 (key right 0 to 5 of 6), flat hums 8.2 to 0; `csd-dev` unchanged. Shown on synthesised takes only (docs/AUDIO.md). The legato onsets were tried and not kept: both changes made real singing worse (HUM.4).
+- [ ] **HUM.4** Legato humming: where a note starts in a slide, and a repeated note with no breath
+  - From HUM.3: on the synthetic legato hums COn is 32.1 (late 50, merged 20.4 per 100), but the two fixes tried (the note starts where the slide begins; a looser strike rule) made `csd-dev` worse. The synthetic clips mark a note at the start of its slide, real singing places it where the voice arrives.
+  - **Depends:** real legato hums with known notes (HUMAN: a few hums recorded on a phone), since neither set of clips can judge it.
+  - **Acceptance:** on real legato hums, repeated notes are struck again and onsets are within 50 ms, without `csd-dev` getting worse.
 
 ### 5a. Next: capture song ideas on the phone (ADR-013)
 The phone catches ideas; the studio (the Mac app or a desktop browser) develops them. Built as the existing web app installed to the home screen, so no second codebase. Comes before the rest of section 6 (DESK.2-DESK.4).

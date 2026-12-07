@@ -31,7 +31,8 @@ node tools/hum-bench/bench.mjs --out "$OUT" --sets hum-,csd-dev --against before
 rest of the path in Node in seconds: `transcription.js` `melodyFromModel` (what Transcribe writes), `groove.js`
 `estimateTempo` and `quantizeProject`, `harmony.js` `detectKey`, `notation.js` `partMeasures`. `--sets` names sets by
 the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`, `csd-test`); `--sung '{"strike":null}'` passes
-`contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--clip <name>` prints one clip.
+`contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--tuning null` reads every take against concert pitch (HUM.3 off) and
+`--tuning '{"margin":0.1}'` passes `contour.js` `takeTuning` options; `--clip <name>` prints one clip.
 
 ## What is measured (`score.mjs`, tested by `tests/humbench.test.mjs`)
 
