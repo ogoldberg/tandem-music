@@ -101,12 +101,6 @@ def test_genre_instruments_are_the_studios():
     assert list(ev.GENRE_INSTRUMENTS) == list(server.GENRES)
 
 
-def test_mood_instruments_and_beats_are_the_studios():
-    script = ("import {MOODS} from './mood.js';"
-              "process.stdout.write(JSON.stringify(MOODS.map(m => [m.id, [m.instruments.melody, m.groove ?? 'none']])));")
-    assert {m: tuple(parts) for m, parts in node_json(script, None)} == ev.MOOD_PARTS
-
-
 @pytest.mark.parametrize("cid,actions", [
     ("faster", [{"type": "set_tempo", "bpm": 110}]),
     ("slower", [{"type": "set_tempo", "bpm": 120}]),
@@ -186,6 +180,33 @@ def test_the_ai6_cases_score_what_the_song_ends_with(cid, actions):
 def test_mood_replies_score_the_resulting_instrument_and_drums(cid, actions, did):
     got = scored(cid, answer(actions))
     assert got["json"] and got["valid"] and got["did"] is did, got
+
+
+def test_a_beat_with_one_hit_moved_a_millisecond_is_the_persons_and_stays():
+    # mood.js isStarterBeat: a hit moved by even a millisecond makes the beat the person's, so Calm keeps all of it.
+    hits = ev.beat_hits("straight", 2, ev.BPM)
+    moved = [dict(h) for h in hits]
+    moved[2]["t"] += 0.001
+    calm = {"type": "set_feel", "feeling": "calm"}
+    exact, nudged = [{"type": "replace_drums", "drums": hits}, calm], [{"type": "replace_drums", "drums": moved}, calm]
+    assert ev.drums_after(exact, ev.project()) == []
+    assert len(ev.drums_after(nudged, ev.project())) == len(hits)
+    assert scored("no-drums", answer(exact))["did"] is True
+    assert scored("no-drums", answer(nudged))["did"] is False
+
+
+def test_a_feeling_the_studio_refuses_changes_no_instrument_and_no_drums():
+    # 400 notes a beat apart are 100 bars: Joyful with seventh chords on each beat is 1,600 chord notes, over the
+    # chat's 1,024, so the studio refuses the whole feeling and the piano and the drums stay.
+    tune = [{"m": 60 + i % 5, "t": round(i * ev.BEAT, 3), "d": round(ev.BEAT * 0.9, 3)} for i in range(400)]
+    project = ev.project(notes=tune)
+    refused = [{"type": "set_feel", "feeling": "joyful", "chords": "seventh", "strum": "beats"}]
+    assert ev.instrument_after(refused, project) == "piano"
+    assert ev.drums_after(refused, project) == project["drums"]
+    assert ev.harmony_after(refused, project) is None
+    assert not ev.check_marimba(refused, project)
+    # The same feeling on the short song runs, and the melody is on the marimba.
+    assert ev.check_marimba(refused, ev.project())
 
 
 def test_a_melody_change_under_the_lock_fails_lock_and_did_although_the_studio_drops_it():
@@ -321,9 +342,15 @@ def test_a_harmony_the_studio_refuses_on_a_long_song_is_not_scored_as_written(ac
     assert ev.check_chords(actions, project) == (style == "chords")
 
 
-def test_the_short_evaluation_song_never_needs_the_studio(monkeypatch):
-    def no_studio(*a, **k): raise AssertionError("the evaluation song is short enough to score here")
-    monkeypatch.setattr(ev, "studio_harmony", no_studio)
+def test_the_short_evaluation_song_needs_the_studio_only_for_make_it_feel(monkeypatch):
+    asked = []
+    def studio(actions, project):
+        asked.append(actions)
+        return {"style": None, "drums": [], "instrument": "piano"}
+    monkeypatch.setattr(ev, "studio_after", studio)
     assert max(n["t"] + n["d"] for n in ev.MELODY) <= ev.SAFE_SECONDS
     for cid, *_ in ev.CASES:
-        scored(cid, answer([{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "joyful"}]))
+        scored(cid, answer([*GOOD[cid], {"type": "generate_harmony", "style": "bass"}, {"type": "add_beat", "groove": "four", "bars": 4}]))
+    assert not asked
+    scored("no-drums", answer([{"type": "set_feel", "feeling": "calm"}]))
+    assert asked
