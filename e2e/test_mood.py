@@ -257,6 +257,16 @@ def test_make_it_feel_applies_only_the_first_valid_feeling_in_a_mixed_reply(stud
     assert saved(page, tmp_path) == before
 
 
+def wait_held(page, held):
+    # The request has been seen, but the route's handler lists its release only once it has run (the readiness
+    # handler fetches the real config first): wait for it instead of reading an empty list.
+    for _ in range(200):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the held answer never arrived")
+
+
 @pytest.mark.parametrize("pending", ["readiness", "reply", "reply_without_feeling"])
 def test_pending_feeling_stays_with_the_song_it_started_on(studio, tmp_path, pending):
     page = studio
@@ -288,6 +298,7 @@ def test_pending_feeling_stays_with_the_song_it_started_on(studio, tmp_path, pen
     with page.expect_request(url):
         feel(page, "calm")
     expect(page.locator("#feelgo")).to_be_disabled()
+    wait_held(page, held)
     open_tune(page, tmp_path, bpm=115, instrument="guitar")
     expect(page.locator("#bpm")).to_have_value("115")
     before = saved(page, tmp_path)
@@ -374,6 +385,7 @@ def test_a_feeling_chosen_while_the_ai_answers_is_the_one_kept(studio, tmp_path,
     with page.expect_request("**/api/config" if pending == "readiness" else "**/api/chat"):
         feel(page, "calm")
     expect(page.locator("#feelgo")).to_be_disabled()
+    wait_held(page, held)
     # The person presses Sad themselves before the answer is back: that is the feeling the song keeps.
     page.click('#feelchips button[data-mood="sad"]')
     expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "sad")
@@ -431,3 +443,46 @@ def test_a_feeling_after_a_new_speed_in_one_reply_gets_a_beat_as_long_as_the_son
     assert after["bpm"] == 200 and after["notes"] == tune
     # The song is 30 s: counted in the old speed's bars the beat would stop after 15.6 s.
     assert after["drums"] and 28.8 <= max(h["t"] for h in after["drums"]) < 31.2, after["drums"][-1]
+
+
+def test_a_feeling_after_a_new_speed_in_one_reply_replaces_a_starter_beat_and_keeps_an_edited_one(studio, tmp_path):
+    """A new speed leaves the hits where they are, so the starter beat no longer reads as one at the new speed:
+    it is still Tandem's to replace, and a beat with a hit of the person's is still theirs."""
+    import tandem_backend as server
+    page = studio
+    tune = [{"m": 60 + i % 5, "t": round(i * 0.6, 3), "d": 0.6} for i in range(50)]
+    reply = json.dumps({"reply": "Twice as fast and joyful.", "actions": [
+        {"type": "set_tempo", "bpm": 200}, {"type": "set_feel", "feeling": "joyful"}]})
+
+    def ask():
+        page.fill("#prompt", "make it twice as fast and joyful")
+        page.click("#chatform button[type=submit]")
+
+    open_tune(page, tmp_path, notes=tune)
+    show_part(page, "drums")
+    page.select_option("#groove", "halftime")
+    page.click("#addgroove")
+    starter = saved(page, tmp_path)["drums"]
+    assert len(starter) > 100
+    show_part(page, "song")
+    connect_ai(page, server, reply)
+    ask()
+    expect(page.locator("#chat .bubble", has_text="What Tandem did:")).to_have_count(1)
+    expect(page.locator("#chat .bubble", has_text="What Tandem did:")).to_contain_text("A straight beat")
+    after = saved(page, tmp_path)
+    assert after["bpm"] == 200 and after["drums"] != starter
+    gaps = sorted({round(b["t"] - a["t"], 3) for a, b in zip(after["drums"], after["drums"][1:])})
+    assert gaps[-1] <= 0.15 and 28.8 <= after["drums"][-1]["t"] < 31.2, (gaps, after["drums"][-1])
+
+    # The same reply over the starter beat with one hit added by hand: the beat stays.
+    page.click("#undo")
+    assert saved(page, tmp_path)["drums"] == starter
+    show_part(page, "drums")
+    page.click("#addhit")
+    edited = saved(page, tmp_path)["drums"]
+    assert len(edited) == len(starter) + 1
+    show_part(page, "song")
+    ask()
+    expect(page.locator("#chat .bubble", has_text="Your own beat stays as it is")).to_have_count(1)
+    kept = saved(page, tmp_path)
+    assert kept["bpm"] == 200 and kept["drums"] == edited

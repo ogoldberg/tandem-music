@@ -9,7 +9,7 @@ import { detectKey, readChords, generateHarmony } from "./harmony.js";
 import { grooveHits, barsToCover } from "./beats.js";
 import { barOrigin, speedChange } from "./bars.js";
 import { genreChanges, harmonyStyle } from "./genre.js";
-import { moodChanges, cleanShape, MOOD_IDS } from "./mood.js";
+import { moodChanges, cleanShape, isStarterBeat, MOOD_IDS } from "./mood.js";
 
 const clampPitch = m => Math.max(36, Math.min(96, m));
 
@@ -73,12 +73,13 @@ export const HANDLERS = Object.freeze({
   // MOOD.2: Make it feel, with the feeling the model chose and the shape it gave it (mood.js moodChanges). bars is
   // how long a starter beat is (the studio's Starter beat length), a number or a function of the project called
   // here, so the reply's earlier actions (a new tempo) count; else as long as the notes. What was done is pushed to
-  // `reports` for the studio to show.
-  set_feel(p, a, { key = null, bars = null, reports = [] } = {}) {
+  // `reports` for the studio to show. starter: the drums are a starter beat the reply's earlier actions left as it was
+  // (applyActions), Tandem's to replace although a new tempo means the hits no longer read as one.
+  set_feel(p, a, { key = null, bars = null, reports = [], starter = false } = {}) {
     const { type, feeling, ...shape } = a;
     const from = barOrigin({ bpm: p.bpm, notes: p.notes, drums: [], harmony: p.harmony, voice2: p.voice2, grid: p.grid ?? null });
     const end = Math.max(0, ...[p.notes, p.harmony, p.voice2].flatMap(list => (list ?? []).map(n => n.t + n.d)));
-    const { changes, report } = moodChanges(p, feeling, { key, bars: (typeof bars === "function" ? bars(p) : bars) ?? barsToCover(end, p.bpm), from, shape });
+    const { changes, report } = moodChanges(p, feeling, { key, bars: (typeof bars === "function" ? bars(p) : bars) ?? barsToCover(end, p.bpm), from, shape, starter });
     if (changes.harmony) fitsChat(changes.harmony, "chords");
     if (changes.drums) fitsChat(changes.drums, "beat");
     Object.assign(p, changes);
@@ -92,10 +93,20 @@ export const HANDLERS = Object.freeze({
 // Returns how many ran.
 export function applyActions(project, actions, { key = null, problems = [], bars = null, reports = [] } = {}) {
   let ran = 0;
+  // set_tempo changes the tempo and leaves the hits, so a starter beat stops reading as one (isStarterBeat is at the
+  // project's tempo). The drums as they last were a starter beat are remembered, and a later set_feel is told when
+  // they are still exactly those: a hit added, moved or removed since makes them the person's again.
+  const starterNow = () => project?.drums?.length && isStarterBeat(project.drums, { bpm: project.bpm,
+    from: barOrigin({ bpm: project.bpm, notes: project.notes, drums: [], harmony: project.harmony, voice2: project.voice2, grid: project.grid ?? null }) })
+    ? JSON.stringify(project.drums) : null;
+  const read = () => { try { return starterNow(); } catch { return null; } };
+  let starter = read();
   for (const a of Array.isArray(actions) ? actions : []) {
     const run = a && Object.hasOwn(HANDLERS, a.type) ? HANDLERS[a.type] : null;
     if (!run) continue;
-    try { run(project, a, { key, bars, reports }); ran++; } catch (e) { problems.push({ type: a.type, message: e.message }); }
+    try { run(project, a, { key, bars, reports, starter: starter !== null && JSON.stringify(project.drums) === starter }); ran++; }
+    catch (e) { problems.push({ type: a.type, message: e.message }); }
+    starter = read() ?? starter;
   }
   return ran;
 }

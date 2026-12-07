@@ -220,7 +220,9 @@ const lower = s => s ? s[0].toLowerCase() + s.slice(1) : s;
 // starter beat covers (the studio's beatBars), from: the bar line it starts on (bars.js barOrigin without the drums).
 // Returns {changes, report}; changes holds only the fields that change (Object.assign it inside one edit).
 // shape (MOOD.2): what the chat's set_feel action asked for on top of the feeling (shapeMood); null for the feeling as listed.
-export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape = null } = {}) {
+// starter: the caller knows the drums are a starter beat although they do not read as one now (a reply that changed
+// the tempo first, actions.js applyActions).
+export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape = null, starter = false } = {}) {
   const listed = moodById(id);
   if (!listed) throw Error("Choose a feeling first.");
   const m = shapeMood(listed, shape);
@@ -238,7 +240,7 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape
   if (p.instrument !== m.instruments.melody) changes.instrument = m.instruments.melody;
   report.push({ part: "melody", text: "Your tune on " + lower(label(m.instruments.melody)) + ", its notes as you sang them" });
   // The beat: only over no drums or Tandem's own starter beat.
-  const drums = p.drums ?? [], ours = !drums.length || isStarterBeat(drums, { bpm: p.bpm, from });
+  const drums = p.drums ?? [], ours = !drums.length || starter === true || isStarterBeat(drums, { bpm: p.bpm, from });
   if (m.groove) {
     const g = grooveById(m.groove);
     if (ours) {
