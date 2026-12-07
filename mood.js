@@ -39,7 +39,7 @@ export const MOODS = Object.freeze([
   {
     id: "hopeful", name: "Hopeful", about: "Chords that climb from the minor to the major, in open voicings on strings",
     words: ["hope", "uplift", "optimis", "inspir", "rising", "rise", "dawn", "sunrise", "new start", "fresh start", "brighter", "heal", "better days",
-      "faith", "believ", "longing for"],
+      "faith", "believ"],
     harmony: { prior: { 0: 0.3, 5: 0.3, 7: 0.15, 9: 0.15, 2: 0.05, 8: 0.3, 10: 0.3, 3: 0.25 }, voicing: "open", rhythm: "half", bass: "rootfifth",
       moves: { "vi>IV": 0.6, "IV>I": 0.5, "I>V": 0.4, "V>vi": 0.3, "VI>VII": 0.7, "VII>III": 0.4, "VII>i": 0.2 }, stay: 1, split: 1 },
     instruments: { melody: "piano", harmony: "strings" }, groove: "straight", drums: -6, room: 0.25, tempo: [85, 125],
@@ -127,6 +127,10 @@ export function moodById(id) {
 
 // Words that turn the next feeling word round ("not sad", "never happy"); a turned word is not counted.
 const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "don't", "dont", "less", "nothing", "nor", "neither"]);
+// The words heard, in the order the description says them, each once.
+const inOrder = words => [...new Set([...words].sort((a, b) => a.at - b.at).map(w => w.word))];
+// What ends a clause, and with it a negation's reach.
+const CLAUSE_END = /[,.;:!?\n\u2014\u2013]|\s-\s/;
 // A word of the description matches a listed word when it is that word, or (for a listed word of six letters or more,
 // a stem such as "melanchol") starts with it, or is it with one of these endings: "fun" matches "funny" but not
 // "funeral", "rest" matches "restful" but not "restless".
@@ -144,42 +148,45 @@ const MIXES = Object.freeze([[["joyful", "sad"], "bittersweet"], [["tender", "sa
 // most words wins; a tie goes to the one named first. Happy and sad together (also tender or hopeful with sad) read
 // as bittersweet.
 export function readMood(text) {
-  const plain = String(text ?? "").slice(0, MAX_DESCRIPTION).toLowerCase().replace(/[‘’]/g, "'");
-  const tokens = [...plain.matchAll(/[\p{L}']+/gu)].map(m => ({ word: m[0], at: m.index }));
-  const padded = " " + tokens.map(t => t.word).join(" ") + " ";
+  const plain = String(text ?? "").slice(0, MAX_DESCRIPTION).toLowerCase().replace(/[\u2018\u2019]/g, "'");
+  const tokens = [...plain.matchAll(/[\p{L}']+/gu)].map(m => ({ word: m[0], at: m.index, end: m.index + m[0].length }));
   const found = new Map(); // id -> {count, first, words}
   const note = (mood, word, at) => {
     const f = found.get(mood.id) ?? { count: 0, first: at, words: [] };
-    f.count++; f.first = Math.min(f.first, at); if (!f.words.includes(word)) f.words.push(word);
+    f.count++; f.first = Math.min(f.first, at); if (!f.words.some(w => w.word === word)) f.words.push({ word, at });
     found.set(mood.id, f);
   };
+  // A word is turned by a negation one or two words before it in the same clause: punctuation or "but" between
+  // them ends the negation ("not sad, happy" asks for happy).
+  const turned = i => [i - 1, i - 2].some(j => tokens[j] && NEGATIONS.has(tokens[j].word) &&
+    !CLAUSE_END.test(plain.slice(tokens[j].end, tokens[i].at)) && !tokens.slice(j + 1, i).some(t => t.word === "but"));
+  // Listed phrases first ("end of summer", "bitter sweet"), and a listed word that ends with a space, which is that
+  // word alone ("miss "): their words are then not counted again on their own, for this feeling or another.
+  const used = new Set();
+  for (const m of MOODS) for (const w of m.words) {
+    if (!w.includes(" ")) continue;
+    const parts = w.trim().split(" ");
+    for (let i = 0; i + parts.length <= tokens.length; i++) {
+      if (!parts.every((x, k) => tokens[i + k].word === x && !used.has(i + k))) continue;
+      parts.forEach((_, k) => used.add(i + k));
+      if (!turned(i)) note(m, w.trim(), tokens[i].at);
+    }
+  }
   tokens.forEach((t, i) => {
-    if (NEGATIONS.has(t.word)) return;
-    const turned = [tokens[i - 1], tokens[i - 2]].some(p => p && NEGATIONS.has(p.word)) && !(tokens[i - 1]?.word === "but");
-    if (turned) return;
+    if (used.has(i) || NEGATIONS.has(t.word) || turned(i)) return;
     for (const m of MOODS) {
       const own = t.word === m.id || t.word === m.name.toLowerCase();
       if (own || m.words.some(w => !w.includes(" ") && wordMatches(t.word, w))) { note(m, t.word, t.at); break; }
     }
   });
-  // Phrases of more than one word ("end of summer"), and a word that ends with a space in the list ("miss ").
-  for (const m of MOODS) for (const w of m.words) {
-    if (!w.includes(" ")) continue;
-    const at = padded.indexOf(" " + w.trim() + (w.endsWith(" ") ? " " : ""));
-    if (at < 0) continue;
-    const before = padded.slice(0, at).trim().split(" ").slice(-2);
-    if (before.some(b => NEGATIONS.has(b))) continue;
-    note(m, w.trim(), plain.indexOf(w.trim().split(" ")[0]));
-  }
   if (!found.size) return null;
   for (const [pair, to] of MIXES) {
     if (pair.every(id => found.has(id))) {
-      const words = pair.flatMap(id => found.get(id).words);
-      return { mood: moodById(to), words: [...new Set([...(found.get(to)?.words ?? []), ...words])] };
+      return { mood: moodById(to), words: inOrder([to, ...pair].flatMap(id => found.get(id)?.words ?? [])) };
     }
   }
   const [id, best] = [...found.entries()].sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)[0];
-  return { mood: moodById(id), words: best.words };
+  return { mood: moodById(id), words: inOrder(best.words) };
 }
 
 // True when the drums are exactly a starter beat as Tandem writes it (any groove, a whole number of bars, from any bar

@@ -42,6 +42,13 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood("not sad"), null);
   assert.equal(readMood("not sad at all, joyful").mood.id, "joyful");
   assert.equal(readMood("never angry, just calm").mood.id, "calm");
+  // A negation ends with its clause: what comes after the comma, the full stop or "but" is asked for.
+  assert.equal(readMood("not sad, happy").mood.id, "joyful");
+  assert.equal(readMood("Not angry. Calm.").mood.id, "calm");
+  assert.equal(readMood("not sad but hopeful").mood.id, "hopeful");
+  assert.equal(readMood("not happy - sad").mood.id, "sad");
+  assert.equal(readMood("not very sad"), null, "one word between is still turned");
+  assert.equal(readMood("without the end of summer"), null, "a turned phrase");
   assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
 });
 
@@ -59,6 +66,11 @@ test("the feeling named most wins, a tie goes to the first, and happy with sad i
   assert.equal(readMood("angry, furious, a little sad").mood.id, "angry");
   assert.equal(readMood("calm then angry").mood.id, "calm");
   assert.equal(readMood("angry then calm").mood.id, "angry");
+  // A listed phrase is read before its words: "bitter" alone is angry and "sweet" tender, together they are bittersweet.
+  assert.equal(readMood("bitter sweet").mood.id, "bittersweet");
+  assert.deepEqual(readMood("bitter sweet").words, ["bitter sweet"]);
+  assert.equal(readMood("bitter").mood.id, "angry");
+  assert.equal(readMood("Letting go, and a little hopeful").mood.id, "bittersweet", "the phrase is named first");
   const mixed = readMood("happy but sad");
   assert.equal(mixed.mood.id, "bittersweet");
   assert.deepEqual(mixed.words, ["happy", "sad"]);
