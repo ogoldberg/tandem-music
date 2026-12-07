@@ -358,7 +358,8 @@ def test_a_feeling_chosen_while_the_ai_answers_is_the_one_kept(studio, tmp_path,
 
     def answer(route):
         if pending == "failure":
-            held.append(lambda: route.fulfill(status=500, json={"detail": "The model is away."}))
+            # A reply that cannot be read fails the request; a 500 would also log a console error of the browser's own.
+            held.append(lambda: route.fulfill(status=200, content_type="application/json", body="not a reply"))
             return
         actions = [] if pending == "reply_without_feeling" else [{"type": "set_feel", "feeling": "calm"}]
         release = lambda: route.fulfill(status=200, json={"reply": "Calm.", "actions": actions})
