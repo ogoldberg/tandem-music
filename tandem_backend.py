@@ -215,6 +215,13 @@ def app_icon(name: str):
 def capture_page(request: Request):
     return page_response("capture.html", request)
 
+# LAND.1: the landing page, what Tandem is, what is built and what is coming. It has no script, and it is
+# not in the service worker's ASSETS (the studio does not need it to start, and a change to its words
+# must not be a new shell version); the worker serves it network first and keeps a copy for offline.
+@app.get("/welcome", include_in_schema=False)
+def landing_page(request: Request):
+    return page_response("landing.html", request)
+
 @app.get("/bundle.js", include_in_schema=False)
 def bundle_js():
     return FileResponse(Path(__file__).resolve().parent / "bundle.js", media_type="text/javascript")

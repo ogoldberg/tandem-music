@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#eaf1f6">
+<title>Tandem: sing a tune, work on it as notes</title>
+<meta name="description" content="Tandem is an experimental-alpha music studio in the browser for someone with a song idea and little time. Sing, hum or beatbox; edit the notes and drums it reads; add chords, a beat and harmony around your tune; export to the tools you finish in.">
+<link rel="icon" href="./icons/icon-192.png"><link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<style>
+/* LAND.1: the landing page at /welcome. No script: everything here is HTML, CSS and one drawn SVG.
+   Daylight paper for what is built, night for what is coming; the dark panels are the studio's own colour. */
+:root{
+  --paper:#eaf1f6; --paper-2:#dbe6ee; --line:#b9c9d6;
+  --ink:#12213a; --ink-soft:#40516a;
+  --night:#0f1a2c; --night-2:#18273f; --night-line:#2c3e5a; --night-text:#e6eef6; --night-soft:#a9b9cd;
+  --red:#bf2f3b; --red-night:#ff8f96; --mint:#8ce6cf; --mint-ink:#0d5a49; --amber:#f5b24a;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua","Noto Serif",Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --wrap:72rem; --gut:clamp(1.1rem,4vw,2.5rem);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 1.0625rem/1.6 var(--sans)}
+h1,h2,h3,p,ul,ol,figure,dl,dd{margin:0}
+ul,ol{padding:0;list-style:none}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--red);outline-offset:3px;border-radius:4px}
+.night :focus-visible{outline-color:var(--mint)}
+.wrap{max-width:var(--wrap);margin:0 auto;padding:0 var(--gut)}
+.skip{position:absolute;left:-999rem;top:0;background:var(--ink);color:#fff;padding:.6rem 1rem;z-index:5}
+.skip:focus{left:0}
+
+/* Top bar */
+.top{display:flex;align-items:center;gap:1rem;padding-top:1rem;padding-bottom:1rem}
+.brand{display:flex;align-items:center;gap:.6rem;font:700 1.35rem/1 var(--serif);text-decoration:none;margin-right:auto}
+.brand svg{width:2rem;height:2rem;flex:none}
+.top nav{display:flex;gap:1.25rem;font-size:.95rem}
+.top nav a{text-underline-offset:.25em;padding:.5rem 0}
+.alpha{font-size:.8rem;font-weight:600;border:1.5px solid var(--ink);border-radius:999px;padding:.1rem .6rem;white-space:nowrap}
+
+/* Hero */
+.hero{padding-top:clamp(1.5rem,5vw,4rem);padding-bottom:clamp(2.5rem,6vw,5rem);display:grid;gap:clamp(1.75rem,4vw,3.5rem)}
+h1{font:700 clamp(2.5rem,6.2vw,4.1rem)/1.04 var(--serif);letter-spacing:-.022em;text-wrap:balance}
+.lede{font-size:clamp(1.1rem,2.2vw,1.3rem);line-height:1.5;max-width:36em;margin-top:1.25rem;color:var(--ink-soft)}
+.acts{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.75rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:3.25rem;padding:.7rem 1.4rem;border-radius:.85rem;font-weight:650;font-size:1.05rem;text-decoration:none;border:2px solid var(--ink)}
+.btn.go{background:var(--ink);color:#fff}
+.btn.go:hover{background:#1d3357}
+.btn.alt{background:transparent;color:var(--ink)}
+.btn.alt:hover{background:var(--paper-2)}
+.honest{margin-top:1.25rem;font-size:.95rem;max-width:40em;color:var(--ink-soft)}
+.honest a{color:var(--ink);font-weight:600}
+
+/* The drawn roll */
+.roll{background:var(--night);border-radius:1.1rem;padding:clamp(.6rem,2vw,1.1rem);box-shadow:0 1.5rem 3rem -1.5rem rgba(18,33,58,.55)}
+.roll svg{display:block;width:100%;height:auto}
+.roll figcaption{color:var(--night-soft);font-size:.85rem;padding:.6rem .35rem .1rem}
+.roll text{font-family:var(--sans)}
+.sung{fill:none;stroke:var(--amber);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:0}
+.nt{fill:#2c8f7c;stroke:var(--mint);stroke-width:1.5}
+@media (prefers-reduced-motion:no-preference){
+  .sung{animation:sing 3.2s .3s cubic-bezier(.4,.1,.5,1) both}
+  .nt{animation:land .35s both;animation-delay:calc(.45s + var(--at)*3.2s)}
+  @keyframes sing{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+  @keyframes land{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+}
+
+/* Sections */
+section{padding:clamp(2.75rem,7vw,5.5rem) 0}
+h2{font:700 clamp(1.9rem,4.6vw,3rem)/1.08 var(--serif);letter-spacing:-.015em;text-wrap:balance}
+.intro{max-width:42em;margin-top:1rem;color:var(--ink-soft)}
+.band{background:var(--paper-2)}
+
+/* Three steps: a real sequence, the guided view's own */
+.steps{display:grid;gap:1.75rem;margin-top:2.25rem;counter-reset:step}
+.steps li{counter-increment:step;display:grid;grid-template-columns:auto 1fr;column-gap:1rem;align-items:start}
+.steps li::before{content:counter(step);font:700 2.6rem/1 var(--serif);color:var(--red);width:1.4em}
+.steps h3{font:700 1.4rem/1.2 var(--serif)}
+.steps p{grid-column:2;color:var(--ink-soft);margin-top:.35rem}
+
+/* What stays yours */
+.yours{display:grid;gap:1.5rem 3rem;margin-top:2.25rem}
+.yours h3{font:700 1.25rem/1.25 var(--serif)}
+.yours p{color:var(--ink-soft);margin-top:.3rem}
+
+/* Lanes: one per kind of thing, like the studio's lane per part */
+.lanes{margin-top:2.5rem;border-top:2px solid var(--ink)}
+.lane{display:grid;gap:.9rem 2.5rem;padding:1.6rem 0;border-bottom:1px solid var(--line)}
+.lane h3{font:700 1.45rem/1.15 var(--serif);display:flex;gap:.65rem;align-items:baseline}
+.lane h3::before{content:"";flex:none;width:1.5rem;height:.7rem;border-radius:.2rem;background:var(--ink);transform:translateY(-.05rem)}
+.lane .note{font-size:.9rem;color:var(--ink-soft);margin-top:.5rem}
+.feats li{break-inside:avoid;padding:.3rem 0}
+.feats strong{font-weight:650}
+.feats li{color:var(--ink-soft)}
+.feats li strong{color:var(--ink)}
+.lic{white-space:nowrap;font-size:.8rem;font-weight:600;border:1px solid var(--ink-soft);border-radius:.3rem;padding:0 .35rem;color:var(--ink)}
+
+/* How far along */
+.status{display:grid;gap:1.5rem 3rem;margin-top:2rem}
+.status dt{font-weight:650}
+.status dd{color:var(--ink-soft);margin-top:.2rem}
+
+/* Coming: night, hollow notes */
+.night{background:var(--night);color:var(--night-text)}
+.night .intro{color:var(--night-soft)}
+.night .lanes{border-top-color:var(--night-text)}
+.night .lane{border-bottom-color:var(--night-line)}
+.night .lane h3::before{background:transparent;border:1.5px dashed var(--mint)}
+.night .lane .note,.night .feats li{color:var(--night-soft)}
+.night .feats li strong{color:var(--night-text)}
+.night a{color:var(--mint)}
+.near{border:1.5px dashed var(--mint);border-radius:1rem;padding:1.25rem 1.4rem;margin-top:2.25rem;max-width:46em}
+.near h3{font:700 1.4rem/1.2 var(--serif)}
+.near p{color:var(--night-soft);margin-top:.4rem}
+
+/* Closing */
+.close{text-align:left}
+.close .acts{margin-top:1.5rem}
+footer{border-top:1px solid var(--line);padding:1.5rem 0 2.5rem;font-size:.9rem;color:var(--ink-soft)}
+footer p+p{margin-top:.4rem}
+
+@media (max-width:40rem){.top nav{display:none}}
+@media (min-width:48rem){
+  .steps{grid-template-columns:repeat(3,1fr);gap:2.5rem}
+  .yours,.status{grid-template-columns:1fr 1fr}
+}
+@media (min-width:62rem){
+  .hero{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:center}
+  .lane{grid-template-columns:15rem minmax(0,1fr)}
+  .feats{columns:2;column-gap:2.5rem}
+}
+</style></head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="wrap top">
+  <a class="brand" href="/welcome" aria-label="Tandem">
+    <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#12213a"/><g transform="translate(256 256) scale(1.25) translate(-263 -243)"><rect x="224" y="150" width="24" height="200" fill="#e9f4ff"/><rect x="364" y="120" width="24" height="200" fill="#e9f4ff"/><polygon points="224,128 388,98 388,150 224,180" fill="#e9f4ff"/><ellipse cx="196" cy="350" rx="54" ry="38" transform="rotate(-20 196 350)" fill="#d9434e"/><ellipse cx="336" cy="320" rx="54" ry="38" transform="rotate(-20 336 320)" fill="#8ce6cf"/></g></svg>
+    Tandem
+  </a>
+  <nav aria-label="On this page"><a href="#built">What is built</a><a href="#status">How far along</a><a href="#coming">What is coming</a></nav>
+  <span class="alpha">Experimental alpha</span>
+</header>
+
+<main id="main">
+<div class="wrap hero">
+  <div>
+    <h1>Sing the tune in your head. Then work on it as notes.</h1>
+    <p class="lede">Tandem is a music studio in the browser for someone with a song idea and not much time. Hum, sing or beatbox. It reads your take into notes and drums you can edit, helps you put chords, a beat and harmony around your tune, and exports to the tools you finish in.</p>
+    <div class="acts">
+      <a class="btn go" id="open-studio" href="/">Open the studio</a>
+      <a class="btn alt" id="open-capture" href="/capture">Capture on your phone</a>
+    </div>
+    <p class="honest">No account. Tandem is an experimental alpha: most of it is covered by automated tests but has not yet been checked on real devices or judged by ear. <a href="#status">How far along it is</a>.</p>
+  </div>
+  <figure class="roll">
+    <svg viewBox="0 0 640 300" role="img" aria-labelledby="rolltitle">
+      <title id="rolltitle">A drawing of a piano roll: a wavering sung line, the held notes read from it, chord names above and a drum pattern below.</title>
+      <defs>
+        <pattern id="beat" width="37.5" height="176" patternUnits="userSpaceOnUse" x="20" y="44"><rect width="1" height="176" fill="#22324c"/></pattern>
+        <pattern id="hat" width="18.75" height="10" patternUnits="userSpaceOnUse" x="20" y="236"><rect x="2" y="2" width="5" height="6" rx="1.5" fill="#a9b9cd"/></pattern>
+        <pattern id="kick" width="75" height="12" patternUnits="userSpaceOnUse" x="20" y="270"><rect x="1" y="1" width="12" height="10" rx="2.5" fill="#ff8f96"/></pattern>
+        <pattern id="snare" width="75" height="12" patternUnits="userSpaceOnUse" x="57.5" y="252"><rect x="1" y="1" width="12" height="10" rx="2.5" fill="#f5b24a"/></pattern>
+      </defs>
+      <!-- pitch rows -->
+      <g fill="#18273f"><rect x="20" y="44" width="600" height="22"/><rect x="20" y="88" width="600" height="22"/><rect x="20" y="132" width="600" height="22"/><rect x="20" y="176" width="600" height="22"/></g>
+      <rect x="20" y="44" width="600" height="176" fill="url(#beat)"/>
+      <!-- bar lines and chord names -->
+      <g stroke="#3a4f70" stroke-width="1.5"><path d="M20 30V290M170 30V290M320 30V290M470 30V290M620 30V290"/></g>
+      <g fill="#e6eef6" font-size="17" font-weight="650"><text x="28" y="24">C</text><text x="178" y="24">Am</text><text x="328" y="24">F</text><text x="478" y="24">G</text></g>
+      <!-- the notes read from the sung line -->
+      <g>
+        <rect class="nt" style="--at:.04" x="24" y="156" width="66" height="18" rx="4"/>
+        <rect class="nt" style="--at:.15" x="98" y="134" width="34" height="18" rx="4"/>
+        <rect class="nt" style="--at:.21" x="136" y="112" width="32" height="18" rx="4"/>
+        <rect class="nt" style="--at:.28" x="174" y="112" width="98" height="18" rx="4"/>
+        <rect class="nt" style="--at:.45" x="280" y="134" width="38" height="18" rx="4"/>
+        <rect class="nt" style="--at:.53" x="324" y="90" width="68" height="18" rx="4"/>
+        <rect class="nt" style="--at:.65" x="398" y="68" width="32" height="18" rx="4"/>
+        <rect class="nt" style="--at:.71" x="436" y="90" width="32" height="18" rx="4"/>
+        <rect class="nt" style="--at:.79" x="476" y="134" width="136" height="18" rx="4"/>
+      </g>
+      <!-- the voice -->
+      <path class="sung" pathLength="1" d="M22 176C30 166 40 163 52 166S76 163 90 165C96 160 98 146 106 142S122 145 130 143C134 136 136 124 144 120S160 123 172 121C190 118 200 124 216 120S250 123 270 121C276 126 278 140 286 144S304 141 318 143C322 130 322 104 332 98S360 101 392 99C396 92 398 80 406 76S422 79 430 77C434 84 436 96 444 100S460 97 468 99C472 112 474 138 484 144S520 140 540 144S580 141 600 143S610 146 614 150"/>
+      <!-- drums -->
+      <rect x="20" y="236" width="600" height="10" fill="url(#hat)"/>
+      <rect x="20" y="252" width="600" height="12" fill="url(#snare)"/>
+      <rect x="20" y="270" width="600" height="12" fill="url(#kick)"/>
+    </svg>
+    <figcaption>A drawing, not a screenshot: the line is a voice, the bars are the notes Tandem reads from it, with chords above and a beat below.</figcaption>
+  </figure>
+</div>
+
+<section class="band" aria-labelledby="h-steps">
+  <div class="wrap">
+    <h2 id="h-steps">Three steps, and every control behind them</h2>
+    <p class="intro">A new person gets a guided view. The full studio, a lane for each part with all its controls, is one tap away and does the same things.</p>
+    <ol class="steps">
+      <li><h3>Sing</h3><p>Record after a one-bar count-in, or bring in a recording you already have. Tandem cleans the take up, reads the notes, finds the speed and lines it up, and tells you what it did.</p></li>
+      <li><h3>Your song</h3><p>One place to play it, with a view for each kind of change: notes, timing, words, chords, the beat, the sound, the shape of the song. Each view has Before and After, and Put it back.</p></li>
+      <li><h3>Share</h3><p>Share the mix as a WAV, save the whole song as one file, print a song sheet, or export for a DAW or a notation app.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section aria-labelledby="h-yours">
+  <div class="wrap">
+    <h2 id="h-yours">It starts from your idea and keeps it yours</h2>
+    <div class="yours">
+      <div><h3>Your melody and your voice</h3><p>Tandem does not write a song from a prompt. The tune is the one you sang. The original recording is always kept, and the melody is locked against changes from the AI unless you unlock it.</p></div>
+      <div><h3>Notes you can edit</h3><p>What you sing becomes notes and drum hits on a roll, not only rendered audio. Move them, redraw them, change one chord. Every edit can be undone.</p></div>
+      <div><h3>Worked out on your device</h3><p>Transcription, beatbox reading, vocal clean-up and pitch fixing run in the browser by default. Your work and recordings are stored on your device. There are no accounts and no server-side storage.</p></div>
+      <div><h3>Finished in your own tools</h3><p>Tandem is a place to start ideas. Stems, multi-track MIDI, MusicXML and DAWproject files carry the song on to a DAW or a notation app.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="built" aria-labelledby="h-built">
+  <div class="wrap">
+    <h2 id="h-built">What is built today</h2>
+    <p class="intro">Everything in this section is in the app now. Built means implemented and covered by automated tests. It does not mean checked on your device or judged by ear; the next section says what has been.</p>
+    <div class="lanes">
+
+      <div class="lane">
+        <div><h3>Sing and capture</h3></div>
+        <ul class="feats">
+          <li><strong>Record or import.</strong> A one-bar count-in on a click at the song's speed. The take is exactly what you sang after it, and the click is never mixed in.</li>
+          <li><strong>Live pitch guide.</strong> See your pitch against the melody or the key while you sing. The take is unchanged.</li>
+          <li><strong>Tap the speed.</strong> Four or more taps set the tempo.</li>
+          <li><strong>Sing over the song.</strong> Hear the parts while you record. The take is lined up using a measured round trip for your microphone and speakers.</li>
+          <li><strong>Every take kept.</strong> Use one, or comp the best stretches of several with crossfades. Record extra layers as tracks of their own.</li>
+          <li><strong>Phone capture page.</strong> One record button. Ideas stay on the phone, open in the studio, or travel as a single file. Once installed to the home screen it opens with no network.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Notes and editing</h3></div>
+        <ul class="feats">
+          <li><strong>Singing to notes, on the device.</strong> Spotify's Basic Pitch model, self-hosted with the app. A held pitch is one note; a slide joins the note it settles on.</li>
+          <li><strong>Beatbox to drums.</strong> Onsets become kick, snare and hi-hat hits by a simple heuristic. Expect to correct it.</li>
+          <li><strong>Piano roll editing.</strong> Select, drag, resize and draw notes; shift by octave or in-key step; draw a line and have it read like a sung one.</li>
+          <li><strong>Phrases and timing.</strong> Move, copy or transpose a whole phrase. Detect the tempo and quantize with swing.</li>
+          <li><strong>Words.</strong> Type the lyrics and see one syllable under each note.</li>
+          <li><strong>Fit.</strong> Shows which melody notes are in the chord, in the key or outside it, and where a phrase comes to rest.</li>
+          <li><strong>Timeline.</strong> Play from any point; drag a stretch to loop it.</li>
+          <li><strong>Undo, redo and named versions.</strong> Every edit is one labelled step.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Chords, beat and arrangement</h3></div>
+        <ul class="feats">
+          <li><strong>Chords from your melody.</strong> Finds the key and writes a chord progression or a bass line under the tune. Chord names sit above the roll, and one chord can be changed on its own.</li>
+          <li><strong>Harmony voice.</strong> Create harmony offers lines to try in the roll and hear before you keep one.</li>
+          <li><strong>Starter beats and fills.</strong> Four grooves at the song's speed, with fills before section changes.</li>
+          <li><strong>Genre.</strong> Pop, rock, folk, jazz, hip-hop or electronic steers the chords, the beat and the instruments.</li>
+          <li><strong>Song shape.</strong> Mark sections and see the song as blocks. Play one again, move it, add an intro or an ending. Recordings move with the notes and are never cut.</li>
+          <li><strong>Sampled instruments.</strong> Melody, harmony and drums play recorded General MIDI samples from the MIT-licensed FluidR3_GM set.</li>
+          <li><strong>Mixer.</strong> Level, mute and solo for every part, and a little room on the voice.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Voice tools</h3><p class="note">Experimental. This is not studio-grade vocal correction.</p></div>
+        <ul class="feats">
+          <li><strong>Polish.</strong> EQ, a gate and compression on the device. It never touches pitch.</li>
+          <li><strong>Tune.</strong> Pitch correction with the WORLD vocoder, compiled to WebAssembly so it runs on the device by default.</li>
+          <li><strong>Pitch line editor.</strong> Drag the target notes, keep the vibrato, snap to a key.</li>
+          <li><strong>Sing it in my voice.</strong> Tunes your own take onto a harmony line you kept.</li>
+          <li><strong>The original stays.</strong> Polished and tuned versions are kept beside the recording, never over it.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Practice</h3><p class="note">Pitch and timing only. Breath, strain and tone are not judged: a microphone cannot measure them reliably.</p></div>
+        <ul class="feats">
+          <li><strong>Practise a stretch.</strong> A section or phrase goes round with the song. Each pass is scored note by note: sharp or flat, early or late, not heard.</li>
+          <li><strong>Range and progress.</strong> Your range and each stretch's scores by day, kept on the device and never in the song file.</li>
+          <li><strong>Warm-ups.</strong> Scales, arpeggios, intervals and a siren in your song's key, inside your range.</li>
+          <li><strong>Ask about a pass.</strong> With a model connected, the chat gets the scores and gives its reading of them, labelled as such.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Ask Tandem</h3><p class="note">Needs a text model to be connected. Without one, the rest of the studio works as it is.</p></div>
+        <ul class="feats">
+          <li><strong>Ask for a change in words.</strong> The model answers with actions from a fixed list. Tandem checks and clamps them and applies the reply as one edit you can undo.</li>
+          <li><strong>Melody lock.</strong> On by default. A reply that tries to change your melody has that part dropped, and says so.</li>
+          <li><strong>The studio makes the music.</strong> When the chat adds chords, a beat or a genre it runs the studio's own generators. The model never writes harmony notes.</li>
+          <li><strong>Your choice of model.</strong> OpenAI-compatible servers (Ollama included), Anthropic or Gemini. The request carries the song's notes, not your recordings.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Exports and sharing</h3></div>
+        <ul class="feats">
+          <li><strong>WAV and stems.</strong> The mix, or a zip with one WAV per part and recorded vocal, all the same length so they line up.</li>
+          <li><strong>MIDI.</strong> A multi-track file with tempo, key and named tracks.</li>
+          <li><strong>MusicXML.</strong> Melody and harmony as a score, with the words and chord symbols.</li>
+          <li><strong>DAWproject.</strong> Note tracks and every recording, in the open format that Bitwig Studio, Studio One and Cubase import.</li>
+          <li><strong>MIDI keyboards and synths.</strong> Play and record from a keyboard, or send the song to a MIDI output, where the browser has Web MIDI.</li>
+          <li><strong>Song sheet.</strong> Words with the chords over them, to print or save as a PDF.</li>
+          <li><strong>Save and share.</strong> The whole song with its recordings as one file, or the mix through the phone's share sheet.</li>
+          <li><strong>Hear how it grew.</strong> One play-through from the first take to the finished mix.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>The Mac app and its local models</h3><p class="note">Runs from source today. There is no signed app to download yet. The models are checked on test fixtures and not yet judged by ear.</p></div>
+        <ul class="feats">
+          <li><strong>The same studio in a native window.</strong> Its own local backend, songs saved as folders of plain files, and no hosted limits on length.</li>
+          <li><strong>Your own AI key.</strong> Kept in the macOS Keychain and sent only to the provider you chose.</li>
+          <li><strong>Models on request.</strong> Each is downloaded when you ask for it and kept only if its size and SHA-256 match.</li>
+          <li><strong>Separate the voice from music.</strong> Demucs (htdemucs). The licence of its weights is still to be confirmed.</li>
+          <li><strong>A band from your hum.</strong> MusicGen-Melody follows your melody in a style you describe. <span class="lic">CC-BY-NC 4.0</span> weights: non-commercial use only.</li>
+          <li><strong>A band from your notes.</strong> Magenta RealTime 2 (small) plays the melody and chords. Apple silicon only. <span class="lic">CC-BY 4.0</span> weights.</li>
+          <li><strong>Your voice as an instrument.</strong> Soprano saxophone, electric guitar or church organ, with RAVE models from the Intelligent Instruments Lab. <span class="lic">CC-BY-NC 4.0</span></li>
+        </ul>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<section id="status" aria-labelledby="h-status">
+  <div class="wrap">
+    <h2 id="h-status">How far along it is</h2>
+    <p class="intro">Tandem is an experimental alpha. The project counts a feature as working only after an end-to-end check on real devices, and most of those checks have not been done.</p>
+    <dl class="status">
+      <div><dt>Automated tests</dt><dd>Python, Node and headless-Chromium tests cover the features above and run on every change. They do not hear anything.</dd></div>
+      <div><dt>Desktop browsers</dt><dd>The manual checks on macOS Chrome and macOS Safari are all still marked unverified.</dd></div>
+      <div><dt>Android Chrome</dt><dd>Import, on-device transcription, editing, export and offline handling passed on one Pixel 7, with the sound off. Microphone recording, polish, tuning and the chat are unverified there.</dd></div>
+      <div><dt>Phone capture</dt><dd>Checked by hand on one Android phone, including offline use and a locked screen. Not yet checked on an iPhone.</dd></div>
+      <div><dt>By ear</dt><dd>The sampled instruments, generated chords and harmony lines, pitch correction on real singing and the Mac app's models have not been judged by listening.</dd></div>
+      <div><dt>The Mac app</dt><dd>Implemented from source and waiting for the same checks in its real window.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="night" id="coming" aria-labelledby="h-coming">
+  <div class="wrap">
+    <h2 id="h-coming">What is coming</h2>
+    <p class="intro">Nothing in this section is in the app. These are the open items on the project's roadmap. They are plans, with no dates, and plans change.</p>
+
+    <div class="near">
+      <h3>Arriving: Make it feel</h3>
+      <p>Say how the song should feel, in your own words or by picking one of ten feelings, and Tandem reshapes the chords, instruments, beat and mix around your tune. The melody, the speed and your recordings do not change. With a model connected, the model chooses and shapes the feeling. This is written and in review, not yet in the app, and whether each feeling sounds like its name has not been judged by ear.</p>
+    </div>
+
+    <div class="lanes">
+
+      <div class="lane">
+        <div><h3>From a few seconds to a whole song</h3></div>
+        <ul class="feats">
+          <li><strong>Change one verse, change them all.</strong> Sections with the same name kept alike.</li>
+          <li><strong>Add a new part and sing it.</strong> Record a chorus in place, where its block sits in the song.</li>
+          <li><strong>Round and round.</strong> Loop a part while recording and keep the best pass.</li>
+          <li><strong>Build in layers.</strong> Stack a beat or a part one sound at a time while it loops.</li>
+          <li><strong>Make it a song.</strong> A whole shape proposed from the parts you have, heard before anything changes.</li>
+          <li><strong>The beat as a grid of steps.</strong> One bar of kick, snare and hi-hat to tap in.</li>
+          <li><strong>Loud and soft notes.</strong> A level for each note and drum hit, in every part and export.</li>
+          <li><strong>Beatbox to a fuller kit.</strong> Toms, claps, crash and open hat, with a better classifier.</li>
+          <li><strong>The shape in the files.</strong> Section names in the MIDI, MusicXML and DAWproject exports.</li>
+          <li><strong>Ask Tandem to shape the song.</strong> "Play the verse twice, then the chorus."</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Sing it to the chat</h3></div>
+        <ul class="feats">
+          <li><strong>More than one note line.</strong> An instrument line as a part of its own, beside the melody.</li>
+          <li><strong>Hum into the chat.</strong> "Add a guitar line that goes like this."</li>
+          <li><strong>Say it instead of typing it.</strong> Speech turned into text on the device, with the hum told apart from the words.</li>
+          <li><strong>Spoken conversation.</strong> Talking with Tandem alongside text.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>The band room</h3><p class="note">A design proposal, in review. Nothing here is built.</p></div>
+        <ul class="feats">
+          <li><strong>The conversation belongs to the song.</strong> The chat kept with the song, with notes on what was decided.</li>
+          <li><strong>A reply is a proposal you hear first.</strong> Hear it, keep it, or not that.</li>
+          <li><strong>Point at it.</strong> "Here" means the bar, loop, block or notes you have chosen.</li>
+          <li><strong>Say it with a sound.</strong> Sing or beatbox an example into the chat. A short clip of it would go to the model only if you agree.</li>
+          <li><strong>Two ways.</strong> Up to three proposals to compare.</li>
+          <li><strong>Tandem asks back.</strong> A question with a few choices to tap.</li>
+          <li><strong>Talk and listen.</strong> Hands-free, with the song looping.</li>
+          <li><strong>Proved over a long session.</strong> Scripted sessions of twenty to forty turns, scored.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>More ways to feel and to compose</h3></div>
+        <ul class="feats">
+          <li><strong>A feeling for one section.</strong> A tender verse and a triumphant chorus.</li>
+          <li><strong>Explain and compare in the chat.</strong> Why a phrase feels unresolved, or how two versions differ, in words.</li>
+          <li><strong>Feel the beat.</strong> An experiment: kick and bass as vibration on an Android phone.</li>
+          <li><strong>Asking first.</strong> Anything aimed at Deaf and hard-of-hearing musicians waits until they have been asked what they want.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>The Mac app and models</h3></div>
+        <ul class="feats">
+          <li><strong>A signed app.</strong> A notarized download with auto-update, in place of running from source.</li>
+          <li><strong>A licence decision.</strong> Whether Tandem is distributed, which decides the model weights it may ship.</li>
+          <li><strong>Optional hosted music generation.</strong> With your own key, for people without a capable Mac, with the source of each part made clear.</li>
+        </ul>
+      </div>
+
+      <div class="lane">
+        <div><h3>Proving it</h3></div>
+        <ul class="feats">
+          <li><strong>The device matrix.</strong> Every journey checked by hand on macOS Chrome, macOS Safari and Android Chrome.</li>
+          <li><strong>iPhone capture.</strong> The capture page checked on a real iPhone.</li>
+          <li><strong>A blind listening test.</strong> Tuned against untuned real singing, recorded with consent.</li>
+          <li><strong>The chat with a real key.</strong> AI edits checked end to end on the hosted app and in the Mac app's window.</li>
+        </ul>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<section class="close" aria-labelledby="h-close">
+  <div class="wrap">
+    <h2 id="h-close">Have a tune? Sing it in.</h2>
+    <p class="intro">It opens in the browser with nothing to install and no account. Allow the microphone when asked, or bring a recording.</p>
+    <div class="acts">
+      <a class="btn go" href="/">Open the studio</a>
+      <a class="btn alt" href="/capture">Capture on your phone</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Tandem is an experimental alpha. This page follows the project's product, roadmap and testing notes as of 7 December 2026.</p>
+    <p>Basic Pitch is by Spotify. WORLD, Demucs, MusicGen, Magenta RealTime and RAVE are the work of their authors, used under their own licences.</p>
+  </div>
+</footer>
+</body></html>
