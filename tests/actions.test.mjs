@@ -7,8 +7,9 @@ import { HANDLERS, applyActions, feelingActions, songSummary, MAX_SUMMARY_CHORDS
 import { CHORD_QUALITIES, generateHarmony, readChords, chordName } from "../harmony.js";
 import { KEY_NAMES } from "../contour.js";
 import { GROOVES, grooveHits, barsToCover } from "../beats.js";
+import { barOrigin } from "../bars.js";
 import { GENRE_IDS, genreChanges, harmonyStyle } from "../genre.js";
-import { MOODS, MOOD_IDS, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
+import { MOODS, MOOD_IDS, moodById, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
 import { VOICINGS, RHYTHMS } from "../genre.js";
 import { INSTRUMENTS } from "../voices.js";
 import { channel } from "../mixer.js";
@@ -307,6 +308,26 @@ test("a starter beat stays Tandem's to replace after a tempo change in the same 
   const fresh = { ...withBeat(), drums: [] };
   applyActions(fresh, [{ type: "add_beat", groove: "shuffle", bars: 4 }, { type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars });
   assert.deepEqual(fresh.drums, grooveHits("straight", { bpm: 200, bars: 25 }));
+});
+
+test("after a new speed in the same reply the chords are on the grid of the beat set_feel writes", () => {
+  // A tune sung off the grid, with a starter beat on its bar grid at 100. At 115 the old hits no longer mark the bars,
+  // so chords read against them start somewhere else than the new beat does.
+  const notes = [60, 64, 67, 62, 65, 69, 60, 67].map((m, i) => ({ m, t: 0.13 + i * 0.6, d: 0.4 }));
+  const grid = q => barOrigin({ bpm: q.bpm, notes: q.notes, drums: [], harmony: q.harmony, voice2: q.voice2, grid: null });
+  const p = { bpm: 100, instrument: "piano", notes, harmony: [], voice2: [], drums: [] };
+  p.drums = grooveHits("straight", { bpm: 100, bars: 4, from: grid(p) });
+  assert.equal(applyActions(p, [{ type: "set_tempo", bpm: 115 }, { type: "set_feel", feeling: "joyful" }]), 2);
+  assert.equal(p.drums[0].t, grid(p));
+  assert.equal(p.harmony[0].t, p.drums[0].t);
+  // The chords are what the generator makes of the song as the reply leaves it.
+  assert.deepEqual(p.harmony, generateHarmony(p, { style: "chords", feel: moodById("joyful").harmony }).notes);
+  // A feeling without drums: the chords are on the tune's own grid, not the removed beat's.
+  const q = { bpm: 100, instrument: "piano", notes, harmony: [], voice2: [], drums: [] };
+  q.drums = grooveHits("straight", { bpm: 100, bars: 4, from: grid(q) });
+  assert.equal(applyActions(q, [{ type: "set_tempo", bpm: 115 }, { type: "set_feel", feeling: "joyful", beat: "none" }]), 2);
+  assert.deepEqual(q.drums, []);
+  assert.deepEqual(q.harmony, generateHarmony(q, { style: "chords", feel: moodById("joyful").harmony }).notes);
 });
 
 test("set_feel makes what Make it feel makes, shaped as asked, and reports it", () => {

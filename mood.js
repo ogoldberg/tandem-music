@@ -228,8 +228,14 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape
   const m = shapeMood(listed, shape);
   const p = project ?? {}, changes = {}, report = [];
   // The chords: made again in the feeling's way over the tune, in the key menu's key.
+  // The beat first: only over no drums or Tandem's own starter beat. The chords are then made over the drums the
+  // song ends up with, so both are on one bar grid (a starter beat left at an old tempo marks no bars).
+  const drums = p.drums ?? [], ours = !drums.length || starter === true || isStarterBeat(drums, { bpm: p.bpm, from });
+  const g = m.groove ? grooveById(m.groove) : null;
+  if (ours && g) changes.drums = grooveHits(g.id, { bpm: p.bpm, bars, from });
+  else if (ours && drums.length) changes.drums = [];
   if ((p.notes?.length ?? 0) > 0) {
-    const h = generateHarmony(p, { style: "chords", key, feel: m.harmony });
+    const h = generateHarmony({ ...p, drums: changes.drums ?? drums }, { style: "chords", key, feel: m.harmony });
     changes.harmony = h.notes;
     changes.harmony_instrument = m.instruments.harmony;
     report.push({ part: "chords", text: "Chords in " + keyLabel(h.key) + ": " + lower(chordWords(m)) + ", on " + lower(label(m.instruments.harmony)) });
@@ -239,18 +245,13 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape
   // The melody's instrument; its notes are never touched.
   if (p.instrument !== m.instruments.melody) changes.instrument = m.instruments.melody;
   report.push({ part: "melody", text: "Your tune on " + lower(label(m.instruments.melody)) + ", its notes as you sang them" });
-  // The beat: only over no drums or Tandem's own starter beat.
-  const drums = p.drums ?? [], ours = !drums.length || starter === true || isStarterBeat(drums, { bpm: p.bpm, from });
-  if (m.groove) {
-    const g = grooveById(m.groove);
+  if (g) {
     if (ours) {
-      changes.drums = grooveHits(g.id, { bpm: p.bpm, bars, from });
       report.push({ part: "beat", text: "A " + lower(g.name) + " beat" + (m.drums < -6 ? ", played softly" : m.drums > 0 ? ", played hard" : "") });
     } else {
       report.push({ part: "beat", text: "Your own beat stays as it is" });
     }
   } else if (ours) {
-    if (drums.length) changes.drums = [];
     report.push({ part: "beat", text: "No drums: this feeling sits better without a beat" });
   } else {
     report.push({ part: "beat", text: "Your own beat stays as it is; this feeling often goes without drums, which you can mute in Sound" });
