@@ -1323,7 +1323,7 @@ def test_basic_pitch_follows_a_low_hum_with_slides_and_sustains_its_notes(studio
     for i, n in enumerate(notes):
         # Each note starts within its slide (or at the first note) and ends near where the next starts.
         # HUM.1: where the model hears the note struck as its 250 ms slide arrives, the note starts there.
-            assert -0.05 < n["t"] - i * 0.7 < 0.27, (i, n)
+        assert -0.05 < n["t"] - i * 0.7 < 0.27, (i, n)
         assert n["d"] > 0.45, (i, n)
 
 
