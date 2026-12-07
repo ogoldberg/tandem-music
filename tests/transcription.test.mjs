@@ -210,3 +210,24 @@ test("a take at concert pitch is read exactly as before (HUM.3)",()=>{
   const {contours,frames,seconds}=hummed(()=>0);
   assert.deepEqual(melodyFromModel({contours,frames},seconds),melodyFromModel({contours,frames},seconds,{tuning:null}));
 });
+test("Transcribe reads the model's onsets: a note struck again at its pitch is two notes, a held one is one (HUM.1)",async()=>{
+  // C4 for 1.2 s. Struck again at 0.6 s: the pitch's salience dips just before and the model's onset output peaks there.
+  const model=struck=>{
+    const contours=[],frames=[],onsets=[];
+    for(let r=0;frameTime(r)<1.4;r++){
+      const t=frameTime(r),c=new Array(264).fill(0),f=new Array(88).fill(0),o=new Array(88).fill(0);
+      if(t<1.2){c[(60-21)*3+1]=struck&&t>=.54&&t<.6?.2:.9;f[60-21]=.7}
+      contours.push(c);frames.push(f);onsets.push(o);
+    }
+    if(struck)onsets[contours.findIndex((_,r)=>frameTime(r)>=.6)][60-21]=.9;
+    return async()=>({
+      BasicPitch:class{async evaluateModel(buffer,onFrames,onProgress){onFrames(frames,onsets,contours);onProgress(1)}},
+      outputToNotesPoly:()=>[],addPitchBendsToNoteEvents:(_c,raw)=>raw,noteFramesToTime:()=>[],env:noEnv,
+    });
+  };
+  const again=await transcribeWithBasicPitch(buffer22k(1.4),()=>{},{loadModule:model(true)});
+  assert.deepEqual(again.map(n=>n.m),[60,60]);
+  assert.ok(Math.abs(again[1].t-.6)<.05,`the second note starts where it is struck: ${JSON.stringify(again)}`);
+  const held=await transcribeWithBasicPitch(buffer22k(1.4),()=>{},{loadModule:model(false)});
+  assert.deepEqual(held.map(n=>n.m),[60]);
+});

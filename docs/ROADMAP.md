@@ -177,7 +177,7 @@ This is the working task list, in strategic order: protect the deployment, prove
 
 - [x] **HUM.2** The score is written from the song's first bar line
   - **Acceptance:** a tune sung in free time is barred where it was sung in Export MusicXML; a first note within a thirty-second of the beat is on the beat; a project on the grid is written as before (`node --test tests/bars.test.mjs tests/notation.test.mjs tests/humbench.test.mjs && python -m pytest tests/test_notation.py -q`).
-  - Done: `bars.js` `fromBarLine`, used by `notation.js` `musicXml`; `barOrigin`. Three `csd-dev` takes get a wrong bar-origin guess with it (written score 66.8 to 64.0 there).
+  - Done: `bars.js` `fromBarLine`, used by `notation.js` `musicXml`; `barOrigin`, and `scoreOrigin` where the first note is read just after a beat that falls before zero: only the score starts on that beat, the studio's bars (chords, starter beat, Song shape, Add intro) are as before. Three `csd-dev` takes get a wrong bar-origin guess with it (written score 66.8 to 64.0 there).
 
 - [x] **HUM.3** A take sung flat or sinking is read against its own pitch
   - From HUM.0: a synthetic take that sinks 70 cents has 27.6 semitone errors per 100 notes and its key is never right; legato hums' notes are found 50 to 80 ms late and repeated notes in them are not struck again.

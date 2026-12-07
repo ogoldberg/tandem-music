@@ -20,6 +20,12 @@ test("note measures use mir_eval's tolerances: 50 ms onset, half a semitone, off
   // Onset 50 ms off still counts, 60 ms does not.
   assert.equal(noteScores([note(60, 1)], [note(60, 1.05)]).con.f, 1);
   assert.equal(noteScores([note(60, 1)], [note(60, 1.06)]).con.f, 0);
+  // Half a semitone off still counts, a little more does not.
+  assert.equal(noteScores([note(60, 1)], [note(60.25, 1)]).conp.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(60.5, 1)]).conp.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(59.5, 1)]).conp.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(60.51, 1)]).conp.f, 0);
+  assert.equal(noteScores([note(60, 1)], [note(59.49, 1)]).conp.f, 0);
   // A semitone off: the onset counts, the pitch does not.
   const flat = noteScores([note(60, 1)], [note(59, 1)]);
   assert.equal(flat.con.f, 1); assert.equal(flat.conp.f, 0);
@@ -111,3 +117,79 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
   // One wrong pitch in eight.
   close(scoreMatch(ref, ref.map((n, i) => (i === 3 ? { ...n, m: n.m + 1 } : n))).on, 7 / 8);
 });
+
+// The command itself, over a folder of clips whose model output is empty (no frames): which takes it reads.
+{
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const bench = new URL("../tools/hum-bench/bench.mjs", import.meta.url).pathname;
+  // A clip is [name, set, modelled, model]: `model` is {frames, data} (a Float32Array), else an empty output.
+  const inFolder = (clips, use) => {
+    const out = mkdtempSync(join(tmpdir(), "humbench-"));
+    try {
+      mkdirSync(join(out, "clips")); mkdirSync(join(out, "model"));
+      for (const [name, set, modelled = true, model = { frames: 0, data: new Float32Array(0) }] of clips) {
+        writeFileSync(join(out, "clips", name + ".truth.json"), JSON.stringify({ set, bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }], score: [{ m: 60, at: 0, length: 4 }] }));
+        if (modelled) { writeFileSync(join(out, "model", name + ".json"), JSON.stringify({ frames: model.frames, duration: 1.16 })); writeFileSync(join(out, "model", name + ".f32"), Buffer.from(model.data.buffer)); }
+      }
+      return use((...args) => spawnSync(process.execPath, [bench, "--out", out, ...args], { encoding: "utf8" }));
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  };
+  const run = (clips, args = []) => inFolder(clips, bench => bench(...args));
+
+  test("the benchmark reads the held-out takes only when csd-test is named", () => {
+    const clips = [["dev", "csd-dev"], ["held", "csd-test"], ["hum", "hum-clean"]];
+    const plain = run(clips);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /^csd-dev\s/m);
+    assert.match(plain.stdout, /^hum-clean\s/m);
+    assert.doesNotMatch(plain.stdout, /csd-test/);
+    assert.match(run(clips, ["--sets", "csd-test"]).stdout, /^csd-test\s/m);
+    // A wider start of the name does not reach them, alone or in the csd-* line.
+    const wide = run(clips, ["--sets", "csd-"]);
+    assert.equal(wide.status, 0, wide.stderr);
+    assert.doesNotMatch(wide.stdout, /^csd-test\s/m);
+    assert.match(wide.stdout, /^csd-\*\s+1 \|/m);
+    assert.doesNotMatch(run(clips, ["--sets", "c"]).stdout, /csd-test/);
+  });
+
+  test("the benchmark refuses a model output shorter than its frames, by the clip's name", () => {
+    const cut = run([["whole", "csd-dev"], ["cut", "csd-dev", true, { frames: 100, data: new Float32Array(0) }]], ["--sets", "csd-dev"]);
+    assert.notEqual(cut.status, 0);
+    assert.match(cut.stderr, /^cut: the model output is 0 bytes/m);
+    assert.doesNotMatch(cut.stdout, /csd-dev/);
+    const long = run([["long", "csd-dev", true, { frames: 1, data: new Float32Array(441) }]], ["--sets", "csd-dev"]);
+    assert.notEqual(long.status, 0);
+    assert.match(long.stderr, /^long: /m);
+    assert.equal(run([["exact", "csd-dev", true, { frames: 1, data: new Float32Array(440) }]], ["--sets", "csd-dev"]).status, 0);
+  });
+
+  test("the benchmark prints a change only for a set with the same clips as the saved run", () => {
+    // One clip the model reads its note in, one it reads nothing in: other clips, not a change in the code.
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const clips = [["a", "hum-a", true, { frames, data }], ["b", "hum-b"], ["c", "csd-dev"]];
+    inFolder(clips, bench => {
+      assert.equal(bench("--sets", "hum-a,csd-dev", "--save", "before").status, 0);
+      const other = bench("--sets", "hum-b,csd-dev", "--against", "before");
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, /^hum-\*.*\([+-]\d/m);
+      assert.match(other.stdout, /no change is shown for hum-b, hum-\*: not the same clips as in "before"/);
+      // The same clips again: nothing is held back.
+      const same = bench("--sets", "hum-a,csd-dev", "--against", "before");
+      assert.doesNotMatch(same.stdout, /no change is shown/);
+    });
+  });
+
+  test("the benchmark refuses to score while a chosen clip has no model output, unless --partial", () => {
+    const clips = [["ready", "csd-dev"], ["missing", "csd-dev", false]];
+    const refused = run(clips, ["--sets", "csd-dev"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /1 of 2 chosen clips have no model output \(missing\)/);
+    assert.equal(run(clips, ["--sets", "csd-dev", "--partial"]).status, 0);
+    // A clip outside the chosen sets is not asked for.
+    assert.equal(run([["ready", "csd-dev"], ["held", "csd-test", false]]).status, 0);
+  });
+}

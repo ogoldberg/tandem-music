@@ -1,5 +1,5 @@
 // HUM.0: score the hum-to-score pipeline on the benchmark clips.
-//   node tools/hum-bench/bench.mjs --out <folder> [--sets hum-,csd-dev] [--save name] [--against name] [--clip id]
+//   node tools/hum-bench/bench.mjs --out <folder> [--sets hum-,csd-dev] [--save name] [--against name] [--clip id] [--partial]
 // Reads <out>/clips/<clip>.truth.json and <out>/model/<clip>.f32 (model.py), runs the shipped code
 // (transcription.js melodyFromModel, groove.js, harmony.js, notation.js) and prints, per set of clips:
 //   notes   COn / COnP / COnPOff F (mir_eval's note measures) and the errors by kind per 100 true notes
@@ -22,17 +22,24 @@ import { noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMa
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
 if (!args.out) throw Error("--out <folder> is needed");
 const clipsDir = join(args.out, "clips"), modelDir = join(args.out, "model");
-const sets = (args.sets || "").split(",").filter(Boolean);
+// Without --sets the synthetic and development sets are scored: the held-out takes (csd-test) only when named.
+const sets = (args.sets || "hum-,csd-dev").split(",").filter(Boolean);
 // --sung '{"strikeMin":0.6}' tries other contour.js sungNotes settings.
 const SUNG = args.sung ? JSON.parse(args.sung) : {};
 // --tuning null reads every take against concert pitch (HUM.3 off); --tuning '{"margin":0.1}' tries other
 // contour.js takeTuning settings.
 const TUNING = args.tuning ? JSON.parse(args.tuning) : {};
+const HELD_OUT = "csd-test";
 
+// The model output is `frames` rows each of the contour (264 wide), the note activations (88) and the onsets (88), as
+// 32-bit floats. A file of any other length (a run cut short) is refused by name, never scored as a bad transcription.
+const ROW_FLOATS = 264 + 88 + 88;
 export function loadModel(name) {
   const info = JSON.parse(readFileSync(join(modelDir, name + ".json"), "utf8"));
   const raw = readFileSync(join(modelDir, name + ".f32"));
-  const flat = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4), n = info.frames;
+  const n = info.frames, want = n * ROW_FLOATS * 4;
+  if (!Number.isInteger(n) || n < 0 || raw.byteLength !== want) throw Error(`${name}: the model output is ${raw.byteLength} bytes, not the ${Number.isInteger(n) && n >= 0 ? want : "whole number of frames'"} its ${n} frames need: run the model on it again.`);
+  const flat = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
   const rows = (from, width) => Array.from({ length: n }, (_, r) => flat.subarray(from + r * width, from + (r + 1) * width));
   return { contours: rows(0, 264), frames: rows(n * 264, 88), onsets: rows(n * (264 + 88), 88), duration: info.duration, seconds: info.seconds };
 }
@@ -89,19 +96,37 @@ export function summarize(rows) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  // --sets names sets by the start of the truth file's `set` (hum-, csd-dev, csd-test), never by a clip's name:
-  // the held-out takes are only read when csd-test is asked for.
+  // --sets names sets by the start of the truth file's `set` (hum-, csd-dev), never by a clip's name. The held-out
+  // takes are only read when csd-test itself is named: a wider start (csd-, c) does not reach them.
   const setOf = n => JSON.parse(readFileSync(join(clipsDir, n + ".truth.json"), "utf8")).set;
-  const names = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
-    .filter(n => existsSync(join(modelDir, n + ".json")) && (!sets.length || sets.some(s => setOf(n).startsWith(s))) && (!args.clip || n === args.clip)).sort();
-  const rows = names.map(scoreClip);
+  const asked = set => (set === HELD_OUT ? sets.includes(HELD_OUT) : sets.some(s => set.startsWith(s)));
+  const chosen = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
+    .filter(n => asked(setOf(n)) && (!args.clip || n === args.clip)).sort();
+  // A clip the model has not been run on would change which takes a result is about: refused unless --partial.
+  const ready = n => existsSync(join(modelDir, n + ".json")) && existsSync(join(modelDir, n + ".f32"));
+  const missing = chosen.filter(n => !ready(n));
+  if (missing.length && !("partial" in args)) {
+    console.error(`${missing.length} of ${chosen.length} chosen clips have no model output (${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", ..." : ""}): run the model on them, or pass --partial to score the rest.`);
+    process.exit(1);
+  }
+  const names = chosen.filter(ready);
+  const rows = [], broken = [];
+  for (const n of names) { try { loadModel(n); } catch (e) { broken.push(e.message); } }
+  if (broken.length) { console.error(broken.join("\n")); process.exit(1); }
+  for (const n of names) rows.push(scoreClip(n));
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }
   const bySet = new Map();
   for (const r of rows) bySet.set(r.set, [...(bySet.get(r.set) || []), r]);
   const groups = [...bySet.entries()].map(([set, rs]) => [set, summarize(rs)]);
   const all = prefix => { const rs = rows.filter(r => r.set.startsWith(prefix)); return rs.length ? [[prefix + "*", summarize(rs)]] : []; };
   const table = [...groups, ...all("hum-"), ...all("csd-")];
-  const before = args.against ? JSON.parse(readFileSync(join(args.out, "results", args.against + ".json"), "utf8")).summary : null;
+  // A change is only printed for a set whose clips are the same ones as in the saved run: other clips are another
+  // measurement, not a change in the code.
+  const saved = args.against ? JSON.parse(readFileSync(join(args.out, "results", args.against + ".json"), "utf8")) : null;
+  const inSet = (set, rs) => rs.filter(r => (set.endsWith("*") ? r.set.startsWith(set.slice(0, -1)) : r.set === set)).map(r => r.name).sort().join("\n");
+  const sameClips = set => !!saved && inSet(set, saved.rows || []) === inSet(set, rows);
+  const before = saved ? Object.fromEntries(Object.entries(saved.summary).filter(([set]) => sameClips(set))) : null;
+  const differ = saved ? table.map(([set]) => set).filter(set => !sameClips(set)) : [];
   const cell = (set, key, v) => {
     const was = before?.[set]?.[key];
     return pct(v) + (was == null || Math.abs(was - v) < 5e-4 ? "       " : ` (${(v - was >= 0 ? "+" : "") + (100 * (v - was)).toFixed(1)})`.padEnd(7));
@@ -113,6 +138,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       + cell(set, "timedOn", s.timedOn) + cell(set, "timedLen", s.timedLen) + cell(set, "timedPhase", s.timedPhase) + s.timedSymbols.toFixed(2).padStart(5) + " | "
       + cell(set, "freeOn", s.freeOn) + cell(set, "freeShifted", s.freeShifted) + cell(set, "freePhase", s.freePhase));
   }
+  if (differ.length) console.log(`\nno change is shown for ${differ.join(", ")}: not the same clips as in "${args.against}".`);
   console.log("\nerrors per 100 true notes:");
   for (const [set, s] of table) console.log(set.padEnd(18) + Object.entries(s.errors).map(([k, v]) => `${k} ${v}`).join("  "));
   if (args.save) {
