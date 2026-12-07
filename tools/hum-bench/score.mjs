@@ -64,9 +64,11 @@ export function noteErrors(truth, guess, pairs) {
       explained.add(at);
       return;
     }
-    if (guess.some(b => pitchOk(a, b) && b.t < a.t - ONSET_TOLERANCE && b.t + b.d > a.t + Math.min(0.1, a.d / 2))) { kinds.merged++; return; }
+    // A note of its own (one matched to no true note) near it is this note early or late; a note that belongs to
+    // another true note and is still sounding has swallowed it.
     const near = guess.findIndex((b, j) => !gDone.has(j) && !explained.has(j) && pitchOk(a, b) && Math.abs(b.t - a.t) <= 0.2);
     if (near >= 0) { kinds[guess[near].t < a.t ? "early" : "late"]++; explained.add(near); return; }
+    if (guess.some(b => pitchOk(a, b) && b.t < a.t - ONSET_TOLERANCE && b.t + b.d > a.t + Math.min(0.1, a.d / 2))) { kinds.merged++; return; }
     kinds.missed++;
   });
   guess.forEach((b, j) => {

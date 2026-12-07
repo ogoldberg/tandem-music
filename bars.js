@@ -90,7 +90,11 @@ export function barOrigin(project) {
   const origin = beatOrigin(times, beat);
   if (fitAt(0) >= ZERO_GRID_SHARE * fitAt(origin) - 1e-9) return 0;
   const sorted = times.slice().sort((a, b) => a - b);
-  const anchor = sorted.find(t => { const x = (t - origin) / beat; return Math.abs(x - Math.round(x)) * beat <= 2 * PHASE_SIGMA_SECONDS; }) ?? origin;
+  const onBeat = sorted.find(t => { const x = (t - origin) / beat; return Math.abs(x - Math.round(x)) * beat <= 2 * PHASE_SIGMA_SECONDS; }) ?? origin;
+  // HUM.2: a first note read a little off the beat (within a thirty-second note of it, so it is written on it) is on
+  // that beat: bar 1 starts there, not at the first later note that is exactly on the beat.
+  const nearest = origin + Math.round((sorted[0] - origin) / beat) * beat;
+  const anchor = Math.abs(sorted[0] - nearest) <= beat / 8 + EPS ? Math.min(onBeat, nearest) : onBeat;
   return round6(((anchor % bar) + bar) % bar);
 }
 
@@ -127,6 +131,22 @@ export function pickup(project) {
   const { origin, bar, beat } = barGrid(project);
   const next = origin + Math.ceil((t - origin) / bar - EPS) * bar, gap = next - t;
   return gap > EPS && gap < beat - EPS ? round6(gap) : 0;
+}
+
+// HUM.2: the song as a score reads it, with a bar line at zero seconds: {project, offset}, every note part and the drums
+// `offset` seconds earlier (offset is the bar origin), or, when something starts before the first bar line (a pickup,
+// a lead-in), a whole bar less than that, so the pickup is in a bar of its own and nothing starts before zero. A song
+// whose bars are counted from zero is returned as it is. A pinned grid moves with the notes.
+export const SCORE_PARTS = Object.freeze(["notes", "harmony", "voice2", "drums"]);
+export function fromBarLine(project) {
+  const { origin, bar, beat } = barGrid(project);
+  if (origin < EPS) return { project, offset: 0 };
+  const early = SCORE_PARTS.some(k => (project[k] || []).some(e => Number(e.t) < origin - beat / 8));
+  const offset = round6(early ? origin - bar : origin);
+  const moved = { ...project };
+  for (const k of SCORE_PARTS) if (Array.isArray(project[k])) moved[k] = project[k].map(e => ({ ...e, t: Math.max(0, round6(Number(e.t) - offset)) }));
+  if (project.grid != null) moved.grid = { origin: 0 };
+  return { project: moved, offset };
 }
 
 // The song as whole bars up to `end` seconds: {start, bars}. `start` is the bar line the song's first bar begins on

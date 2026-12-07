@@ -310,3 +310,52 @@ test("the melody options of pitchContour ignore the noise bins and prefer a stro
   const clear = frame(61, 0.6).map((v, b) => Math.max(v, frame(42, 0.2)[b]));
   close(pitchContour([clear], { threshold: 0.15, lowest: 36, subharmonics: true }).m[0], 61, 0.1);
 });
+
+// HUM.1: the model's onset output and the pitch's salience, as transcription.js melodyFromModel passes them.
+// `peaks` are the times a note is struck; the salience falls to `dip` of itself for 40 ms before each.
+function restruck(line, peaks, { dip = 0.2, onset = 0.9 } = {}) {
+  const frameOf = at => line.t.findIndex(x => x >= at);
+  const at = new Set(peaks.map(frameOf));
+  const strike = r => (at.has(r) ? onset : 0.05);
+  const salience = r => (peaks.some(p => line.t[r] >= p - 0.04 && line.t[r] < p) ? 0.8 * dip : 0.8);
+  return { strike, salience };
+}
+
+test("a note sung again at the same pitch is a new note where it is struck (HUM.1)", () => {
+  // One unbroken pitch line at 60 for 1.5 s, struck again at 0.5 and 1.0: three notes, not one.
+  const line = sung(1.7, t => (t < 1.5 ? 60 + vibrato(t, 15) : NaN));
+  assert.equal(sungNotes(line, loud).length, 1, "without the model's onsets it is one held note");
+  const notes = sungNotes(line, loud, restruck(line, [0.5, 1.0]));
+  assert.deepEqual(notes.map(n => n.m), [60, 60, 60]);
+  close(notes[1].t, 0.5, 0.03);
+  close(notes[2].t, 1.0, 0.03);
+  close(notes[0].t + notes[0].d, notes[1].t, 0.02);
+  close(notes[2].t + notes[2].d, 1.5, 0.02);
+});
+
+test("an onset peak without a dip in the voice is vibrato, not a new note (HUM.1)", () => {
+  const line = sung(1.7, t => (t < 1.5 ? 60 + vibrato(t) : NaN));
+  // The onset output peaks, but the salience never falls: the voice did not fade.
+  const held = sungNotes(line, loud, restruck(line, [0.5, 1.0], { dip: 1 }));
+  assert.equal(held.length, 1);
+  close(held[0].d, 1.5, 0.03);
+  // A dip with too small an onset peak is not a strike either.
+  assert.equal(sungNotes(line, loud, restruck(line, [0.5, 1.0], { onset: 0.3 })).length, 1);
+});
+
+test("a strike too close to the last one does not make a note shorter than `minNote` (HUM.1)", () => {
+  const line = sung(1.7, t => (t < 1.5 ? 60 : NaN));
+  const notes = sungNotes(line, loud, restruck(line, [0.5, 0.55, 1.0]));
+  assert.equal(notes.length, 3);
+  for (const n of notes) assert.ok(n.d >= 0.1, `a note of ${n.d} s`);
+});
+
+test("a slide into a struck note is left out of it: the note starts at the strike (HUM.1)", () => {
+  // 55 held, a scoop of 150 ms up to 60, struck at 0.75 where the pitch arrives.
+  const line = sung(1.6, t => (t < 0.6 ? 55 : t < 0.75 ? 55 + 5 * (t - 0.6) / 0.15 : t < 1.4 ? 60 : NaN));
+  const plain = sungNotes(line, loud);
+  assert.ok(plain[1].t < 0.7, `without onsets the slide belongs to the note (${plain[1].t})`);
+  const notes = sungNotes(line, loud, restruck(line, [0.75]));
+  assert.deepEqual(notes.map(n => n.m), [55, 60]);
+  close(notes[1].t, 0.75, 0.03);
+});

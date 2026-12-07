@@ -1,0 +1,48 @@
+# Hum benchmark (HUM.0)
+
+Scores the hum-to-score path (Transcribe's melody, the tempo, the key and the written score) on recordings whose
+notes are known, so a change to `contour.js`, `transcription.js`, `groove.js`, `harmony.js` or `notation.js` can be
+measured before and after. It is a development tool: nothing here is served or shipped.
+
+## The clips
+
+- **Synthetic hums** (`hum-<way>-<tune>`, 66 clips): the six public-domain tunes of `tests/fixtures/tunes.mjs`, each
+  hummed in eleven ways a person does (plain, flat, sinking, scoops, legato, free time, quick, loose, high, noisy and
+  everything at once). They are synthesised, so they show how the code behaves on a known input, not how real
+  humming is read.
+- **Real singing** (`csd-en<nnn><a|b>`, 86 clips): the first 30 s of each English 4/4 take of the Children's Song
+  Dataset (Choi et al. 2020, CC BY-NC-SA 4.0, research use only). The dataset is never in this repository: download it
+  yourself and pass its folder with `--csd`. Songs 1 to 20 are the set `csd-dev`; the rest are `csd-test`, held out:
+  tune on `csd-dev` and the hums only, and read `csd-test` once, at the end. One trained singer singing words: it
+  says nothing about untrained voices, humming, phones' microphones or rooms.
+
+## Running it
+
+`OUT` is a folder outside the repository (the clips and the model's outputs take about 2 GB).
+
+```bash
+node tools/hum-bench/clips.mjs --out "$OUT" --csd <CSD/english>      # the clips and their true notes
+.venv/bin/python tools/hum-bench/model.py --out "$OUT"               # Basic Pitch in headless Chromium, once per clip
+node tools/hum-bench/bench.mjs --out "$OUT" --sets hum-,csd-dev --save before
+node tools/hum-bench/bench.mjs --out "$OUT" --sets hum-,csd-dev --against before
+```
+
+`model.py` runs the vendored model the studio runs, in the browser, and keeps its outputs, so `bench.mjs` runs the
+rest of the path in Node in seconds: `transcription.js` `melodyFromModel` (what Transcribe writes), `groove.js`
+`estimateTempo` and `quantizeProject`, `harmony.js` `detectKey`, `notation.js` `partMeasures`. `--sets` names sets by
+the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`, `csd-test`); `--sung '{"strike":null}'` passes
+`contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--clip <name>` prints one clip.
+
+## What is measured (`score.mjs`, tested by `tests/humbench.test.mjs`)
+
+- **Notes**: `mir_eval.transcription`'s measures. COn: onset within 50 ms. COnP: and pitch within half a semitone.
+  COnPOff: and offset within the larger of 50 ms and 20% of the note. Precision, recall and F per clip, averaged
+  over clips. Errors per 100 true notes by kind (semitone, octave, other pitch, merged, early, late, missed; split
+  and extra for transcribed notes).
+- **Tempo**: found with no count-in, right within 4%, or at double or half speed.
+- **Key**: right, or relative, a fifth away or parallel. The sung takes have no key of their own: theirs is the key
+  the true notes give.
+- **Score**: the melody written by `notation.js` after the guided flow's default lining-up, against the tune's
+  score written the same way: F of notes with the right start and pitch on the sixteenth grid (`on`), with the right
+  length too (`len`), how often the bar lines are in the wrong place, and symbols written per symbol in the tune's
+  score. "timed" uses the take's true tempo (as after a count-in), "free" the tempo found.

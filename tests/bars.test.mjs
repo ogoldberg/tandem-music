@@ -199,3 +199,41 @@ test("a file whose uses names a feature this Tandem does not know is refused", (
   assert.ok(backend, "tandem_backend.py has no KNOWN_USES");
   assert.deepEqual([...backend[1].matchAll(/"([^"]+)"/g)].map(m => m[1]), [...KNOWN_USES]);
 });
+
+// HUM.2: a score is written from a bar line, not from zero seconds.
+test("fromBarLine moves a free-time song so its first bar line is at zero, with a bar for a pickup (HUM.2)", async () => {
+  const { fromBarLine } = await import("../bars.js");
+  const bpm = 87, beat = 60 / bpm, bar = 4 * beat;
+  const on = (lead, beats) => beats.map(b => ({ m: 60, t: +(lead + b * beat).toFixed(6), d: +(beat * 0.9).toFixed(6) }));
+  // A song on the grid from zero is the same object: nothing to move.
+  const zero = { bpm, notes: on(0, [0, 1, 2, 3, 4, 5, 6, 7]), drums: [] };
+  assert.equal(fromBarLine(zero).project, zero);
+  assert.equal(fromBarLine(zero).offset, 0);
+  // Sung 0.83 s in, in free time: the first note is the first beat of bar 1.
+  const free = { bpm, notes: on(0.83, [0, 1, 2, 3, 4, 5, 6, 7]), harmony: [{ m: 48, t: 0.83, d: bar }], drums: [{ k: "kick", t: 0.83 }] };
+  const moved = fromBarLine(free);
+  assert.ok(Math.abs(moved.offset - 0.83) < 1e-6, `offset ${moved.offset}`);
+  assert.ok(Math.abs(moved.project.notes[0].t) < 1e-6);
+  assert.ok(Math.abs(moved.project.notes[4].t - bar) < 1e-5);
+  assert.ok(Math.abs(moved.project.harmony[0].t) < 1e-6);
+  assert.ok(Math.abs(moved.project.drums[0].t) < 1e-6);
+  assert.equal(free.notes[0].t, 0.83, "the project itself is not changed");
+  // A pinned grid with a pickup before it: the pickup is in a bar of its own before bar 1, so nothing starts before zero.
+  const origin = 1.2, pinned = { bpm, grid: { origin }, notes: [{ m: 60, t: origin - beat / 2, d: beat / 2 }, ...on(origin, [0, 1, 2, 3])] };
+  const withPickup = fromBarLine(pinned);
+  assert.ok(Math.abs(withPickup.offset - (origin - bar)) < 1e-6, `offset ${withPickup.offset}`);
+  assert.ok(Math.abs(withPickup.project.notes[0].t - (bar - beat / 2)) < 1e-5);
+  assert.ok(Math.abs(withPickup.project.notes[1].t - bar) < 1e-5);
+  assert.deepEqual(withPickup.project.grid, { origin: 0 });
+  assert.ok(withPickup.project.notes.every(n => n.t >= 0));
+});
+
+test("a first note a little off the beat the rest agree on still starts bar 1 (HUM.2)", () => {
+  // The first note has a clean start at zero; every later one is read 70 ms late (a slide into each note).
+  const beat = 0.6, notes = [0, 2, 4, 6, 8, 9, 10, 11, 12].map((b, i) => ({ m: 60, t: i ? +(b * beat + 0.07).toFixed(3) : 0, d: 0.5 }));
+  const origin = barOrigin({ bpm: 100, notes, drums: [] });
+  assert.ok(Math.abs(origin - 0.07) < 1e-6, `bar 1 starts at ${origin}, not two beats later`);
+  // A real pickup, less than a beat before the downbeat, is still a pickup.
+  const pickupTune = [{ m: 60, t: 1.0, d: 0.2 }, ...[0, 1, 2, 3, 4, 5, 6, 7].map(b => ({ m: 62, t: +(1.3 + b * beat).toFixed(3), d: 0.5 }))];
+  assert.ok(Math.abs(barOrigin({ bpm: 100, notes: pickupTune, drums: [] }) - 1.3) < 1e-6);
+});

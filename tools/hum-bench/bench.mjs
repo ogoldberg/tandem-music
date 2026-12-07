@@ -15,6 +15,7 @@ import { melodyFromModel } from "../../transcription.js";
 import { estimateTempo, quantizeProject } from "../../groove.js";
 import { detectKey } from "../../harmony.js";
 import { partMeasures } from "../../notation.js";
+import { fromBarLine } from "../../bars.js";
 import { BEAT_STYLES } from "../../guide.js";
 import { noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMatch } from "./score.mjs";
 
@@ -33,11 +34,12 @@ export function loadModel(name) {
   return { contours: rows(0, 264), frames: rows(n * 264, 88), onsets: rows(n * (264 + 88), 88), duration: info.duration, seconds: info.seconds };
 }
 
-// The written melody, as the guided flow leaves it: lined up "gently" (its default), then notation.js.
+// The written melody, as the guided flow leaves it: lined up "gently" (its default), then written as Export MusicXML
+// writes it (notation.js, from the song's first bar line).
 function written(notes, bpm) {
   if (!notes.length) return { notes: [], symbols: 0, fussy: 0, ties: 0, bars: 0 };
   const q = quantizeProject({ bpm, notes, drums: [] }, BEAT_STYLES.gently);
-  return writtenNotes(partMeasures(q.notes, bpm));
+  return writtenNotes(partMeasures(fromBarLine({ ...q, bpm }).project.notes, bpm));
 }
 
 export function scoreClip(name) {
@@ -84,8 +86,11 @@ export function summarize(rows) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  // --sets names sets by the start of the truth file's `set` (hum-, csd-dev, csd-test), never by a clip's name:
+  // the held-out takes are only read when csd-test is asked for.
+  const setOf = n => JSON.parse(readFileSync(join(clipsDir, n + ".truth.json"), "utf8")).set;
   const names = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
-    .filter(n => existsSync(join(modelDir, n + ".json")) && (!sets.length || sets.some(s => n.startsWith(s))) && (!args.clip || n === args.clip)).sort();
+    .filter(n => existsSync(join(modelDir, n + ".json")) && (!sets.length || sets.some(s => setOf(n).startsWith(s))) && (!args.clip || n === args.clip)).sort();
   const rows = names.map(scoreClip);
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }
   const bySet = new Map();

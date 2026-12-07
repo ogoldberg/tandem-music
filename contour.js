@@ -329,8 +329,8 @@ export function sungNotes(line, activation, options = {}) {
     pieces.push([start, idx.length]);
     const from = k => t[idx[k]], to = k => t[idx[k - 1]] + dt;
     // HUM.1: a held pitch sung again (the same note twice) has no step in the pitch line. It is struck again where
-    // the model's onset output at that pitch peaks at `strikeMin` or more after the pitch's salience fell to
-    // `strikeDip` of the piece's own (its median) within `strikeBack` s before the peak: vibrato raises the onset
+    // the model's onset output at that pitch peaks at `strikeMin` or more after the pitch's salience fell, as a
+    // share of the piece's own (its median), to the peak less `strikeMargin` or lower within `strikeBack` s before it: vibrato raises the onset
     // output too, but the voice does not fade for it. Both pieces must be notes (`minNote` s).
     const struck = new Set();
     const minFrames = Math.max(1, Math.round(minNote / dt)), back = Math.max(1, Math.round(strikeBack / dt));
