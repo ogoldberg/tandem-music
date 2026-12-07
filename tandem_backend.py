@@ -439,10 +439,10 @@ FEELINGS={
     "tender":"warm seventh chords on piano, a soft half-time beat, room on the voice",
     "bittersweet":"major and minor chords side by side, piano over strings, a slow half-time beat",
     "sad":"leaning to the minor chords, held a whole bar on strings, no drums",
-    "tense":"chords that never quite settle, a pulsing octave bass, a steady kick",
+    "tense":"chords that never quite settle, pulsing on every beat, a steady kick",
     "angry":"power chords on every beat on guitar, a hard straight beat, no room",
     "dreamy":"slow seventh chords drifting from home, flute and organ, lots of room",
-    "triumphant":"big chords on every beat heading home, an octave bass, a full beat",
+    "triumphant":"big chords on every beat heading home, a full beat",
 }
 FEELING_IDS=tuple(FEELINGS)
 # AI.6: beats.js GROOVES ids, in order (a Node test checks).
