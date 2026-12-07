@@ -714,6 +714,37 @@ The person describes the emotion they want the song to evoke, and Tandem helps t
   - With a section chosen (Song shape), the feeling shapes only that section's chords and beat, so a verse can be tender and the chorus triumphant.
   - **Acceptance:** Node tests that nothing outside the section changes; an e2e test.
 
+### 9g. The band room: a long conversation in words and sounds (operator idea, 2026-12-07)
+"Imagine how a group of musicians makes a song together and communicates about what they want in the studio. It's all verbal with mouth sounds or instrumental examples. Our users should be able to have long running exchanges with the AI like that." Design: `docs/design/tandem-band-room.md` (a proposal; nothing is built, and its five "Decisions for the operator" are open). Order: JAM.1 and JAM.2 first, then JAM.3, JAM.4, JAM.5 and JAM.6, JAM.7 after SPEECH.1, JAM.8 alongside.
+- [ ] **JAM.1** The conversation belongs to the song
+  - **Depends:** AI.7
+  - The chat is kept with the song (on the device beside the draft, with each version, `conversation.json` in the Tandem file and folder; not in the project). Each request carries the last turns and session notes the model keeps up to date (at most 12 lines of 160 characters, validated like actions, visible and editable). MOOD.2's `Feel:` line is the first small case.
+  - **Acceptance:** API tests for the notes' validation with a mocked provider; a Node test that the request stays under the body cap over a long history; an e2e test that the chat and notes survive a reload, a version and a saved file.
+- [ ] **JAM.2** A reply is a proposal you hear first
+  - **Depends:** JAM.1
+  - A reply's actions run on a copy; the chat shows Hear it (through `playback({src})`), Keep it (the one edit) and Not that. A setting keeps today's apply-then-Undo. Needs an ADR.
+  - **Acceptance:** e2e test that nothing changes until Keep it, that Keep it is one Undo, and that Not that leaves the song byte for byte.
+- [ ] **JAM.3** Point at it
+  - **Depends:** JAM.1
+  - Every request carries `where` (the playhead's bar, the looped stretch, the chosen block, the selected notes, the open view), and actions that take a place accept a bar range.
+  - **Acceptance:** API test for the field; an e2e test that "here" with a loop marked changes only that stretch.
+- [ ] **JAM.4** Say it with a sound
+  - **Depends:** JAM.2, CHAT.1, CHAT.2
+  - A microphone button in the chat records an example lined up with the song; it is read on the device (a pitched line as notes, a beatbox as hits, a MIDI keyboard directly) and sent as `example` in bars and beats. Audio is not sent to the model (operator decision 1 in the design).
+  - **Acceptance:** e2e test with recorded fixtures of a hummed bass line and a beatboxed groove giving the request's `example` and a proposal that uses it.
+- [ ] **JAM.5** Two ways
+  - **Depends:** JAM.2
+  - The model may answer with up to three proposals, each with its own Hear it; one is kept, or none.
+- [ ] **JAM.6** Tandem asks back
+  - **Depends:** JAM.2
+  - A reply may be a question with two to four choices, each a tap sent as the next turn; a choice can carry a proposal.
+- [ ] **JAM.7** Talk and listen
+  - **Depends:** JAM.4, CHAT.3, SPEECH.1
+  - Hold to talk, with a hum inside the speech told apart from the words; replies can be spoken; with the song looping the exchange is hands-free.
+- [ ] **JAM.8** Prove it over a long session
+  - **Depends:** JAM.1
+  - `tools/chat-eval` scripted sessions of twenty to forty turns with examples, reactions and call-backs, scored on the song at the end, on whether the notes held what was decided, and on request size.
+
 ### 10. Later
 - [x] **ARR.1** Better arrangement: richer instruments, harmony, swing and phrase-aware editing
   - **Depends:** CI.2
