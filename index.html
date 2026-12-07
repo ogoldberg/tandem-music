@@ -105,9 +105,14 @@ function message(s,role='assistant'){const e=document.createElement('div');e.cla
 // which records a before/after snapshot in history.js. Vocal targets belong to the current recording,
 // so loading a new recording drops them from every stored snapshot (see loadAudio).
 function normalize(){state.bpm=Math.max(45,Math.min(220,Number(state.bpm)||100));if(state.grid===undefined)state.grid=null;if(state.placed===undefined)state.placed=null;if(state.genre===undefined)state.genre=null;if(!Array.isArray(state.harmony))state.harmony=[];if(state.harmony_instrument==null)state.harmony_instrument='piano';if(!Array.isArray(state.voice2))state.voice2=[];if(state.voice2_instrument==null)state.voice2_instrument='piano';if(state.band===undefined)state.band=null;if(state.timbre===undefined)state.timbre=null;if(state.voice2_sung===undefined)state.voice2_sung=null;if(!state.mix||typeof state.mix!=='object'||Array.isArray(state.mix))state.mix={};if(!Array.isArray(state.layers))state.layers=[];if(state.takes===undefined)state.takes=null;if(!Array.isArray(state.sections))state.sections=[];if(typeof state.lyrics!=='string')state.lyrics=''}
-let lastFeel=null;
-function snap(){normalize();return JSON.stringify({project:{bpm:state.bpm,instrument:state.instrument,melody_locked:state.melody_locked!==false,notes:state.notes,drums:state.drums,harmony:state.harmony,harmony_instrument:state.harmony_instrument,voice2:state.voice2,voice2_instrument:state.voice2_instrument,band:state.band,timbre:state.timbre,voice2_sung:state.voice2_sung,mix:state.mix,layers:state.layers,takes:state.takes,sections:state.sections,lyrics:state.lyrics,genre:state.genre,grid:state.grid,placed:state.placed},vocal:vocalNotes?{notes:vocalNotes,original:originalVocalNotes}:null,key:tuningKey,feel:lastFeel})}
-function restore(s){const x=JSON.parse(s);clearSelection();selSection=-1;lineTry=null;drawnLine=null;Object.assign(state,x.project);vocalNotes=x.vocal?.notes??null;originalVocalNotes=x.vocal?.original??null;tuningKey=x.key??{tonic:0,scale:'chromatic'};const feel=x.feel??null;if(JSON.stringify(feel)!==JSON.stringify(lastFeel)){const m=moodById(feel?.feeling);feelShow(m,m?.name??FEEL_INTRO,null)}lastFeel=feel;update();renderVocalNotes();syncComp()}
+let lastFeel=null,songSerial=0;
+function snap(){normalize();return JSON.stringify({project:{bpm:state.bpm,instrument:state.instrument,melody_locked:state.melody_locked!==false,notes:state.notes,drums:state.drums,harmony:state.harmony,harmony_instrument:state.harmony_instrument,voice2:state.voice2,voice2_instrument:state.voice2_instrument,band:state.band,timbre:state.timbre,voice2_sung:state.voice2_sung,mix:state.mix,layers:state.layers,takes:state.takes,sections:state.sections,lyrics:state.lyrics,genre:state.genre,grid:state.grid,placed:state.placed},vocal:vocalNotes?{notes:vocalNotes,original:originalVocalNotes}:null,key:tuningKey,feel:lastFeel,songSerial})}
+function restore(s){
+  const x=JSON.parse(s),switched=x.songSerial!==songSerial;
+  // Crossing songs invalidates pending chat, Make it feel, band, timbre and sung harmony jobs.
+  if(switched){songSerial=x.songSerial;projectEpoch++}
+  clearSelection();selSection=-1;lineTry=null;drawnLine=null;Object.assign(state,x.project);vocalNotes=x.vocal?.notes??null;originalVocalNotes=x.vocal?.original??null;tuningKey=x.key??{tonic:0,scale:'chromatic'};const feel=x.feel??null;if(switched||JSON.stringify(feel)!==JSON.stringify(lastFeel)){const m=moodById(feel?.feeling);feelShow(m,m?.name??FEEL_INTRO,null)}lastFeel=feel;update();renderVocalNotes();syncComp()
+}
 // UX.5: the guided change view open (gview), and the views an edit was made in since the song was opened (the tiles' mark).
 let gview=null,viewReturn=null;const viewUsed=new Set();
 // An action that finishes later (Sing it in my voice, a chat reply) marks the view it was started in, not the one open
@@ -1332,7 +1337,35 @@ function readingMessage(text){const e=document.createElement('div'),label=docume
 $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim();if(!text)return;if(chatTooLong(state)){const tooLong=chatTooLong(state);message(tooLong);status(tooLong);return}$('prompt').value='';askTandem(text)};
 // One request to the chat and its reply applied as one edit. MOOD.2: the feeling last made goes with it (`feel`), and a
 // set_feel in the reply is shown in Make it feel as well. Returns {answer, reports, changed}, or null when the chat could not be reached.
-async function askTandem(text,{feelOnly=false}={}){const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const pass=practiceShown()?.pass,body={message:text,project:state,history:conversation.slice(-10),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;try{const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});const answer=await response.json();if(epoch!==projectEpoch)return null;const actions=feelOnly?feelingActions(answer.actions):answer.actions,problems=[],reports=[];const changed=(!feelOnly||actions.length>0)&&apply(actions,problems,startedIn,reports);message(answer.reply||'Updated the composition.');for(const p of problems)message('Tandem could not do '+p.type+': '+p.message);const felt=reports.findLast(r=>r.type==='set_feel');if(felt){const m=moodById(felt.feeling);feelShow(m,'Tandem\u2019s AI chose '+m.name.toLowerCase()+(felt.shape?', shaped for your words':'')+'. '+(answer.reply||'')+' What Tandem did:',felt.report);message('What Tandem did: '+felt.report.map(r=>r.text).join('. ')+'.')}if(pass&&typeof answer.reading==='string'&&answer.reading)readingMessage(answer.reading);conversation.push({role:'user',content:text},{role:'assistant',content:(answer.reply||'')+(pass&&typeof answer.reading==='string'&&answer.reading?'\n'+answer.reading:'')});status((changed?'Applied '+((actions||[]).length-problems.length)+' AI edit(s). Undo is available.':'The AI reply did not change the project.')+(problems.length?' '+problems.length+' could not be done; see the chat.':''));return {answer,reports,changed}}catch(err){if(epoch!==projectEpoch)return null;message('Could not contact the AI: '+err.message);status('AI request failed');if(/^HTTP 401\b/.test(err.message)){$('connection').open=true;if($('guide').hidden){message('Enter the access token under Connection (advanced), below the chat.');$('token').focus()}else message('Enter the access token under Connection (advanced): open Settings, choose Show every control, then pick Song; it is below the chat.')}return null}}
+async function askTandem(text,{feelOnly=false}={}){
+  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const pass=practiceShown()?.pass,body={message:text,project:state,history:conversation.slice(-10),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
+  try{
+    const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});
+    const answer=await response.json();
+    if(epoch!==projectEpoch)return null;
+    const actions=feelOnly?feelingActions(answer.actions):answer.actions,problems=[],reports=[];
+    const dropped=feelOnly&&Array.isArray(answer.actions)&&answer.actions.length>actions.length;
+    const changed=(!feelOnly||actions.length>0)&&apply(actions,problems,startedIn,reports);
+    const felt=reports.findLast(r=>r.type==='set_feel');
+    const mood=felt?moodById(felt.feeling):null;
+    const choice=felt?'Tandem\u2019s AI chose '+mood.name.toLowerCase()+(felt.shape?', shaped for your words':'')+'.':'';
+    const report=felt?'What Tandem did: '+felt.report.map(r=>r.text).join('. ')+'.':'';
+    const skipped='Make it feel only changes the feeling. The other actions in the reply were not done.';
+    const reply=dropped?[choice,report,skipped].filter(Boolean).join(' '):(answer.reply||'');
+    message(reply||'Updated the composition.');
+    for(const p of problems)message('Tandem could not do '+p.type+': '+p.message);
+    if(felt){
+      feelShow(mood,(dropped?choice+' '+skipped:choice+' '+reply)+' What Tandem did:',felt.report);
+      if(!dropped)message(report);
+    }else if(dropped)feelShow(null,reply,null);
+    const reading=!dropped&&pass&&typeof answer.reading==='string'?answer.reading:'';
+    if(reading)readingMessage(reading);
+    conversation.push({role:'user',content:text},{role:'assistant',content:reply+(reading?'\n'+reading:'')});
+    status((changed?'Applied '+((actions||[]).length-problems.length)+' AI edit(s). Undo is available.':'The AI reply did not change the project.')+(problems.length?' '+problems.length+' could not be done; see the chat.':''));return {answer,reports,changed}
+  }catch(err){
+    if(epoch!==projectEpoch)return null;message('Could not contact the AI: '+err.message);status('AI request failed');if(/^HTTP 401\b/.test(err.message)){$('connection').open=true;if($('guide').hidden){message('Enter the access token under Connection (advanced), below the chat.');$('token').focus()}else message('Enter the access token under Connection (advanced): open Settings, choose Show every control, then pick Song; it is below the chat.')}return null
+  }
+}
 // STORE.2a: open IndexedDB, bring in what older versions left in localStorage, then read the draft. If storage is
 // unavailable, say so, show a legacy draft read-only and keep working without saving.
 // Input is ignored until the stored draft is read, so an edit made meanwhile is not overwritten by it.
@@ -1510,7 +1543,7 @@ function linkParts(){const now=partsNow();if(!restoringAudio&&(now.length!==save
 // A band belongs to the project it was made for: after another project, idea or version is opened, a band still being
 // generated is not sent or not added (a model download carries on).
 const STALE_BAND='another project was opened meanwhile, so this band was not added to it.';
-function newProject(){projectEpoch++;viewUsed.clear();dropTaps();ideaFit=false;lastFeel=null;feelShow(null,FEEL_INTRO,null);$('feeltext').value=''}
+function newProject(){songSerial=++projectEpoch;viewUsed.clear();dropTaps();ideaFit=false;lastFeel=null;feelShow(null,FEEL_INTRO,null);$('feeltext').value=''}
 async function bandMelody(follows){
   if(follows==='melody'){
     const p=structuredClone(state);if(!p.notes.length)throw Error('there are no melody notes; transcribe or add some, or follow the recording.');

@@ -134,6 +134,9 @@ def test_mood_instruments_and_beats_are_the_studios():
     ("jazz", [{"type": "set_genre", "genre": "jazz"}, {"type": "set_genre", "genre": "rock"}]),
     ("add-chords", [{"type": "generate_harmony", "style": "chords"}, {"type": "generate_harmony", "style": "bass"}]),
     ("bass-line", [{"type": "generate_harmony", "style": "bass"}, {"type": "generate_harmony", "style": "chords"}]),
+    ("bass-line", [{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "calm"}]),
+    ("bass-line", [{"type": "set_feel", "feeling": "calm", "bass": "octaves"}]),
+    ("add-chords", [{"type": "set_feel", "feeling": "calm"}, {"type": "generate_harmony", "style": "bass"}]),
     ("chords-and-beat", [{"type": "generate_harmony", "style": "chords"}, {"type": "add_beat", "groove": "straight", "bars": 4},
                          {"type": "generate_harmony", "style": "bass"}]),
     ("to-g-major", [{"type": "transpose", "semitones": 7}, {"type": "transpose", "semitones": -7}]),
@@ -151,6 +154,11 @@ def test_a_wrong_edit_is_not_what_was_asked(cid, actions):
 @pytest.mark.parametrize("cid,actions", [
     ("jazz", [{"type": "set_genre", "genre": "rock"}, {"type": "set_genre", "genre": "jazz"}]),
     ("bass-line", [{"type": "generate_harmony", "style": "chords"}, {"type": "generate_harmony", "style": "bass"}]),
+    ("bass-line", [{"type": "set_feel", "feeling": "calm"}, {"type": "generate_harmony", "style": "bass"}]),
+    ("add-chords", [{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "calm"}]),
+    ("add-chords", [{"type": "set_feel", "feeling": "calm"}, {"type": "generate_harmony", "style": "chords"}]),
+    ("add-chords", [{"type": "generate_harmony", "style": "chords"}, {"type": "set_feel", "feeling": "calm"}]),
+    ("chords-and-beat", [{"type": "set_feel", "feeling": "joyful"}]),
     ("to-g-major", [{"type": "transpose", "semitones": 2}, {"type": "transpose", "semitones": 5}]),
     ("to-g-major", [{"type": "transpose", "semitones": -5}]),
     # The song's own genre chosen again changes nothing, so the instrument asked for stays; a genre whose

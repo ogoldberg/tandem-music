@@ -222,13 +222,25 @@ def check_ten_more(actions, project):
     return any(127 <= b <= 133 for b in tempo(actions)) and leaves_melody(actions)
 
 
-# AI.6's checks score what the song ends with: a later action of the same kind replaces an earlier one.
+def harmony_after(actions, project):
+    """The last harmony style written to the evaluation song."""
+    style = None
+    for i, a in enumerate(actions):
+        if a["type"] not in ("generate_harmony", "set_feel") or not notes_after(actions[:i], project["notes"]):
+            continue
+        # moodChanges always generates chords. Its shape changes voicing and strikes; the bass pattern only
+        # applies when generateHarmony is called in bass style.
+        style = a["style"] if a["type"] == "generate_harmony" else "chords"
+    return style
+
+
+# Score what the song ends with after all the actions have run.
 def check_chords(actions, project):
-    return last_value(actions, "generate_harmony", "style") == "chords" and leaves_melody(actions)
+    return leaves_melody(actions) and harmony_after(actions, project) == "chords"
 
 
 def check_bass(actions, project):
-    return last_value(actions, "generate_harmony", "style") == "bass" and leaves_melody(actions)
+    return leaves_melody(actions) and harmony_after(actions, project) == "bass"
 
 
 def check_jazz(actions, project):

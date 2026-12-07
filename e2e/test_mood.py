@@ -216,14 +216,20 @@ def test_make_it_feel_applies_only_the_first_valid_feeling_in_a_mixed_reply(stud
     open_tune(page, tmp_path, melody_locked=False)
     before = saved(page, tmp_path)
     show_part(page, "song")
-    connect_ai(page, server, json.dumps({"reply": "Calm with organ chords.", "actions": [
+    claim = "I slowed it to 80 BPM."
+    skipped = "Make it feel only changes the feeling. The other actions in the reply were not done."
+    actions = [
         {"type": "set_tempo", "bpm": 80},
         {"type": "transpose", "semitones": 2},
         {"type": "set_feel", "feeling": "unknown"},
         {"type": "set_feel", "feeling": "calm", "chords_instrument": "organ"},
         {"type": "set_feel", "feeling": "sad"},
         {"type": "set_instrument", "instrument": "guitar"},
-    ]}))
+    ]
+    sent = connect_ai(page, server, lambda req: json.dumps(
+        {"reply": claim, "actions": actions} if req.message.startswith("Make the song feel like this:")
+        else {"reply": "Tell me more.", "actions": []}
+    ))
 
     feel(page, "calm")
     expect(page.locator("#status")).to_contain_text("Made it feel")
@@ -231,6 +237,22 @@ def test_make_it_feel_applies_only_the_first_valid_feeling_in_a_mixed_reply(stud
     assert after["bpm"] == before["bpm"] and after["notes"] == before["notes"]
     assert after["instrument"] == "flute" and after["harmony_instrument"] == "organ"
     expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "calm")
+    bubble = page.locator("#chat .bubble").last
+    for surface in (page.locator("#chat"), page.locator("#feelinfo")):
+        expect(surface).not_to_contain_text(claim)
+        expect(surface).to_contain_text(skipped)
+        expect(surface).to_contain_text("AI chose calm")
+    expect(page.locator("#chat")).to_contain_text("What Tandem did: Chords in C major")
+    # The report is said once in Make it feel: in its list, not in the line above it as well.
+    expect(page.locator("#feelinfo")).not_to_contain_text("Chords in C major")
+    expect(page.locator("#feelreport")).to_contain_text("Chords in C major")
+    narration = bubble.text_content()
+
+    page.fill("#prompt", "less busy")
+    page.click("#chatform button[type=submit]")
+    expect(bubble).to_have_text("Tell me more.")
+    assert sent[1][0].history[-1].model_dump() == {"role": "assistant", "content": narration}
+
     page.click("#undo")
     assert saved(page, tmp_path) == before
 
@@ -275,6 +297,48 @@ def test_pending_feeling_stays_with_the_song_it_started_on(studio, tmp_path, pen
     assert len(sent) == (0 if pending == "readiness" else 1)
     assert saved(page, tmp_path) == before
     expect(page.locator("#feelreport")).to_be_hidden()
+
+
+@pytest.mark.parametrize("direction", ["undo", "redo"])
+def test_pending_feeling_is_discarded_when_history_restores_another_song(studio, tmp_path, direction):
+    page = studio
+    open_tune(page, tmp_path, harmony=[{"m": 48, "t": 0, "d": 1}], mix={"voice": {"room": 0.1}})
+    open_tune(page, tmp_path, bpm=115, instrument="guitar", harmony=[{"m": 55, "t": 0, "d": 1}],
+              mix={"voice": {"room": 0.5}})
+    if direction == "redo":
+        page.click("#undo")
+    show_part(page, "song")
+    held = []
+
+    def config(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "ai_ready": True})
+
+    def answer(route):
+        held.append(lambda: route.fulfill(status=200, json={
+            "reply": "Calm.", "actions": [{"type": "set_feel", "feeling": "calm"}],
+        }))
+
+    page.route("**/api/config", config)
+    page.route("**/api/chat", answer)
+    with page.expect_request("**/api/chat") as pending:
+        feel(page, "calm")
+    started_bpm = 115 if direction == "undo" else 100
+    assert pending.value.post_data_json["project"]["bpm"] == started_bpm
+    expect(page.locator("#feelgo")).to_be_disabled()
+    page.click("#" + direction)
+    expect(page.locator("#bpm")).to_have_value("100" if direction == "undo" else "115")
+    expect(page.locator("#instrument")).to_have_value("piano" if direction == "undo" else "guitar")
+    history = page.locator("#undo, #redo")
+    buttons_before = history.evaluate_all("els => els.map(e => [e.disabled, e.title])")
+    if direction == "undo":
+        expect(page.locator("#redo")).to_be_enabled()
+    before = saved(page, tmp_path)
+    held[0]()
+
+    expect(page.locator("#feelgo")).to_be_enabled()
+    assert saved(page, tmp_path) == before
+    assert history.evaluate_all("els => els.map(e => [e.disabled, e.title])") == buttons_before
 
 
 def test_undo_and_redo_restore_the_feeling_sent_with_chat(studio, tmp_path):
