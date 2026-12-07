@@ -282,6 +282,33 @@ test("set_feel after a tempo change in the same reply covers the song at the new
   assert.ok(slower.drums.length && slower.drums.at(-1).t < 140 + 2.4);
 });
 
+test("a starter beat stays Tandem's to replace after a tempo change in the same reply; an edited one stays the person's", () => {
+  // set_tempo leaves the hits where they are, so at the new tempo they no longer read as a starter beat.
+  const notes = Array.from({ length: 50 }, (_, i) => ({ m: 60 + i % 5, t: +(i * 0.6).toFixed(3), d: 0.6 }));
+  const withBeat = () => ({ ...song(), notes, harmony: [], drums: grooveHits("halftime", { bpm: 100, bars: 13 }) });
+  const bars = q => barsToCover(30, q.bpm);
+  const beat = reports => reports[0].report.find(r => r.part === "beat").text;
+  const p = withBeat(), reports = [];
+  assert.equal(applyActions(p, [{ type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars, reports }), 2);
+  assert.deepEqual(p.drums, grooveHits("straight", { bpm: 200, bars: 25 }));
+  assert.match(beat(reports), /^A straight beat/);
+  // A hit the reply itself adds after the new tempo makes the beat one to keep, as a hit the person moved does.
+  const added = withBeat(), kept = [];
+  applyActions(added, [{ type: "set_tempo", bpm: 200 }, { type: "add_hit", drum: "kick", start: 0.1 }, { type: "set_feel", feeling: "joyful" }], { bars, reports: kept });
+  assert.deepEqual(added.drums, [...withBeat().drums, { k: "kick", t: 0.1 }]);
+  assert.equal(beat(kept), "Your own beat stays as it is");
+  const moved = withBeat(), own = [];
+  moved.drums[3] = { ...moved.drums[3], t: moved.drums[3].t + 0.01 };
+  const mine = structuredClone(moved.drums);
+  applyActions(moved, [{ type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars, reports: own });
+  assert.deepEqual(moved.drums, mine);
+  assert.equal(beat(own), "Your own beat stays as it is");
+  // A beat the reply adds and then speeds up is Tandem's too.
+  const fresh = { ...withBeat(), drums: [] };
+  applyActions(fresh, [{ type: "add_beat", groove: "shuffle", bars: 4 }, { type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars });
+  assert.deepEqual(fresh.drums, grooveHits("straight", { bpm: 200, bars: 25 }));
+});
+
 test("set_feel makes what Make it feel makes, shaped as asked, and reports it", () => {
   const p = { ...song(), drums: [] }, before = structuredClone(p), reports = [];
   const key = { tonic: 0, mode: "major" };
