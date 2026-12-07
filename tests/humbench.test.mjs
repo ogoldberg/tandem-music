@@ -111,3 +111,43 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
   // One wrong pitch in eight.
   close(scoreMatch(ref, ref.map((n, i) => (i === 3 ? { ...n, m: n.m + 1 } : n))).on, 7 / 8);
 });
+
+// The command itself, over a folder of clips whose model output is empty (no frames): which takes it reads.
+{
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const bench = new URL("../tools/hum-bench/bench.mjs", import.meta.url).pathname;
+  const run = (clips, args = []) => {
+    const out = mkdtempSync(join(tmpdir(), "humbench-"));
+    try {
+      mkdirSync(join(out, "clips")); mkdirSync(join(out, "model"));
+      for (const [name, set, modelled = true] of clips) {
+        writeFileSync(join(out, "clips", name + ".truth.json"), JSON.stringify({ set, bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }], score: [{ m: 60, at: 0, length: 4 }] }));
+        if (modelled) { writeFileSync(join(out, "model", name + ".json"), JSON.stringify({ frames: 0, duration: 1 })); writeFileSync(join(out, "model", name + ".f32"), ""); }
+      }
+      return spawnSync(process.execPath, [bench, "--out", out, ...args], { encoding: "utf8" });
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  };
+
+  test("the benchmark reads the held-out takes only when csd-test is named", () => {
+    const clips = [["dev", "csd-dev"], ["held", "csd-test"], ["hum", "hum-clean"]];
+    const plain = run(clips);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /^csd-dev\s/m);
+    assert.match(plain.stdout, /^hum-clean\s/m);
+    assert.doesNotMatch(plain.stdout, /csd-test/);
+    assert.match(run(clips, ["--sets", "csd-test"]).stdout, /^csd-test\s/m);
+  });
+
+  test("the benchmark refuses to score while a chosen clip has no model output, unless --partial", () => {
+    const clips = [["ready", "csd-dev"], ["missing", "csd-dev", false]];
+    const refused = run(clips, ["--sets", "csd-dev"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /1 of 2 chosen clips have no model output \(missing\)/);
+    assert.equal(run(clips, ["--sets", "csd-dev", "--partial"]).status, 0);
+    // A clip outside the chosen sets is not asked for.
+    assert.equal(run([["ready", "csd-dev"], ["held", "csd-test", false]]).status, 0);
+  });
+}

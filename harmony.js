@@ -298,10 +298,13 @@ export function generateHarmony(project, { style = "chords", key = null, feel = 
   const first = grid + Math.floor((melody[0].t - grid) / bar + 1e-6) * bar;
   // A pickup (a first note in the second half of its bar) is left unaccompanied, and no chord starts before zero;
   // but a melody that ends before the next bar line is accompanied in its own bar, when that bar starts at zero or later.
+  // HUM.2: a first note read a little before its beat puts that bar line just before zero (bars.js barOrigin): the
+  // bar is still the first one, and its chord starts at zero.
+  const before = first < -1e-6 && first < -beat / 8 - 1e-6;
   let origin = first;
-  if (melody[0].t - first >= bar / 2 - 1e-6 || first < -1e-6) origin += bar;
+  if (melody[0].t - first >= bar / 2 - 1e-6 || before) origin += bar;
   if (origin >= end - 1e-6) {
-    if (first < -1e-6) throw new Error("The melody ends before the song's first bar line: sing a little longer, or quantize it first.");
+    if (before) throw new Error("The melody ends before the song's first bar line: sing a little longer, or quantize it first.");
     origin = first;
   }
   const bars = Math.max(1, Math.ceil((end - origin) / bar - 1e-6));
@@ -330,9 +333,9 @@ export function generateHarmony(project, { style = "chords", key = null, feel = 
   // One chord a bar, or one a half bar where the halves differ.
   const spans = [];
   for (let b = 0; b < bars; b++) {
-    const [a, z] = [path[2 * b], path[2 * b + 1]], at = origin + b * bar;
-    if (a === z) spans.push({ c: chords[a], t: at, d: bar, bar: b });
-    else spans.push({ c: chords[a], t: at, d: half, bar: b }, { c: chords[z], t: at + half, d: half, bar: b });
+    const [a, z] = [path[2 * b], path[2 * b + 1]], line = origin + b * bar, at = Math.max(0, line), cut = at - line;
+    if (a === z) spans.push({ c: chords[a], t: at, d: bar - cut, bar: b });
+    else spans.push({ c: chords[a], t: at, d: half - cut, bar: b }, { c: chords[z], t: line + half, d: half, bar: b });
   }
   // The melody's lowest note in each bar; a bar with no melody keeps the last one.
   const ceilings = [];

@@ -1,5 +1,5 @@
 // HUM.0: score the hum-to-score pipeline on the benchmark clips.
-//   node tools/hum-bench/bench.mjs --out <folder> [--sets hum-,csd-dev] [--save name] [--against name] [--clip id]
+//   node tools/hum-bench/bench.mjs --out <folder> [--sets hum-,csd-dev] [--save name] [--against name] [--clip id] [--partial]
 // Reads <out>/clips/<clip>.truth.json and <out>/model/<clip>.f32 (model.py), runs the shipped code
 // (transcription.js melodyFromModel, groove.js, harmony.js, notation.js) and prints, per set of clips:
 //   notes   COn / COnP / COnPOff F (mir_eval's note measures) and the errors by kind per 100 true notes
@@ -22,7 +22,8 @@ import { noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMa
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
 if (!args.out) throw Error("--out <folder> is needed");
 const clipsDir = join(args.out, "clips"), modelDir = join(args.out, "model");
-const sets = (args.sets || "").split(",").filter(Boolean);
+// Without --sets the synthetic and development sets are scored: the held-out takes (csd-test) only when named.
+const sets = (args.sets || "hum-,csd-dev").split(",").filter(Boolean);
 // --sung '{"strikeMin":0.6}' tries other contour.js sungNotes settings.
 const SUNG = args.sung ? JSON.parse(args.sung) : {};
 
@@ -89,8 +90,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // --sets names sets by the start of the truth file's `set` (hum-, csd-dev, csd-test), never by a clip's name:
   // the held-out takes are only read when csd-test is asked for.
   const setOf = n => JSON.parse(readFileSync(join(clipsDir, n + ".truth.json"), "utf8")).set;
-  const names = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
-    .filter(n => existsSync(join(modelDir, n + ".json")) && (!sets.length || sets.some(s => setOf(n).startsWith(s))) && (!args.clip || n === args.clip)).sort();
+  const chosen = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
+    .filter(n => sets.some(s => setOf(n).startsWith(s)) && (!args.clip || n === args.clip)).sort();
+  // A clip the model has not been run on would change which takes a result is about: refused unless --partial.
+  const ready = n => existsSync(join(modelDir, n + ".json")) && existsSync(join(modelDir, n + ".f32"));
+  const missing = chosen.filter(n => !ready(n));
+  if (missing.length && !("partial" in args)) {
+    console.error(`${missing.length} of ${chosen.length} chosen clips have no model output (${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", ..." : ""}): run the model on them, or pass --partial to score the rest.`);
+    process.exit(1);
+  }
+  const names = chosen.filter(ready);
   const rows = names.map(scoreClip);
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }
   const bySet = new Map();

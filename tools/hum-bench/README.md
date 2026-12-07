@@ -30,7 +30,9 @@ node tools/hum-bench/bench.mjs --out "$OUT" --sets hum-,csd-dev --against before
 `model.py` runs the vendored model the studio runs, in the browser, and keeps its outputs, so `bench.mjs` runs the
 rest of the path in Node in seconds: `transcription.js` `melodyFromModel` (what Transcribe writes), `groove.js`
 `estimateTempo` and `quantizeProject`, `harmony.js` `detectKey`, `notation.js` `partMeasures`. `--sets` names sets by
-the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`, `csd-test`); `--sung '{"strike":null}'` passes
+the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`, `csd-test`) and without it `hum-,csd-dev` are read, so
+the held-out takes are scored only when `csd-test` is named; a chosen clip with no model output stops the run unless
+`--partial` is given; `--sung '{"strike":null}'` passes
 `contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--clip <name>` prints one clip.
 
 ## What is measured (`score.mjs`, tested by `tests/humbench.test.mjs`)
