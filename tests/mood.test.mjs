@@ -1,0 +1,130 @@
+// MOOD.1: mood.js, a feeling read from a description and the arrangement made to suit it.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { MOODS, MOOD_IDS, MAX_DESCRIPTION, moodById, readMood, wordMatches, isStarterBeat, moodChanges, chordWords, checkMoods } from "../mood.js";
+import { generateHarmony } from "../harmony.js";
+import { grooveHits, withFills } from "../beats.js";
+import { channel } from "../mixer.js";
+
+const tune = (bpm = 100) => ({
+  bpm, instrument: "piano", harmony_instrument: "piano", melody_locked: true, harmony: [], drums: [], mix: {},
+  notes: [60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 72, 71, 67, 64, 60].map((m, i) => ({ m, t: i * 0.6, d: 0.55 })),
+});
+
+test("the table agrees with the instruments, grooves, harmony styles and mixer, and no word names two feelings", () => {
+  assert.equal(checkMoods(), true);
+  assert.deepEqual(MOOD_IDS, ["joyful", "hopeful", "calm", "tender", "bittersweet", "sad", "tense", "angry", "dreamy", "triumphant"]);
+  assert.ok(Object.isFrozen(MOODS) && MOODS.every(m => Object.isFrozen(m) && Object.isFrozen(m.harmony) && Object.isFrozen(m.harmony.prior)));
+  assert.equal(moodById(null), null);
+  assert.equal(moodById("sad").name, "Sad");
+  assert.throws(() => moodById("grumpy"), /no feeling called grumpy/);
+});
+
+test("a description is read into the feeling its words name", () => {
+  const read = t => readMood(t)?.mood.id ?? null;
+  assert.equal(read("bittersweet, like the end of summer"), "bittersweet");
+  assert.deepEqual(readMood("bittersweet, like the end of summer").words, ["bittersweet", "end of summer"]);
+  assert.equal(read("I want it to feel happy"), "joyful");
+  assert.equal(read("Melancholy and lonely"), "sad");
+  assert.equal(read("a heroic anthem"), "triumphant");
+  assert.equal(read("restless and anxious"), "tense");
+  assert.equal(read("Dreamy, like a starry night"), "dreamy");
+  assert.equal(read("calm"), "calm");
+  assert.equal(read("Triumphant"), "triumphant", "a feeling's own name");
+  assert.equal(read("I miss you"), "bittersweet");
+  for (const m of MOODS) assert.equal(read(m.name), m.id, m.name);
+});
+
+test("no feeling in the words reads as none, and a turned word is not counted", () => {
+  assert.equal(readMood(""), null);
+  assert.equal(readMood(null), null);
+  assert.equal(readMood("something with guitars"), null);
+  assert.equal(readMood("not sad"), null);
+  assert.equal(readMood("not sad at all, joyful").mood.id, "joyful");
+  assert.equal(readMood("never angry, just calm").mood.id, "calm");
+  assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
+});
+
+test("a short listed word matches itself and its endings, not a longer word that starts with it", () => {
+  assert.ok(wordMatches("funny", "fun") && wordMatches("fun", "fun"));
+  assert.ok(!wordMatches("funeral", "fun"));
+  assert.ok(wordMatches("restful", "rest") && !wordMatches("restless", "rest"));
+  assert.ok(!wordMatches("made", "mad") && !wordMatches("window", "win"));
+  assert.ok(wordMatches("melancholic", "melanchol"), "a stem of six letters or more is a prefix");
+  assert.equal(readMood("a funeral").mood.id, "sad");
+  assert.equal(readMood("I made a window"), null);
+});
+
+test("the feeling named most wins, a tie goes to the first, and happy with sad is bittersweet", () => {
+  assert.equal(readMood("angry, furious, a little sad").mood.id, "angry");
+  assert.equal(readMood("calm then angry").mood.id, "calm");
+  assert.equal(readMood("angry then calm").mood.id, "angry");
+  const mixed = readMood("happy but sad");
+  assert.equal(mixed.mood.id, "bittersweet");
+  assert.deepEqual(mixed.words, ["happy", "sad"]);
+});
+
+test("a feeling makes the chords again in its way, in the key given, and never changes the melody or the speed", () => {
+  const p = tune(), before = JSON.stringify(p);
+  for (const m of MOODS) {
+    const { changes, report } = moodChanges(p, m.id, { bars: 4 });
+    assert.equal(JSON.stringify(p), before, m.id + ": the project is not changed in place");
+    assert.ok(!("notes" in changes) && !("bpm" in changes) && !("melody_locked" in changes), m.id);
+    assert.deepEqual(changes.harmony, generateHarmony(p, { style: "chords", feel: m.harmony }).notes, m.id);
+    assert.equal(changes.harmony_instrument, m.instruments.harmony);
+    assert.equal(changes.instrument ?? p.instrument, m.instruments.melody);
+    assert.deepEqual(report.map(r => r.part).slice(0, 4), ["chords", "melody", "beat", "sound"]);
+    assert.ok(report[0].text.includes(chordWords(m).toLowerCase()), report[0].text);
+  }
+  const key = { tonic: 9, mode: "minor" };
+  assert.deepEqual(moodChanges(p, "sad", { key }).changes.harmony, generateHarmony(p, { style: "chords", key, feel: moodById("sad").harmony }).notes);
+  assert.match(moodChanges(p, "sad", { key }).report[0].text, /^Chords in A minor/);
+  assert.notDeepEqual(moodChanges(p, "sad").changes.harmony, moodChanges(p, "joyful").changes.harmony, "feelings choose different chords");
+  assert.throws(() => moodChanges(p, null), /Choose a feeling/);
+});
+
+test("without a tune there are no chords, and the report says so", () => {
+  const { changes, report } = moodChanges({ ...tune(), notes: [] }, "joyful", { bars: 4 });
+  assert.ok(!("harmony" in changes) && !("harmony_instrument" in changes));
+  assert.match(report[0].text, /^No chords yet/);
+  assert.equal(changes.drums.length, grooveHits("straight", { bpm: 100, bars: 4 }).length);
+});
+
+test("the beat: a starter beat over no drums or Tandem's own, none for a quiet feeling, and the person's beat always stays", () => {
+  const p = tune();
+  const joyful = moodChanges(p, "joyful", { bars: 8, from: 0.3 });
+  assert.deepEqual(joyful.changes.drums, grooveHits("straight", { bpm: 100, bars: 8, from: 0.3 }));
+  assert.ok(!("drums" in moodChanges(p, "sad").changes), "no drums and none wanted: nothing to change");
+  // Tandem's own starter beat is replaced, or taken away for a feeling without drums.
+  const withBeat = { ...p, drums: joyful.changes.drums };
+  assert.ok(isStarterBeat(withBeat.drums, { bpm: 100, from: 0.3 }));
+  assert.deepEqual(moodChanges(withBeat, "tender", { bars: 8, from: 0.3 }).changes.drums, grooveHits("halftime", { bpm: 100, bars: 8, from: 0.3 }));
+  assert.deepEqual(moodChanges(withBeat, "calm", { bars: 8, from: 0.3 }).changes.drums, []);
+  // A beat the person made: one hit of their own, or fills on a starter beat.
+  const own = { ...p, drums: [{ k: "kick", t: 0 }, { k: "snare", t: 0.61 }, { k: "kick", t: 1.3 }] };
+  for (const id of ["joyful", "calm"]) {
+    const r = moodChanges(own, id, { bars: 4 });
+    assert.ok(!("drums" in r.changes), id);
+    assert.match(r.report[2].text, /^Your own beat stays as it is/);
+  }
+  const filled = { ...p, drums: withFills(grooveHits("straight", { bpm: 100, bars: 8 }), "build", { bpm: 100 }).drums };
+  assert.ok(!isStarterBeat(filled.drums, { bpm: 100, from: 0 }));
+  assert.ok(!isStarterBeat([], { bpm: 100 }));
+});
+
+test("the mix: the drums' level and the room on the voice, only when they differ, other channels kept", () => {
+  const p = { ...tune(), mix: { melody: { level: -3 } } };
+  const { changes } = moodChanges(p, "tender", { bars: 4 });
+  const after = { ...p, ...changes };
+  assert.equal(channel(after, "drums").level, -10);
+  assert.equal(channel(after, "voice").room, 0.35);
+  assert.equal(channel(after, "melody").level, -3);
+  assert.ok(!("mix" in moodChanges(after, "tender", { bars: 4 }).changes), "the same feeling again leaves the mix");
+});
+
+test("the speed is said when it is outside the feeling's range, and never changed", () => {
+  const fast = moodChanges(tune(150), "sad"), slow = moodChanges(tune(70), "sad");
+  assert.match(fast.report.at(-1).text, /^Sad songs are often 55 to 85 beats a minute; yours is 150\. Tandem leaves the speed to you/);
+  assert.equal(fast.report.at(-1).part, "speed");
+  assert.ok(slow.report.every(r => r.part !== "speed"));
+});

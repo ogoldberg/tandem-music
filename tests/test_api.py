@@ -678,6 +678,14 @@ def test_placement_module_is_served_and_precached(client):
     assert "from './placement.js'" in run(client("GET","/")).text
     assert "'./placement.js'" in run(client("GET","/sw.js")).text
 
+def test_mood_module_is_served_and_precached(client):
+    # MOOD.1: the studio imports mood.js statically.
+    js=run(client("GET","/mood.js"))
+    assert js.status_code==200 and "javascript" in js.headers["content-type"]
+    assert "export function readMood" in js.text
+    assert "from './mood.js'" in run(client("GET","/")).text
+    assert "'./mood.js'" in run(client("GET","/sw.js")).text
+
 def test_tap_module_is_served_and_precached(client):
     # TEMPO.1: the studio and the capture page import tap.js statically.
     js=run(client("GET","/tap.js"))

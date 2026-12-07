@@ -1,0 +1,282 @@
+// MOOD.1: Make it feel. The person describes in their own words how the song should feel ("bittersweet, like the end
+// of summer"); Tandem reads a feeling from the words and shapes the arrangement around their tune to suit it, in one
+// edit. Pure and DOM-free, so the studio and the Node tests import it directly.
+//
+// Human idea first (docs/PRODUCT.md): a feeling never changes the melody's notes, the tempo or a recording. It changes
+// only what Tandem makes or chooses around the tune:
+// - the chords: generated again with the feeling's chord leaning (`harmony`, the same shape as a genre's, genre.js),
+//   in the key the studio's key menu chose (else the melody's), so a sad feeling over a major tune leans to its minor
+//   chords (vi, iii, ii) without a note of the tune moving;
+// - the melody's and the chords' instruments;
+// - a starter beat (beats.js) or none, but only over no drums or a starter beat as Tandem wrote it: a beat the person
+//   made (beatboxed, drawn, or a starter beat with fills or changes) is theirs and stays;
+// - the drums' level and the room on the voice (mixer.js).
+// The tempo is told, not changed: a line says the speed such songs often have when the song's is outside it.
+// What it did is said line by line (`report`), and it is one Undo. Nothing is stored in the project: choosing the
+// feeling again, or another, makes the arrangement again.
+
+import { INSTRUMENTS, VOICES } from "./voices.js";
+import { GROOVES, grooveById, grooveHits } from "./beats.js";
+import { generateHarmony, keyLabel } from "./harmony.js";
+import { setChannel, channel, levelText, roomText } from "./mixer.js";
+import { VOICINGS, RHYTHMS, BASS_PATTERNS, ROMANS } from "./genre.js";
+
+export const MAX_DESCRIPTION = 200;
+
+// Each feeling: the words that name it (a word matches when a word of the description starts with it), what Tandem
+// does for it in a few words (`about`), the chord leaning (genre.js shape: prior by scale degree in semitones, major
+// 0 I, 2 ii, 4 iii, 5 IV, 7 V, 9 vi; minor 0 i, 3 III, 5 iv, 7 V, 8 VI, 10 VII), the instruments, the starter beat
+// (null: none), the drums' level in dB, the room on the voice (0..1) and the tempo range such songs often have.
+export const MOODS = Object.freeze([
+  {
+    id: "joyful", name: "Joyful", about: "Bright major chords moving often, marimba on top and a straight beat",
+    words: ["happy", "happi", "joy", "glad", "cheer", "fun", "playful", "bright", "sunny", "sunshine", "upbeat", "excit", "excite", "elat", "celebrat",
+      "party", "delight", "bouncy", "carefree", "danc", "giddy", "silly"],
+    harmony: { prior: { 0: 0.35, 5: 0.3, 7: 0.3, 2: 0.05, 9: -0.1, 4: -0.2, 3: 0.3, 8: 0.25, 10: 0.25 }, voicing: "triad", rhythm: "beats", bass: "rootfifth",
+      moves: { "I>IV": 0.6, "IV>V": 0.6, "V>I": 0.6, "I>V": 0.4, "VI>VII": 0.6, "VII>i": 0.3, "III>VII": 0.4 }, stay: 1.3, split: 0.9 },
+    instruments: { melody: "marimba", harmony: "piano" }, groove: "straight", drums: 0, room: 0.1, tempo: [110, 150],
+  },
+  {
+    id: "hopeful", name: "Hopeful", about: "Chords that climb from the minor to the major, in open voicings on strings",
+    words: ["hope", "uplift", "optimis", "inspir", "rising", "rise", "dawn", "sunrise", "new start", "fresh start", "brighter", "heal", "better days",
+      "faith", "believ", "longing for"],
+    harmony: { prior: { 0: 0.3, 5: 0.3, 7: 0.15, 9: 0.15, 2: 0.05, 8: 0.3, 10: 0.3, 3: 0.25 }, voicing: "open", rhythm: "half", bass: "rootfifth",
+      moves: { "vi>IV": 0.6, "IV>I": 0.5, "I>V": 0.4, "V>vi": 0.3, "VI>VII": 0.7, "VII>III": 0.4, "VII>i": 0.2 }, stay: 1, split: 1 },
+    instruments: { melody: "piano", harmony: "strings" }, groove: "straight", drums: -6, room: 0.25, tempo: [85, 125],
+  },
+  {
+    id: "calm", name: "Calm", about: "Slow, held chords that rest on home, flute and strings, no drums",
+    words: ["calm", "peace", "serene", "relax", "chill", "quiet", "still", "sooth", "soothe", "tranquil", "soft", "lazy", "easy", "gentle", "mellow",
+      "sleep", "rest", "breath", "breathe", "meditat", "slow"],
+    harmony: { prior: { 0: 0.4, 5: 0.3, 9: 0.1, 7: 0, 2: -0.1, 4: -0.1, 3: 0.2, 8: 0.2, 10: -0.1 }, voicing: "open", rhythm: "bar", bass: "held",
+      moves: { "I>IV": 0.5, "IV>I": 0.6, "i>iv": 0.4, "iv>i": 0.5, "V>I": -0.2 }, stay: 0.4, split: 1.6 },
+    instruments: { melody: "flute", harmony: "strings" }, groove: null, drums: -10, room: 0.45, tempo: [55, 90],
+  },
+  {
+    id: "tender", name: "Tender", about: "Warm seventh chords on piano, a soft half-time beat and room on your voice",
+    words: ["tender", "love", "lover", "loving", "romant", "warm", "sweet", "intimate", "affection", "caring", "lullaby", "cosy", "cozy", "kind",
+      "embrace", "hug", "close to"],
+    harmony: { prior: { 0: 0.3, 5: 0.25, 9: 0.2, 2: 0.15, 4: 0.1, 7: 0.1, 3: 0.25, 8: 0.25 }, voicing: "seventh", rhythm: "half", bass: "rootfifth",
+      moves: { "I>vi": 0.5, "vi>ii": 0.5, "ii>V": 0.6, "IV>I": 0.4, "iii>vi": 0.4, "i>VI": 0.4, "VI>III": 0.4 }, stay: 1, split: 1 },
+    instruments: { melody: "flute", harmony: "piano" }, groove: "halftime", drums: -10, room: 0.35, tempo: [60, 95],
+  },
+  {
+    id: "bittersweet", name: "Bittersweet", about: "Major and minor chords side by side, piano over strings, a slow beat",
+    words: ["bittersweet", "bitter sweet", "nostalg", "wistful", "memor", "remember", "missing", "miss ", "longing", "yearn", "reminisc", "old days",
+      "used to", "summer's end", "end of summer", "goodbye", "farewell", "letting go", "let go", "homesick"],
+    harmony: { prior: { 9: 0.3, 5: 0.3, 0: 0.2, 4: 0.2, 2: 0.1, 7: 0, 8: 0.3, 3: 0.25 }, voicing: "seventh", rhythm: "half", bass: "held",
+      moves: { "I>iii": 0.4, "iii>vi": 0.5, "vi>IV": 0.6, "IV>I": 0.3, "I>vi": 0.3, "i>VI": 0.5, "VI>III": 0.5, "III>VII": 0.3 }, stay: 0.8, split: 1.1 },
+    instruments: { melody: "piano", harmony: "strings" }, groove: "halftime", drums: -8, room: 0.3, tempo: [70, 100],
+  },
+  {
+    id: "sad", name: "Sad", about: "Leaning to the minor chords, held a whole bar on strings, no drums",
+    words: ["sad", "sorrow", "grief", "griev", "grieve", "mourn", "heartbreak", "heartbroken", "broken", "cry", "cried", "tear", "lonely", "lonesome", "alone",
+      "loss", "lost", "blue", "down", "depress", "melanchol", "gloom", "hurt", "pain", "empty", "regret", "unhappy", "miserable", "despair", "funeral",
+      "rain"],
+    harmony: { prior: { 9: 0.4, 4: 0.3, 2: 0.25, 5: 0.2, 0: -0.1, 7: -0.15, 3: 0.05, 8: 0.25, 10: -0.1 }, voicing: "open", rhythm: "bar", bass: "held",
+      moves: { "vi>IV": 0.6, "vi>iii": 0.4, "iii>IV": 0.4, "ii>vi": 0.3, "IV>vi": 0.4, "i>iv": 0.6, "iv>i": 0.4, "i>VI": 0.5, "VI>iv": 0.5, "V>I": -0.3 },
+      stay: 0.6, split: 1.4 },
+    instruments: { melody: "piano", harmony: "strings" }, groove: null, drums: -10, room: 0.35, tempo: [55, 85],
+  },
+  {
+    id: "tense", name: "Tense", about: "Chords that never quite settle, a pulsing bass and a steady kick",
+    words: ["tense", "tension", "anxi", "nervous", "uneas", "suspense", "worr", "fear", "afraid", "scar", "dread", "panic", "restless", "urgent",
+      "chase", "danger", "thriller", "edge", "pressure", "stress"],
+    harmony: { prior: { 4: 0.3, 2: 0.2, 9: 0.2, 7: 0.25, 0: -0.2, 5: 0, 3: 0, 8: 0.25, 10: 0.1 }, voicing: "open", rhythm: "beats", bass: "octaves",
+      moves: { "V>vi": 0.6, "V>I": -0.4, "IV>V": 0.4, "ii>iii": 0.3, "V>i": -0.3, "i>V": 0.5, "V>VI": 0.6, "VI>V": 0.5 }, stay: 1.4, split: 0.8 },
+    instruments: { melody: "chip", harmony: "strings" }, groove: "four", drums: -4, room: 0.15, tempo: [100, 145],
+  },
+  {
+    id: "angry", name: "Angry", about: "Power chords on every beat on guitar, a hard straight beat, no room",
+    words: ["angry", "anger", "rage", "furious", "fury", "mad", "frustrat", "defian", "rebel", "aggress", "fierce", "hate", "bitter", "revenge",
+      "fight", "loud", "riot"],
+    harmony: { prior: { 0: 0.3, 10: 0.3, 8: 0.25, 5: 0.2, 3: 0.2, 7: 0.15, 9: 0.1, 2: -0.2 }, voicing: "power", rhythm: "beats", bass: "roots",
+      moves: { "i>VII": 0.6, "VII>VI": 0.5, "VI>VII": 0.4, "VII>i": 0.5, "IV>I": 0.5, "V>IV": 0.6 }, stay: 1, split: 1.3 },
+    instruments: { melody: "guitar", harmony: "guitar" }, groove: "straight", drums: 2, room: 0, tempo: [115, 175],
+  },
+  {
+    id: "dreamy", name: "Dreamy", about: "Slow seventh chords drifting away from home, flute and organ, lots of room",
+    words: ["dream", "myster", "float", "ethereal", "magic", "wonder", "haunt", "eerie", "space", "hazy", "haze", "mist", "night", "mystic",
+      "cloud", "stars", "starry", "moon", "otherworld", "surreal", "strange"],
+    harmony: { prior: { 9: 0.25, 4: 0.25, 5: 0.25, 2: 0.2, 0: 0.05, 7: -0.1, 8: 0.3, 10: 0.25, 3: 0.2 }, voicing: "seventh", rhythm: "bar", bass: "held",
+      moves: { "I>iii": 0.4, "iii>IV": 0.4, "IV>ii": 0.3, "vi>IV": 0.3, "i>VII": 0.4, "VII>VI": 0.4, "VI>III": 0.3, "V>I": -0.3 }, stay: 0.5, split: 1.5 },
+    instruments: { melody: "flute", harmony: "organ" }, groove: null, drums: -10, room: 0.6, tempo: [60, 95],
+  },
+  {
+    id: "triumphant", name: "Triumphant", about: "Big chords on every beat heading home, an octave bass and a full beat",
+    words: ["triumph", "victor", "epic", "hero", "proud", "pride", "powerful", "strong", "confiden", "glory", "glorious", "anthem", "bold", "determin",
+      "win", "champion", "unstoppable", "brave", "courage", "march"],
+    harmony: { prior: { 0: 0.35, 5: 0.3, 7: 0.3, 9: 0, 2: -0.1, 8: 0.35, 10: 0.35, 3: 0.1 }, voicing: "open", rhythm: "beats", bass: "octaves",
+      moves: { "IV>V": 0.7, "V>I": 0.7, "I>IV": 0.4, "VI>VII": 0.8, "VII>i": 0.6, "iv>V": 0.4 }, stay: 1.2, split: 1 },
+    instruments: { melody: "strings", harmony: "organ" }, groove: "straight", drums: 1, room: 0.3, tempo: [95, 140],
+  },
+].map(m => Object.freeze({
+  ...m, words: Object.freeze([...m.words]), tempo: Object.freeze([...m.tempo]), instruments: Object.freeze({ ...m.instruments }),
+  harmony: Object.freeze({ ...m.harmony, prior: Object.freeze({ ...m.harmony.prior }), moves: Object.freeze({ ...m.harmony.moves }) }),
+})));
+
+export const MOOD_IDS = Object.freeze(MOODS.map(m => m.id));
+
+// The feeling with this id, or null for none (null, undefined or ""). Any other value is an error.
+export function moodById(id) {
+  if (id == null || id === "") return null;
+  const m = MOODS.find(x => x.id === id);
+  if (!m) throw Error(`There is no feeling called ${id}.`);
+  return m;
+}
+
+// Words that turn the next feeling word round ("not sad", "never happy"); a turned word is not counted.
+const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "don't", "dont", "less", "nothing", "nor", "neither"]);
+// A word of the description matches a listed word when it is that word, or (for a listed word of six letters or more,
+// a stem such as "melanchol") starts with it, or is it with one of these endings: "fun" matches "funny" but not
+// "funeral", "rest" matches "restful" but not "restless".
+const ENDINGS = new Set(["", "s", "es", "ed", "ing", "ly", "ness", "y", "ier", "iest", "er", "est", "ful", "fully", "ic", "ous",
+  "ious", "ety", "ied", "ies", "iness", "ement", "ment", "ion", "ation", "th", "ry", "ny", "lion", "lious", "ish", "al"]);
+export function wordMatches(word, listed) {
+  if (!word.startsWith(listed)) return false;
+  return listed.length >= 6 || ENDINGS.has(word.slice(listed.length));
+}
+// Happy and sad heard together is bittersweet.
+const MIXES = Object.freeze([[["joyful", "sad"], "bittersweet"], [["tender", "sad"], "bittersweet"], [["hopeful", "sad"], "bittersweet"]]);
+
+// Reads a feeling from a description. Returns {mood, words} (the feeling and the words of the description that named
+// it, in order) or null when no feeling is named. A feeling's own name or id always counts. The feeling named by the
+// most words wins; a tie goes to the one named first. Happy and sad together (also tender or hopeful with sad) read
+// as bittersweet.
+export function readMood(text) {
+  const plain = String(text ?? "").slice(0, MAX_DESCRIPTION).toLowerCase().replace(/[‘’]/g, "'");
+  const tokens = [...plain.matchAll(/[\p{L}']+/gu)].map(m => ({ word: m[0], at: m.index }));
+  const padded = " " + tokens.map(t => t.word).join(" ") + " ";
+  const found = new Map(); // id -> {count, first, words}
+  const note = (mood, word, at) => {
+    const f = found.get(mood.id) ?? { count: 0, first: at, words: [] };
+    f.count++; f.first = Math.min(f.first, at); if (!f.words.includes(word)) f.words.push(word);
+    found.set(mood.id, f);
+  };
+  tokens.forEach((t, i) => {
+    if (NEGATIONS.has(t.word)) return;
+    const turned = [tokens[i - 1], tokens[i - 2]].some(p => p && NEGATIONS.has(p.word)) && !(tokens[i - 1]?.word === "but");
+    if (turned) return;
+    for (const m of MOODS) {
+      const own = t.word === m.id || t.word === m.name.toLowerCase();
+      if (own || m.words.some(w => !w.includes(" ") && wordMatches(t.word, w))) { note(m, t.word, t.at); break; }
+    }
+  });
+  // Phrases of more than one word ("end of summer"), and a word that ends with a space in the list ("miss ").
+  for (const m of MOODS) for (const w of m.words) {
+    if (!w.includes(" ")) continue;
+    const at = padded.indexOf(" " + w.trim() + (w.endsWith(" ") ? " " : ""));
+    if (at < 0) continue;
+    const before = padded.slice(0, at).trim().split(" ").slice(-2);
+    if (before.some(b => NEGATIONS.has(b))) continue;
+    note(m, w.trim(), plain.indexOf(w.trim().split(" ")[0]));
+  }
+  if (!found.size) return null;
+  for (const [pair, to] of MIXES) {
+    if (pair.every(id => found.has(id))) {
+      const words = pair.flatMap(id => found.get(id).words);
+      return { mood: moodById(to), words: [...new Set([...(found.get(to)?.words ?? []), ...words])] };
+    }
+  }
+  const [id, best] = [...found.entries()].sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)[0];
+  return { mood: moodById(id), words: best.words };
+}
+
+// True when the drums are exactly a starter beat as Tandem writes it (any groove, a whole number of bars, from any bar
+// line): those are Tandem's to replace. Fills, a kept beat or one moved hit make them the person's.
+export function isStarterBeat(drums, { bpm, from = 0 }) {
+  if (!Array.isArray(drums) || !drums.length) return false;
+  for (const g of GROOVES) {
+    const perBar = Object.values(g.bar).reduce((n, beats) => n + beats.length, 0), bars = drums.length / perBar;
+    if (!Number.isInteger(bars)) continue;
+    let hits;
+    try { hits = grooveHits(g.id, { bpm, bars, from }); } catch { continue; }
+    if (hits.length === drums.length && hits.every((h, i) => h.k === drums[i].k && Math.abs(h.t - drums[i].t) < 0.002)) return true;
+  }
+  return false;
+}
+
+const label = id => VOICES[id]?.label ?? id;
+const lower = s => s ? s[0].toLowerCase() + s.slice(1) : s;
+
+// The changes a feeling makes to the project, and the report of what it did, one line each, in plain words.
+// project: the studio state. key: the key menu's choice ({tonic, mode}) or null for the melody's. bars: how many bars a
+// starter beat covers (the studio's beatBars), from: the bar line it starts on (bars.js barOrigin without the drums).
+// Returns {changes, report}; changes holds only the fields that change (Object.assign it inside one edit).
+export function moodChanges(project, id, { key = null, bars = 4, from = 0 } = {}) {
+  const m = moodById(id);
+  if (!m) throw Error("Choose a feeling first.");
+  const p = project ?? {}, changes = {}, report = [];
+  // The chords: made again in the feeling's way over the tune, in the key menu's key.
+  if ((p.notes?.length ?? 0) > 0) {
+    const h = generateHarmony(p, { style: "chords", key, feel: m.harmony });
+    changes.harmony = h.notes;
+    changes.harmony_instrument = m.instruments.harmony;
+    report.push({ part: "chords", text: "Chords in " + keyLabel(h.key) + ": " + lower(chordWords(m)) + ", on " + lower(label(m.instruments.harmony)) });
+  } else {
+    report.push({ part: "chords", text: "No chords yet: sing or hum a tune first, then choose the feeling again" });
+  }
+  // The melody's instrument; its notes are never touched.
+  if (p.instrument !== m.instruments.melody) changes.instrument = m.instruments.melody;
+  report.push({ part: "melody", text: "Your tune on " + lower(label(m.instruments.melody)) + ", its notes as you sang them" });
+  // The beat: only over no drums or Tandem's own starter beat.
+  const drums = p.drums ?? [], ours = !drums.length || isStarterBeat(drums, { bpm: p.bpm, from });
+  if (m.groove) {
+    const g = grooveById(m.groove);
+    if (ours) {
+      changes.drums = grooveHits(g.id, { bpm: p.bpm, bars, from });
+      report.push({ part: "beat", text: "A " + lower(g.name) + " beat" + (m.drums < -6 ? ", played softly" : m.drums > 0 ? ", played hard" : "") });
+    } else {
+      report.push({ part: "beat", text: "Your own beat stays as it is" });
+    }
+  } else if (ours) {
+    if (drums.length) changes.drums = [];
+    report.push({ part: "beat", text: "No drums: this feeling sits better without a beat" });
+  } else {
+    report.push({ part: "beat", text: "Your own beat stays as it is; this feeling often goes without drums, which you can mute in Sound" });
+  }
+  // The mix: the drums' level and the room on the voice.
+  let mix = p.mix ?? {};
+  if (channel(p, "drums").level !== m.drums) mix = setChannel(mix, "drums", { level: m.drums });
+  if (channel(p, "voice").room !== m.room) mix = setChannel(mix, "voice", { room: m.room });
+  if (mix !== (p.mix ?? {})) changes.mix = mix;
+  report.push({ part: "sound", text: "Drums at " + levelText(m.drums) + ", room on your voice " + lower(roomText(m.room)) });
+  // The speed is said, never changed.
+  const [lo, hi] = m.tempo, bpm = Math.round(p.bpm ?? 100);
+  if (bpm < lo || bpm > hi) {
+    report.push({ part: "speed", text: m.name + " songs are often " + lo + " to " + hi + " beats a minute; yours is " + bpm +
+      ". Tandem leaves the speed to you (Timing)" });
+  }
+  return { changes, report };
+}
+
+// How the feeling's chords move, from its harmony choices, in a few words.
+export function chordWords(m) {
+  const h = m.harmony;
+  const strike = { bar: "held a whole bar", half: "struck twice a bar", beats: "on every beat" }[h.rhythm];
+  const shape = { triad: "plain chords", seventh: "seventh chords", power: "power chords", open: "open chords" }[h.voicing];
+  return shape[0].toUpperCase() + shape.slice(1) + " " + strike;
+}
+
+// Checks the table against the other modules' lists (also run by the Node tests).
+export function checkMoods() {
+  const grooves = GROOVES.map(g => g.id), seen = new Map();
+  for (const m of MOODS) {
+    if (!INSTRUMENTS.includes(m.instruments.melody) || !INSTRUMENTS.includes(m.instruments.harmony)) throw Error(`${m.id}: unknown instrument`);
+    if (m.groove !== null && !grooves.includes(m.groove)) throw Error(`${m.id}: unknown groove`);
+    const h = m.harmony;
+    if (!VOICINGS.includes(h.voicing) || !(h.rhythm in RHYTHMS) || !BASS_PATTERNS.includes(h.bass)) throw Error(`${m.id}: unknown harmony style`);
+    if (!Object.keys(h.moves).every(k => k.split(">").length === 2 && k.split(">").every(r => ROMANS.includes(r))) || !(h.stay > 0) || !(h.split > 0)) throw Error(`${m.id}: unknown chord moves`);
+    if (!Object.keys(h.prior).every(k => [0, 2, 3, 4, 5, 7, 8, 9, 10].includes(Number(k)))) throw Error(`${m.id}: a prior off the scale degrees`);
+    if (!(m.drums >= -30 && m.drums <= 6 && m.drums * 2 === Math.round(m.drums * 2))) throw Error(`${m.id}: a drums level the mixer cannot show`);
+    if (!(m.room >= 0 && m.room <= 1 && Math.round(m.room * 20) === m.room * 20)) throw Error(`${m.id}: a room the slider cannot show`);
+    const [lo, hi] = m.tempo;
+    if (!(lo >= 45 && hi <= 220 && lo < hi)) throw Error(`${m.id}: tempo range outside 45..220`);
+    for (const w of m.words) {
+      if (w !== w.toLowerCase() || w.trim().length < 3) throw Error(`${m.id}: word "${w}" must be lower case and at least 3 letters`);
+      if (seen.has(w)) throw Error(`"${w}" names both ${seen.get(w)} and ${m.id}`);
+      seen.set(w, m.id);
+    }
+  }
+  return true;
+}

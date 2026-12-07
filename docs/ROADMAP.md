@@ -20,6 +20,7 @@ Last reviewed: 2026-11-13. This is a prioritized working plan, not a delivery pr
 | Implemented from source, needs QA | Mac app | The same studio in a native window with its own local backend (DESK.1, `python -m tandem_desktop`); no hosted limits (DESK.2) and projects as folders of files (DESK.3) implemented, needing the same QA; your own AI key in the Keychain (AI.4) implemented, needing a real-key check; next: a signed app (DESK.4), ADR-012 |
 | Implemented, needs listening QA | Sampled instruments | Recorded General MIDI samples for melody, harmony and drums in playback and WAV export, with the oscillator voices as a fallback (SND.1); not yet judged by ear on real speakers |
 | Implemented from source, needs QA | Local AI audio models | Voice separation (Demucs), a backing band that follows the melody (MusicGen-Melody) and the voice played as an instrument (RAVE) in the Mac app, implemented (SEP.1, GEN.2, TIMBRE.1; checked on fixtures, by ear pending) on the runtime that downloads, verifies and runs models (MODEL.1) |
+| Implemented, needs listening QA | Make it feel | A feeling said in the person's own words shapes the chords, the sounds and the beat around the tune, read on the device with no AI (MOOD.1); whether each feeling sounds like its name is not yet judged by ear (MOOD.3); the chat reading descriptions the word list cannot is next (MOOD.2) |
 | Planned | Music generation | Capability-specific adapters for externally hosted or self-hosted audio models |
 | Planned | Conversational speech | Spoken chat and audio intent alongside text |
 | Implemented, needs device QA | Local-first storage | No accounts (ADR-011): the draft, versions and recordings in IndexedDB/OPFS (STORE.2a); in the Mac app projects are plain files (DESK.3); the browser folder and bucket options are parked |
@@ -697,6 +698,22 @@ Asked for by the operator on 2026-11-18 ("find ways to improve the UI/UX, existi
   - **Depends:** CHAT.2, SPEECH.1
   - The request spoken into the same record button before the hum: speech is turned into text on the device (SPEECH.1), and the sung part is told apart from the spoken part, so one recording carries "add a guitar line that goes like this" and the line.
   - **Acceptance:** e2e test with a recorded fixture of speech then humming gives the request text and the line's notes.
+
+### 9f. Make it feel (operator idea, 2026-12-07)
+The person describes the emotion they want the song to evoke, and Tandem helps the music do that. Their idea stays central: a feeling shapes what Tandem makes around the tune, never the tune.
+- [x] **MOOD.1** Say how it should feel, in your own words
+  - Done: `mood.js` and the Make it feel group (`#feelgroup`) in the Ask Tandem panel and the guided Feel view, first in Add to it (docs/ARCHITECTURE.md, Make it feel). Ten feelings (joyful, hopeful, calm, tender, bittersweet, sad, tense, angry, dreamy, triumphant), each named by a list of words; the description is read on the device, with no AI and nothing sent. A feeling is one edit: the chords generated again in its way in the song's key (a sad feeling over a major tune leans to the minor chords), the melody's and chords' instruments, a starter beat or none (only over no drums or Tandem's own starter beat), the drums' level and the room on the voice. The melody's notes, the speed, the recordings and a beat the person made never change; a speed outside the feeling's usual range is said, not changed. What was heard and what was done are said line by line. No project field. `tests/mood.test.mjs`, `tests/test_api.py`, `e2e/test_mood.py`, `e2e/test_guided.py`.
+  - Open: decisions taken without the operator, to confirm or change: the ten feelings and their word lists; that the speed is never changed; that the feeling is not kept in the project (Generate afterwards uses the genre again); that a feeling replaces chords changed by hand (one Undo away).
+- [ ] **MOOD.2** The chat reads the feeling the word list cannot
+  - **Depends:** AI.2a, AI.7
+  - "Like the last day of school" names no listed word. A new allowlisted action `set_feel {feeling}` (`actions.json`, `$FEELINGS` from `mood.js` `MOOD_IDS`, a Node test checking `tandem_backend.py`'s list) runs `moodChanges` in the reply's one edit, so the model chooses the feeling and the studio makes the music; when the words name no feeling and a model is connected, Make it feel offers to ask it. Melody lock is unchanged: a feeling never edits the melody. Needs an ADR like ADR-017.
+  - **Acceptance:** API tests with a mocked provider for the action's allowlist; `tests/actions.test.mjs` for the handler against `moodChanges`; an e2e test with a mocked reply; chat-eval cases of descriptions without listed words.
+- [ ] **MOOD.3** *(HUMAN)* Listen: does each feeling sound like its name?
+  - On three real songs (a major tune, a minor tune, a beatboxed one), choose each feeling and judge by ear; record which need their chords, instruments or beat changed. Until then the feature is implemented, not verified.
+- [ ] **MOOD.4** A feeling for one section
+  - **Depends:** SONG.1, MOOD.3
+  - With a section chosen (Song shape), the feeling shapes only that section's chords and beat, so a verse can be tender and the chorus triumphant.
+  - **Acceptance:** Node tests that nothing outside the section changes; an e2e test.
 
 ### 10. Later
 - [x] **ARR.1** Better arrangement: richer instruments, harmony, swing and phrase-aware editing
