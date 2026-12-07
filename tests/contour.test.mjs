@@ -381,6 +381,23 @@ test("a take that sinks is read with its drift (HUM.3)", () => {
   close(sinking.offset + sinking.rate * SECONDS / 2, -0.35, 0.05);
 });
 
+test("silence before a sinking take does not move its tuning by a semitone (HUM.3)", () => {
+  const PAD = 20, cents = t => -70 * t / SECONDS;
+  const plain = takeTuning(sung(SECONDS, t => tuneAt(t, cents)));
+  const padded = takeTuning(sung(PAD + SECONDS, t => (t < PAD ? NaN : tuneAt(t - PAD, cents))));
+  close(padded.rate, plain.rate, 1e-3);
+  // Where it is sung, the padded take is read as far from concert pitch as the same take with no silence.
+  for (const t of [0.2, SECONDS / 2, SECONDS - 0.5]) close(padded.offset + padded.rate * (PAD + t), plain.offset + plain.rate * t, 0.03);
+});
+
+test("a drift step or a most drift that cannot be searched is refused, not searched for ever (HUM.3)", () => {
+  const held = sung(4, () => 60.3);
+  for (const driftStep of [0, -0.05, NaN, Infinity, 1e-6]) assert.throws(() => takeTuning(held, { driftStep }), RangeError, `driftStep ${driftStep}`);
+  for (const maxDrift of [-1, NaN, Infinity]) assert.throws(() => takeTuning(held, { maxDrift }), RangeError, `maxDrift ${maxDrift}`);
+  // No drift searched at all is a setting of its own.
+  close(takeTuning(held, { maxDrift: 0 }).offset, 0.3, 0.03);
+});
+
 test("a take near concert pitch, a short one and one with no held pitch are read as they are (HUM.3)", () => {
   assert.equal(takeTuning(sung(SECONDS, t => tuneAt(t, () => 0))), CONCERT_PITCH);
   assert.equal(takeTuning(sung(SECONDS, t => tuneAt(t, () => -12))), CONCERT_PITCH, "12 cents flat is within `least`");

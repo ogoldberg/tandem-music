@@ -262,8 +262,9 @@ const median = values => {
 
 // HUM.3: a take's own tuning. Someone humming with no instrument is rarely at concert pitch and often sinks as the
 // take goes on, so a pitch halfway between two semitones is only wrong against a piano, not against the take.
-// `takeTuning` reads how far the held pitches sit from the semitones (`offset`, semitones at time zero, -0.5 to
-// 0.5) and how fast that moves (`rate`, semitones a second), so a note is `m - offset - rate * t` rounded.
+// `takeTuning` reads how far the held pitches sit from the semitones (`offset`, semitones at time zero: within
+// half a semitone at the first held pitch, so further out at zero when a drifting take starts late) and how fast
+// that moves (`rate`, semitones a second), so a note is `m - offset - rate * t` rounded.
 // Only held pitch counts: the line median-smoothed over `smooth` frames each side, where it moves less than
 // `still` semitones across `reach` frames each side. Each such frame is a point on the circle of one semitone;
 // the take's tuning is the drift over the take (up to `maxDrift` semitones either way, in `driftStep`s) and the
@@ -273,9 +274,15 @@ const median = values => {
 // concert pitch is read as it is (rounding there only moves the notes the singer placed badly, either way), and
 // so is one with fewer than `minFrames` held frames or one whose points do not gather (`minGather`).
 export const TUNING_OPTIONS = Object.freeze({ smooth: 7, still: 0.15, reach: 3, maxDrift: 1, driftStep: 0.05, margin: 0.15, least: 0.2, minFrames: 40, minGather: 0.2 });
+const MAX_DRIFT_STEPS = 1000;
 export const CONCERT_PITCH = Object.freeze({ offset: 0, rate: 0, gather: 0 });
 export function takeTuning(line, options = {}) {
   const { smooth, still, reach, maxDrift, driftStep, margin, least, minFrames, minGather } = { ...TUNING_OPTIONS, ...options };
+  // A step of zero would never reach `maxDrift`, and a very fine one is a search of millions of drifts.
+  if (!(Number.isFinite(maxDrift) && maxDrift >= 0)) throw new RangeError(`takeTuning: maxDrift is ${maxDrift}, not zero or more semitones`);
+  if (!(Number.isFinite(driftStep) && driftStep > 0)) throw new RangeError(`takeTuning: driftStep is ${driftStep}, not more than zero semitones`);
+  const steps = Math.floor(maxDrift / driftStep + 1e-9);
+  if (steps > MAX_DRIFT_STEPS) throw new RangeError(`takeTuning: a driftStep of ${driftStep} up to a maxDrift of ${maxDrift} is ${steps} drifts each way, more than ${MAX_DRIFT_STEPS}`);
   const { t, m } = line, n = t.length;
   const sm = new Float64Array(n).fill(NaN);
   for (let i = 0; i < n; i++) {
@@ -299,16 +306,17 @@ export function takeTuning(line, options = {}) {
   };
   const none = gathered(0);
   let best = none;
-  for (let k = 1; k * driftStep <= maxDrift + 1e-9; k++) for (const d of [k * driftStep, -k * driftStep]) {
+  for (let k = 1; k <= steps; k++) for (const d of [k * driftStep, -k * driftStep]) {
     const g = gathered(d);
     if (g.r > best.r) best = g;
   }
   if (best.r - none.r < margin) best = none;
   if (best.r < minGather) return CONCERT_PITCH;
   const rate = best.drift / length;
-  // `best.offset` is the offset at the first held frame; the offset at time zero is one semitone-circle turn back.
-  let offset = best.offset - rate * t0;
-  offset -= Math.round(offset);
+  // `best.offset` is the offset at the first held frame, the one nearest concert pitch there. The line through it
+  // is carried back to time zero as it is: brought back within half a semitone there, a take that starts after a
+  // silence would be read a semitone away from where it was sung.
+  const offset = best.offset - rate * t0;
   if (!rate && Math.abs(offset) < least) return CONCERT_PITCH;
   return { offset, rate, gather: best.r };
 }
