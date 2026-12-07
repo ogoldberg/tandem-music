@@ -277,9 +277,10 @@ const median = values => {
 //  5. Each remaining piece is a note at its rounded median pitch; touching notes of one pitch join.
 export const SUNG_NOTE_OPTIONS = Object.freeze({
   gap: 0.15, minRun: 0.05, smooth: 7, step: 0.7, span: 0.5, hold: 0.05, minAct: 0.25, minNote: 0.1, slide: 0.35, rate: 3,
+  strikeMin: 0.5, strikeMargin: 0.2, strikeBack: 0.1, strikeLead: 1, strike: null, salience: null,
 });
 export function sungNotes(line, activation, options = {}) {
-  const { gap, minRun, smooth, step, span, hold, minAct, minNote, slide, rate } = { ...SUNG_NOTE_OPTIONS, ...options };
+  const { gap, minRun, smooth, step, span, hold, minAct, minNote, slide, rate, strikeMin, strikeMargin, strikeBack, strikeLead, strike, salience } = { ...SUNG_NOTE_OPTIONS, ...options };
   const { t } = line, n = t.length;
   if (n < 2) return [];
   const dt = (t[n - 1] - t[0]) / (n - 1);
@@ -327,6 +328,47 @@ export function sungNotes(line, activation, options = {}) {
     }
     pieces.push([start, idx.length]);
     const from = k => t[idx[k]], to = k => t[idx[k - 1]] + dt;
+    // HUM.1: a held pitch sung again (the same note twice) has no step in the pitch line. It is struck again where
+    // the model's onset output at that pitch peaks at `strikeMin` or more after the pitch's salience fell to
+    // `strikeDip` of the piece's own (its median) within `strikeBack` s before the peak: vibrato raises the onset
+    // output too, but the voice does not fade for it. Both pieces must be notes (`minNote` s).
+    const struck = new Set();
+    const minFrames = Math.max(1, Math.round(minNote / dt)), back = Math.max(1, Math.round(strikeBack / dt));
+    const levelOf = (a, b, pitch) => median(idx.slice(a, b).map(i => salience(i, pitch)));
+    // Where the note struck at frame `r` starts, as a position after `lo` and before `hi`: the first sung frame after
+    // the dip (after a dropout when there is one), at most `strikeBack` s before the peak. Null when `r` is no strike.
+    const strikeAt = (r, pitch, level, lo, hi) => {
+      const o = strike(r, pitch);
+      if (o < strikeMin || o < strike(r - 1, pitch) || o < strike(r + 1, pitch)) return null;
+      let dip = Infinity;
+      for (let q = Math.max(idx[lo], r - back); q <= r; q++) dip = Math.min(dip, salience(q, pitch));
+      if (dip / level > o - strikeMargin) return null;
+      let at = lo + 1;
+      while (at < hi && idx[at] < r - strikeLead) at++;
+      return at > lo && at < hi ? at : null;
+    };
+    if (strike && salience) {
+      for (let p = pieces.length - 1; p >= 0; p--) {
+        const [a, b] = pieces[p];
+        if (to(b) - from(a) < 2 * minNote) continue;
+        const pitch = clamp(Math.round(median(s.slice(a, b))), MIN_MIDI, MAX_MIDI), level = levelOf(a, b, pitch);
+        // A strike sooner than `minNote` after the piece began is where the note really starts: what came before
+        // (a voiced consonant, breath read at the pitch) is left out.
+        const edges = [a];
+        for (let r = idx[a] + 1; r <= idx[b - 1] - minFrames; r++) {
+          const at = strikeAt(r, pitch, level, edges.at(-1), b);
+          if (at === null) continue;
+          if (from(at) - from(edges.at(-1)) >= minNote) edges.push(at);
+          else if (edges.length === 1) edges[0] = at;
+        }
+        if (edges.length === 1 && edges[0] === a) continue;
+        const parts = [];
+        edges.push(b);
+        for (let q = 0; q + 1 < edges.length; q++) parts.push([edges[q], edges[q + 1]]);
+        for (const c of edges.slice(0, -1)) if (c !== a) struck.add(c);
+        pieces.splice(p, 1, ...parts);
+      }
+    }
     let slideFrom = null, prev = null;
     const extend = (note, end) => { note.d = round3(to(end) - note.t); };
     const settle = () => { if (slideFrom && prev && prev.end === slideFrom.a) { extend(prev.note, slideFrom.b); prev.end = slideFrom.b; } slideFrom = null; };
@@ -338,9 +380,18 @@ export function sungNotes(line, activation, options = {}) {
       const change = Math.abs(median(part.slice(0, third)) - median(part.slice(-third)));
       const moving = change >= slide && change / Math.max(dt, (part.length - third) * dt) >= rate;
       if (to(b) - from(a) < minNote || moving) { slideFrom = slideFrom ? { a: slideFrom.a, b } : { a, b }; continue; }
-      const pitch = clamp(Math.round(median(part)), MIN_MIDI, MAX_MIDI), begin = slideFrom ? slideFrom.a : a;
+      const pitch = clamp(Math.round(median(part)), MIN_MIDI, MAX_MIDI);
+      let begin = slideFrom ? slideFrom.a : a;
+      // HUM.1: a slide into a note struck at its own pitch is not part of it: the note starts at the strike.
+      if (slideFrom && strike && salience) {
+        const level = levelOf(a, b, pitch);
+        for (let r = idx[slideFrom.a] + 1; r <= Math.min(idx[a] + back, idx[b - 1] - minFrames); r++) {
+          const at = strikeAt(r, pitch, level, slideFrom.a, b);
+          if (at !== null) begin = at;
+        }
+      }
       slideFrom = null;
-      if (prev && prev.note.m === pitch && prev.end === begin) { extend(prev.note, b); prev.end = b; continue; }
+      if (prev && prev.note.m === pitch && prev.end === begin && !struck.has(begin)) { extend(prev.note, b); prev.end = b; continue; }
       const note = { m: pitch, t: round3(from(begin)), d: 0 };
       extend(note, b);
       notes.push(note); prev = { note, end: b };
