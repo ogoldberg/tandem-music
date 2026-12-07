@@ -770,7 +770,6 @@ class FeelMade(BaseModel):
     feeling: Literal[tuple(FEELING_IDS)]
     chords: Literal["triad","seventh","power","open"] | None = None
     strum: Literal["bar","half","beats"] | None = None
-    bass: Literal["rootfifth","roots","walk","octaves","held"] | None = None
     melody_instrument: Literal[tuple(INSTRUMENTS)] | None = None
     chords_instrument: Literal[tuple(INSTRUMENTS)] | None = None
     beat: Literal[("none",)+GROOVES] | None = None

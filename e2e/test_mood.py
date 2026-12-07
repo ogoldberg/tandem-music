@@ -341,6 +341,53 @@ def test_pending_feeling_is_discarded_when_history_restores_another_song(studio,
     assert history.evaluate_all("els => els.map(e => [e.disabled, e.title])") == buttons_before
 
 
+@pytest.mark.parametrize("pending", ["readiness", "reply", "reply_without_feeling", "failure"])
+def test_a_feeling_chosen_while_the_ai_answers_is_the_one_kept(studio, tmp_path, pending):
+    page = studio
+    open_tune(page, tmp_path)
+    show_part(page, "song")
+    held = []
+
+    def config(route):
+        response = route.fetch()
+        data = {**response.json(), "ai_ready": True}
+        if pending == "readiness":
+            held.append(lambda: route.fulfill(response=response, json=data))
+        else:
+            route.fulfill(response=response, json=data)
+
+    def answer(route):
+        if pending == "failure":
+            held.append(lambda: route.fulfill(status=500, json={"detail": "The model is away."}))
+            return
+        actions = [] if pending == "reply_without_feeling" else [{"type": "set_feel", "feeling": "calm"}]
+        release = lambda: route.fulfill(status=200, json={"reply": "Calm.", "actions": actions})
+        if pending == "readiness":
+            release()
+        else:
+            held.append(release)
+
+    page.route("**/api/config", config)
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", answer)
+    with page.expect_request("**/api/config" if pending == "readiness" else "**/api/chat"):
+        feel(page, "calm")
+    expect(page.locator("#feelgo")).to_be_disabled()
+    # The person presses Sad themselves before the answer is back: that is the feeling the song keeps.
+    page.click('#feelchips button[data-mood="sad"]')
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "sad")
+    before, shown = saved(page, tmp_path), report(page)
+    history = page.locator("#undo, #redo")
+    buttons = history.evaluate_all("els => els.map(e => [e.disabled, e.title])")
+    held[0]()
+
+    expect(page.locator("#feelgo")).to_be_enabled()
+    assert saved(page, tmp_path) == before
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "sad")
+    assert report(page) == shown
+    assert history.evaluate_all("els => els.map(e => [e.disabled, e.title])") == buttons
+
+
 def test_undo_and_redo_restore_the_feeling_sent_with_chat(studio, tmp_path):
     import tandem_backend as server
     page = studio

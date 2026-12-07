@@ -515,14 +515,15 @@ const FEEL_INTRO=$('feelinfo').textContent;
 function feelShow(m,text,report){const info=$('feelinfo'),list=$('feelreport');info.textContent=text;if(m)info.dataset.mood=m.id;else delete info.dataset.mood;for(const b of $('feelchips').children)b.setAttribute('aria-pressed',String(!!m&&b.dataset.mood===m.id));list.replaceChildren(...(report||[]).map(r=>{const li=document.createElement('li');li.dataset.part=r.part;li.textContent=r.text;return li}));list.hidden=!report?.length}
 function makeFeel(m,words){let plan;try{plan=moodChanges(state,m.id,{key:menuKey(),bars:beatBars(),from:barOrigin({bpm:state.bpm,notes:state.notes,drums:[],harmony:state.harmony,voice2:state.voice2,grid:state.grid})})}catch(e){status(e.message);return}
   const name=m.name.toLowerCase(),heard=words.length?'Tandem heard '+words.map(w=>'“'+w+'”').join(' and ')+': '+name+'. ':m.name+'. ';
-  edit('Make it feel '+name,()=>{Object.assign(state,plan.changes);lastFeel={feeling:m.id}});feelShow(m,heard+m.about+'. What Tandem did:',plan.report);status('Made it feel '+name+'. Play to hear it; Undo puts the song back as it was.')}
+  feelAsk++;edit('Make it feel '+name,()=>{Object.assign(state,plan.changes);lastFeel={feeling:m.id}});feelShow(m,heard+m.about+'. What Tandem did:',plan.report);status('Made it feel '+name+'. Play to hear it; Undo puts the song back as it was.')}
 // MOOD.2: with an AI model connected (/api/config ai_ready) the description goes to the chat, whose set_feel action chooses
 // the feeling and shapes it; the studio makes the music either way. Without a model, when the chat cannot be reached or its
 // reply makes no feeling, the words are read here (readMood). A feeling's own button never asks the AI.
-let feelBusy=false;
+// feelAsk counts the feelings made and asked for: a reply to an older request than the last one is not used.
+let feelBusy=false,feelAsk=0;
 async function aiReady(){try{const x=await(await request('/api/config')).json();return x.ai_ready===true&&(!x.requires_token||!!$('token').value.trim())}catch{return false}}
 function feelByWords(text){const r=readMood(text);if(!r){feelShow(null,'Tandem did not find a feeling it knows in those words. Try other words, or choose a feeling.',null);status('No feeling found in those words. Nothing changed.');return}makeFeel(r.mood,r.words)}
-$('feelgo').onclick=async()=>{const text=$('feeltext').value.trim();if(!text){status('Say how the song should feel first, or choose a feeling.');$('feeltext').focus();return}if(feelBusy)return;const epoch=projectEpoch;feelBusy=true;$('feelgo').disabled=true;try{const ready=!chatTooLong(state)&&await aiReady();if(epoch!==projectEpoch)return;if(ready){feelShow(null,'Asking Tandem\u2019s AI how that should sound\u2026',null);status('Asking the AI\u2026');const done=await askTandem('Make the song feel like this: '+text,{feelOnly:true});if(epoch!==projectEpoch)return;const felt=done?.reports[0];if(felt){status('Made it feel '+moodById(felt.feeling).name.toLowerCase()+'. Play to hear it; Undo puts the song back as it was.');return}}feelByWords(text)}finally{feelBusy=false;$('feelgo').disabled=false}};
+$('feelgo').onclick=async()=>{const text=$('feeltext').value.trim();if(!text){status('Say how the song should feel first, or choose a feeling.');$('feeltext').focus();return}if(feelBusy)return;const epoch=projectEpoch,ask=++feelAsk,old=()=>epoch!==projectEpoch||ask!==feelAsk;feelBusy=true;$('feelgo').disabled=true;try{const ready=!chatTooLong(state)&&await aiReady();if(old())return;if(ready){feelShow(null,'Asking Tandem\u2019s AI how that should sound\u2026',null);status('Asking the AI\u2026');const done=await askTandem('Make the song feel like this: '+text,{feelOnly:true,stale:()=>ask!==feelAsk});if(old())return;const felt=done?.reports[0];if(felt){status('Made it feel '+moodById(felt.feeling).name.toLowerCase()+'. Play to hear it; Undo puts the song back as it was.');return}}feelByWords(text)}finally{feelBusy=false;$('feelgo').disabled=false}};
 $('feeltext').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('feelgo').onclick()}};
 // How a beatbox is read into a groove: with a genre, the hits just transcribed are lined up to its grid and swing as an edit
 // of its own (Undo gives them as played), at a tempo found in the genre's range when there are no notes yet (a song's tempo is kept).
@@ -1337,12 +1338,13 @@ function readingMessage(text){const e=document.createElement('div'),label=docume
 $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim();if(!text)return;if(chatTooLong(state)){const tooLong=chatTooLong(state);message(tooLong);status(tooLong);return}$('prompt').value='';askTandem(text)};
 // One request to the chat and its reply applied as one edit. MOOD.2: the feeling last made goes with it (`feel`), and a
 // set_feel in the reply is shown in Make it feel as well. Returns {answer, reports, changed}, or null when the chat could not be reached.
-async function askTandem(text,{feelOnly=false}={}){
+async function askTandem(text,{feelOnly=false,stale=null}={}){
   const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const pass=practiceShown()?.pass,body={message:text,project:state,history:conversation.slice(-10),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
   try{
     const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});
     const answer=await response.json();
     if(epoch!==projectEpoch)return null;
+    if(stale?.()){message('You chose a feeling while the AI was answering, so its answer was not used.');return null}
     const actions=feelOnly?feelingActions(answer.actions):answer.actions,problems=[],reports=[];
     const dropped=feelOnly&&Array.isArray(answer.actions)&&answer.actions.length>actions.length;
     const changed=(!feelOnly||actions.length>0)&&apply(actions,problems,startedIn,reports);

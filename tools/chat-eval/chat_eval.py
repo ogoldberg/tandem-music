@@ -27,6 +27,7 @@ import math
 import os
 import pathlib
 import statistics
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -222,14 +223,50 @@ def check_ten_more(actions, project):
     return any(127 <= b <= 133 for b in tempo(actions)) and leaves_melody(actions)
 
 
+# actions.js fitsChat refuses a harmony part over the chat's limits (1,024 notes, 10 minutes), and a refused action
+# leaves the part as it was. A bar holds at most 16 chord notes (four strikes of a four-note chord) or 8 bass notes, so
+# a melody that ends within SAFE_SECONDS (under 64 bars at any tempo up to 300) can never be refused and the style is
+# known here. A longer song is run through the studio's own actions.js with Node.
+SAFE_SECONDS = 45
+STUDIO_HARMONY = """
+import { applyActions } from "./actions.js";
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const { project, actions } = JSON.parse(text);
+let style = null;
+for (const a of actions) {
+  const before = project.harmony;
+  applyActions(project, [a]);
+  if (project.harmony !== before && (a.type === "generate_harmony" || a.type === "set_feel")) style = a.type === "generate_harmony" ? a.style : "chords";
+}
+process.stdout.write(JSON.stringify({ style }));
+"""
+
+
+def studio_harmony(actions, project):
+    """The last harmony style the studio's own code writes for these actions (needs Node 22+)."""
+    try:
+        done = subprocess.run(["node", "--input-type=module", "-e", STUDIO_HARMONY], cwd=REPO, text=True, capture_output=True,
+                              timeout=120, input=json.dumps({"project": project, "actions": actions}))
+    except FileNotFoundError as e:
+        raise RuntimeError("Scoring the harmony of a song this long runs the studio's actions.js, which needs Node 22+.") from e
+    if done.returncode:
+        raise RuntimeError("The studio's actions.js could not run these actions: " + done.stderr.strip()[-400:])
+    return json.loads(done.stdout)["style"]
+
+
 def harmony_after(actions, project):
     """The last harmony style written to the evaluation song."""
+    writers = [i for i, a in enumerate(actions) if a["type"] in ("generate_harmony", "set_feel")]
+    ends = [max((n["t"] + n["d"] for n in notes_after(actions[:i], project["notes"])), default=0) for i in writers]
+    if any(end > SAFE_SECONDS for end in ends):
+        return studio_harmony(actions, project)
     style = None
-    for i, a in enumerate(actions):
-        if a["type"] not in ("generate_harmony", "set_feel") or not notes_after(actions[:i], project["notes"]):
+    for i, end in zip(writers, ends):
+        if not end:
             continue
-        # moodChanges always generates chords. Its shape changes voicing and strikes; the bass pattern only
-        # applies when generateHarmony is called in bass style.
+        # moodChanges always generates chords, whatever shape the feeling was given.
+        a = actions[i]
         style = a["style"] if a["type"] == "generate_harmony" else "chords"
     return style
 

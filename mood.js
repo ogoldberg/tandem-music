@@ -84,7 +84,7 @@ export const MOODS = Object.freeze([
     instruments: { melody: "piano", harmony: "strings" }, groove: null, drums: -10, room: 0.35, tempo: [55, 85],
   },
   {
-    id: "tense", name: "Tense", about: "Chords that never quite settle, a pulsing bass and a steady kick",
+    id: "tense", name: "Tense", about: "Chords that never quite settle, pulsing on every beat over a steady kick",
     words: ["tense", "tension", "anxi", "nervous", "uneas", "suspense", "worr", "fear", "afraid", "scar", "dread", "panic", "restless", "urgent",
       "chase", "danger", "thriller", "edge", "pressure", "stress"],
     harmony: { prior: { 4: 0.3, 2: 0.2, 9: 0.2, 7: 0.25, 0: -0.2, 5: 0, 3: 0, 8: 0.25, 10: 0.1 }, voicing: "open", rhythm: "beats", bass: "octaves",
@@ -108,7 +108,7 @@ export const MOODS = Object.freeze([
     instruments: { melody: "flute", harmony: "organ" }, groove: null, drums: -10, room: 0.6, tempo: [60, 95],
   },
   {
-    id: "triumphant", name: "Triumphant", about: "Big chords on every beat heading home, an octave bass and a full beat",
+    id: "triumphant", name: "Triumphant", about: "Big chords on every beat heading home and a full beat",
     words: ["triumph", "victor", "epic", "hero", "proud", "pride", "powerful", "strong", "confiden", "glory", "glorious", "anthem", "bold", "determin",
       "win", "champion", "unstoppable", "brave", "courage", "march"],
     harmony: { prior: { 0: 0.35, 5: 0.3, 7: 0.3, 9: 0, 2: -0.1, 8: 0.35, 10: 0.35, 3: 0.1 }, voicing: "open", rhythm: "beats", bass: "octaves",
@@ -197,6 +197,9 @@ export function readMood(text) {
 
 // True when the drums are exactly a starter beat as Tandem writes it (any groove, a whole number of bars, from any bar
 // line): those are Tandem's to replace. Fills, a kept beat or one moved hit make them the person's.
+// grooveHits rounds its times to the microsecond, so a starter beat read back matches to well under one; a hit moved
+// by even a millisecond is the person's.
+const STARTER_EPS = 5e-7;
 export function isStarterBeat(drums, { bpm, from = 0 }) {
   if (!Array.isArray(drums) || !drums.length) return false;
   for (const g of GROOVES) {
@@ -204,7 +207,7 @@ export function isStarterBeat(drums, { bpm, from = 0 }) {
     if (!Number.isInteger(bars)) continue;
     let hits;
     try { hits = grooveHits(g.id, { bpm, bars, from }); } catch { continue; }
-    if (hits.length === drums.length && hits.every((h, i) => h.k === drums[i].k && Math.abs(h.t - drums[i].t) < 0.002)) return true;
+    if (hits.length === drums.length && hits.every((h, i) => h.k === drums[i].k && Math.abs(h.t - drums[i].t) < STARTER_EPS)) return true;
   }
   return false;
 }
@@ -268,11 +271,11 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape
 }
 
 // MOOD.2: a feeling shaped by the chat's set_feel action. The feeling gives the chord leaning (which chords, and how they
-// move); the shape may change how the chords are voiced (`chords`), how often they are struck (`strum`), the bass pattern
-// (`bass`), the two instruments, the starter beat (`beat`, "none" for no drums), the drums' level in dB and the room on
+// move); the shape may change how the chords are voiced (`chords`), how often they are struck (`strum`),
+// the two instruments, the starter beat (`beat`, "none" for no drums), the drums' level in dB and the room on
 // the voice. Every field is optional and each is one of the values below or a number in range; anything else is an error
 // (tandem_backend.py validates the same lists from actions.json before the studio sees the action).
-export const SHAPE_FIELDS = Object.freeze(["chords", "strum", "bass", "melody_instrument", "chords_instrument", "beat", "drums_level", "room"]);
+export const SHAPE_FIELDS = Object.freeze(["chords", "strum", "melody_instrument", "chords_instrument", "beat", "drums_level", "room"]);
 export const BEAT_CHOICES = Object.freeze(["none", ...GROOVES.map(g => g.id)]);
 export function cleanShape(shape) {
   if (shape == null) return null;
@@ -287,7 +290,7 @@ export function cleanShape(shape) {
     if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi) throw Error(`The ${field.replace("_", " ")} is ${lo} to ${hi}.`);
     out[field] = Math.round(Math.round(v / step) * step * 100) / 100;
   };
-  choice("chords", VOICINGS); choice("strum", Object.keys(RHYTHMS)); choice("bass", BASS_PATTERNS);
+  choice("chords", VOICINGS); choice("strum", Object.keys(RHYTHMS));
   choice("melody_instrument", INSTRUMENTS); choice("chords_instrument", INSTRUMENTS); choice("beat", BEAT_CHOICES);
   number("drums_level", -30, 6, 0.5); number("room", 0, 1, 0.05);
   return Object.keys(out).length ? out : null;
@@ -298,7 +301,7 @@ export function shapeMood(m, shape) {
   if (!s) return m;
   return {
     ...m,
-    harmony: { ...m.harmony, voicing: s.chords ?? m.harmony.voicing, rhythm: s.strum ?? m.harmony.rhythm, bass: s.bass ?? m.harmony.bass },
+    harmony: { ...m.harmony, voicing: s.chords ?? m.harmony.voicing, rhythm: s.strum ?? m.harmony.rhythm },
     instruments: { melody: s.melody_instrument ?? m.instruments.melody, harmony: s.chords_instrument ?? m.instruments.harmony },
     groove: s.beat == null ? m.groove : s.beat === "none" ? null : s.beat,
     drums: s.drums_level ?? m.drums, room: s.room ?? m.room,

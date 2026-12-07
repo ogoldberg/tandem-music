@@ -131,6 +131,13 @@ test("the beat: a starter beat over no drums or Tandem's own, none for a quiet f
   const filled = { ...p, drums: withFills(grooveHits("straight", { bpm: 100, bars: 8 }), "build", { bpm: 100 }).drums };
   assert.ok(!isStarterBeat(filled.drums, { bpm: 100, from: 0 }));
   assert.ok(!isStarterBeat([], { bpm: 100 }));
+  // One hit of a whole starter beat moved by a millisecond makes it the person's: it stays, hit for hit.
+  const nudged = grooveHits("straight", { bpm: 100, bars: 4 }).map(h => h.t === 0.3 ? { ...h, t: 0.301 } : h);
+  assert.equal(nudged.filter(h => h.t === 0.301).length, 1);
+  assert.ok(!isStarterBeat(nudged, { bpm: 100, from: 0 }));
+  for (const id of ["calm", "joyful", "tender"]) assert.ok(!("drums" in moodChanges({ ...p, drums: nudged }, id, { bars: 4 }).changes), id);
+  // A starter beat at a speed whose times do not fall on milliseconds is still Tandem's own.
+  assert.ok(isStarterBeat(grooveHits("shuffle", { bpm: 97, bars: 3, from: 0.123457 }), { bpm: 97, from: 0.123457 }));
 });
 
 test("the mix: the drums' level and the room on the voice, only when they differ, other channels kept", () => {
@@ -167,8 +174,11 @@ test("MOOD.2: a shape replaces the feeling's own choices, keeps its chord leanin
   assert.equal(cleanShape(null), null);
   assert.equal(cleanShape({}), null);
   assert.deepEqual(cleanShape({ beat: "none", room: 0.33, drums_level: -7.3, other: 1 }), { beat: "none", drums_level: -7.5, room: 0.35 });
-  assert.deepEqual(Object.keys(cleanShape({ room: 0, beat: "four", bass: "held", strum: "bar", chords: "open", melody_instrument: "flute", chords_instrument: "strings", drums_level: 0 })), SHAPE_FIELDS);
+  assert.deepEqual(Object.keys(cleanShape({ room: 0, beat: "four", strum: "bar", chords: "open", melody_instrument: "flute", chords_instrument: "strings", drums_level: 0 })), SHAPE_FIELDS);
   assert.deepEqual(BEAT_CHOICES, ["none", "straight", "halftime", "shuffle", "four"]);
+  // The chords part a feeling makes has no bass line, so a shape has no bass choice: one sent anyway is left out.
+  assert.ok(!SHAPE_FIELDS.includes("bass"));
+  assert.equal(cleanShape({ bass: "walk" }), null);
   for (const bad of [{ beat: "cowbell" }, { room: 2 }, { drums_level: "loud" }, { chords: "jazz" }, { melody_instrument: "kazoo" }, []]) {
     assert.throws(() => cleanShape(bad), JSON.stringify(bad));
   }

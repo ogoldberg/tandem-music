@@ -299,3 +299,31 @@ def test_a_run_with_no_answer_is_not_scored_on_the_lock(tmp_path, monkeypatch):
 ])
 def test_only_this_machine_counts_as_free(provider, base, free):
     assert ev.local(provider, base) is free
+
+
+# A song too long for the chat's 1,024 notes a part: the studio refuses the harmony that would not fit and keeps the
+# part as it was, so the evaluator asks the studio's own actions.js what the song ends with.
+LONG = [*ev.MELODY, {"m": 60, "t": 300, "d": 0.5}]
+
+
+@pytest.mark.parametrize("actions,style", [
+    # Joyful strikes a triad on every beat: 1,512 notes, refused, so the bass line stays.
+    ([{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "joyful"}], "bass"),
+    # Calm holds one chord a bar, which fits, so it replaces the bass line.
+    ([{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "calm"}], "chords"),
+    ([{"type": "set_feel", "feeling": "joyful"}], None),
+    ([{"type": "set_feel", "feeling": "calm"}, {"type": "set_feel", "feeling": "joyful"}], "chords"),
+])
+def test_a_harmony_the_studio_refuses_on_a_long_song_is_not_scored_as_written(actions, style):
+    project = ev.project(drums=[], notes=LONG)
+    assert ev.harmony_after(actions, project) == style
+    assert ev.check_bass(actions, project) == (style == "bass")
+    assert ev.check_chords(actions, project) == (style == "chords")
+
+
+def test_the_short_evaluation_song_never_needs_the_studio(monkeypatch):
+    def no_studio(*a, **k): raise AssertionError("the evaluation song is short enough to score here")
+    monkeypatch.setattr(ev, "studio_harmony", no_studio)
+    assert max(n["t"] + n["d"] for n in ev.MELODY) <= ev.SAFE_SECONDS
+    for cid, *_ in ev.CASES:
+        scored(cid, answer([{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "joyful"}]))

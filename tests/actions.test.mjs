@@ -9,7 +9,7 @@ import { KEY_NAMES } from "../contour.js";
 import { GROOVES, grooveHits } from "../beats.js";
 import { GENRE_IDS, genreChanges, harmonyStyle } from "../genre.js";
 import { MOODS, MOOD_IDS, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
-import { VOICINGS, RHYTHMS, BASS_PATTERNS } from "../genre.js";
+import { VOICINGS, RHYTHMS } from "../genre.js";
 import { INSTRUMENTS } from "../voices.js";
 import { channel } from "../mixer.js";
 
@@ -252,7 +252,6 @@ test("the server's feelings and set_feel's choices are the studio's", () => {
   assert.ok(!spec.params.feeling.optional && SHAPE_FIELDS.every(f => spec.params[f].optional === true));
   assert.deepEqual(spec.params.chords.values, [...VOICINGS]);
   assert.deepEqual(spec.params.strum.values, Object.keys(RHYTHMS));
-  assert.deepEqual(spec.params.bass.values, [...BASS_PATTERNS]);
   assert.deepEqual([spec.params.melody_instrument.values, spec.params.chords_instrument.values, spec.params.beat.values], ["$INSTRUMENTS", "$INSTRUMENTS", "$BEAT_CHOICES"]);
   assert.deepEqual([spec.params.drums_level.min, spec.params.drums_level.max, spec.params.room.min, spec.params.room.max], [-30, 6, 0, 1]);
   // Every value the server lets through is one cleanShape takes.

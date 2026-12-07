@@ -55,7 +55,7 @@ AI6_LIST = (", generate_harmony (style chords or bass: Tandem writes the chords 
 
 MOOD2_EXAMPLE = ',{"type":"set_feel","feeling":"bittersweet","beat":"halftime","room":0.3}]}'
 MOOD2_LIST = (", set_feel (feeling joyful, hopeful, calm, tender, bittersweet, sad, tense, angry, dreamy, triumphant; and, each optional, "
-              "chords triad, seventh, power or open, strum bar, half or beats, bass rootfifth, roots, walk, octaves or held, "
+              "chords triad, seventh, power or open, strum bar, half or beats, "
               "melody_instrument and chords_instrument (an instrument above), beat none or a groove above, drums_level -30..6 in dB, "
               "room 0..1 on the voice: Tandem makes the chords, the sounds, the beat and the mix around the melody suit the feeling).")
 MOOD2_SENTENCE = (" set_feel makes the arrangement around the melody suit a feeling: the studio writes the chords again in the feeling's way, "
@@ -195,13 +195,13 @@ def test_ai6_actions_through_the_chat_endpoint_with_a_mocked_provider(client, mo
 def test_mood2_set_feel_is_validated_from_the_registry_with_optional_settings():
     assert server.FEELING_IDS == ("joyful", "hopeful", "calm", "tender", "bittersweet", "sad", "tense", "angry", "dreamy", "triumphant")
     ok = [{"type": "set_feel", "feeling": f} for f in server.FEELING_IDS] + [
-        {"type": "set_feel", "feeling": "sad", "chords": "seventh", "strum": "half", "bass": "held", "melody_instrument": "flute",
+        {"type": "set_feel", "feeling": "sad", "chords": "seventh", "strum": "half", "melody_instrument": "flute",
          "chords_instrument": "organ", "beat": "none", "drums_level": -12, "room": 0.4}] + [
         {"type": "set_feel", "feeling": "calm", "beat": b} for b in ("none",) + server.GROOVES]
     assert server.normalize_actions(ok) == ok
     # An optional setting left out, null or not allowed leaves only that setting out; numbers are clamped.
     assert server.normalize_actions([
-        {"type": "set_feel", "feeling": "sad", "beat": "cowbell", "room": 3, "chords": "seventh", "x": 1, "bass": None, "strum": ["bar"]},
+        {"type": "set_feel", "feeling": "sad", "beat": "cowbell", "room": 3, "chords": "seventh", "x": 1, "bass": "walk", "strum": ["bar"]},
         {"type": "set_feel", "feeling": "angry", "drums_level": 40, "room": -1, "melody_instrument": "kazoo"},
         {"type": "set_feel", "feeling": "calm", "drums_level": float("nan"), "room": "0.5"}]) == [
         {"type": "set_feel", "feeling": "sad", "chords": "seventh", "room": 1},
