@@ -1330,7 +1330,7 @@ $('polish').onclick=async()=>{
 // AI.7: each action is declared in actions.json and run by actions.js; the reply's actions are one edit.
 // AI.6: generate_harmony uses the key menu's choice as Generate does; an action that cannot run on this song is
 // skipped and its reason told in the chat. A genre the reply chose sets the studio's genre controls as the menu does.
-function apply(actions,problems=[],startedIn=gview,reports=[]){return editIn(startedIn,'AI edit',()=>{applyActions(state,actions,{key:menuKey(),problems,bars:beatBars(),reports});const felt=reports.findLast(r=>r.type==='set_feel');if(felt)lastFeel={feeling:felt.feeling,...(felt.shape||{})}})}
+function apply(actions,problems=[],startedIn=gview,reports=[]){return editIn(startedIn,'AI edit',()=>{applyActions(state,actions,{key:menuKey(),problems,bars:beatBars,reports});const felt=reports.findLast(r=>r.type==='set_feel');if(felt)lastFeel={feeling:felt.feeling,...(felt.shape||{})}})}
 // PRACTICE.4: while a practice pass is marked on the melody roll its scores go with the message, and the model's reading
 // of them comes back apart from the reply, shown under its own label: it read the numbers, it did not hear the voice.
 const PRACTICE_CHAT_NOTES=256;

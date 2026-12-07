@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { HANDLERS, applyActions, feelingActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
 import { CHORD_QUALITIES, generateHarmony, readChords, chordName } from "../harmony.js";
 import { KEY_NAMES } from "../contour.js";
-import { GROOVES, grooveHits } from "../beats.js";
+import { GROOVES, grooveHits, barsToCover } from "../beats.js";
 import { GENRE_IDS, genreChanges, harmonyStyle } from "../genre.js";
 import { MOODS, MOOD_IDS, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
 import { VOICINGS, RHYTHMS } from "../genre.js";
@@ -262,6 +262,24 @@ test("the server's feelings and set_feel's choices are the studio's", () => {
   const made = backend.match(/^class FeelMade\(BaseModel\):([\s\S]*?)\n(?=class |\S)/m);
   assert.deepEqual([...made[1].matchAll(/^    ([a-z_]+): /gm)].map(m => m[1]), ["feeling", ...SHAPE_FIELDS]);
   assert.equal(MOODS.length, 10);
+});
+
+test("set_feel after a tempo change in the same reply covers the song at the new tempo", () => {
+  // The studio's "As long as the song" is worked out when set_feel runs, not before the reply's first action.
+  const long = seconds => ({ ...song(), drums: [], harmony: [], notes: Array.from({ length: Math.round(seconds / 0.6) }, (_, i) => ({ m: 60 + i % 5, t: +(i * 0.6).toFixed(3), d: 0.6 })) });
+  const run = (p, bpm) => {
+    const problems = [], asked = [];
+    const bars = q => { asked.push(q.bpm); return barsToCover(Math.max(...q.notes.map(n => n.t + n.d)), q.bpm); };
+    const ran = applyActions(p, [{ type: "set_tempo", bpm }, { type: "set_feel", feeling: "joyful" }], { bars, problems });
+    return { ran, problems, asked };
+  };
+  const faster = long(30), up = run(faster, 200);
+  assert.deepEqual([up.ran, up.problems, up.asked], [2, [], [200]]);
+  assert.ok(faster.drums.at(-1).t >= 30 - 1.2, `the beat ends at ${faster.drums.at(-1).t}`);
+  // Slower: the bar count from the old tempo would be twice the song and past the chat's limit of hits.
+  const slower = { ...long(140), bpm: 200 }, down = run(slower, 100);
+  assert.deepEqual([down.ran, down.problems], [2, []]);
+  assert.ok(slower.drums.length && slower.drums.at(-1).t < 140 + 2.4);
 });
 
 test("set_feel makes what Make it feel makes, shaped as asked, and reports it", () => {

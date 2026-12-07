@@ -412,3 +412,22 @@ def test_undo_and_redo_restore_the_feeling_sent_with_chat(studio, tmp_path):
         page.click("#chatform button[type=submit]")
         expect(page.locator("#chat .bubble").last).to_have_text(prompt)
         assert sent[-1][0].feel.model_dump(exclude_none=True) == context
+
+
+def test_a_feeling_after_a_new_speed_in_one_reply_gets_a_beat_as_long_as_the_song(studio, tmp_path):
+    import tandem_backend as server
+    page = studio
+    tune = [{"m": 60 + i % 5, "t": round(i * 0.6, 3), "d": 0.6} for i in range(50)]
+    open_tune(page, tmp_path, notes=tune)
+    show_part(page, "song")
+    assert page.input_value("#groovebars") == "song"
+    connect_ai(page, server, json.dumps({"reply": "Twice as fast and joyful.", "actions": [
+        {"type": "set_tempo", "bpm": 200}, {"type": "set_feel", "feeling": "joyful"}]}))
+
+    page.fill("#prompt", "make it twice as fast and joyful")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#chat .bubble", has_text="What Tandem did:")).to_have_count(1)
+    after = saved(page, tmp_path)
+    assert after["bpm"] == 200 and after["notes"] == tune
+    # The song is 30 s: counted in the old speed's bars the beat would stop after 15.6 s.
+    assert after["drums"] and 28.8 <= max(h["t"] for h in after["drums"]) < 31.2, after["drums"][-1]

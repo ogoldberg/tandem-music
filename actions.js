@@ -71,13 +71,14 @@ export const HANDLERS = Object.freeze({
     if ((p.genre ?? null) !== to) Object.assign(p, genreChanges(to));
   },
   // MOOD.2: Make it feel, with the feeling the model chose and the shape it gave it (mood.js moodChanges). bars is
-  // how long a starter beat is (the studio's Starter beat length), else as long as the notes; what was done is pushed
-  // to `reports` for the studio to show.
+  // how long a starter beat is (the studio's Starter beat length), a number or a function of the project called
+  // here, so the reply's earlier actions (a new tempo) count; else as long as the notes. What was done is pushed to
+  // `reports` for the studio to show.
   set_feel(p, a, { key = null, bars = null, reports = [] } = {}) {
     const { type, feeling, ...shape } = a;
     const from = barOrigin({ bpm: p.bpm, notes: p.notes, drums: [], harmony: p.harmony, voice2: p.voice2, grid: p.grid ?? null });
     const end = Math.max(0, ...[p.notes, p.harmony, p.voice2].flatMap(list => (list ?? []).map(n => n.t + n.d)));
-    const { changes, report } = moodChanges(p, feeling, { key, bars: bars ?? barsToCover(end, p.bpm), from, shape });
+    const { changes, report } = moodChanges(p, feeling, { key, bars: (typeof bars === "function" ? bars(p) : bars) ?? barsToCover(end, p.bpm), from, shape });
     if (changes.harmony) fitsChat(changes.harmony, "chords");
     if (changes.drums) fitsChat(changes.drums, "beat");
     Object.assign(p, changes);
