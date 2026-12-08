@@ -1204,3 +1204,45 @@ def test_leaving_second_voice_ends_the_harmony_line_being_tried(browser, server_
         open_view(page, "voice2")
         expect(page.locator("#gvoice2try")).to_be_hidden()
         assert page.evaluate(RAW_DRAFT) == start
+
+
+def test_an_edit_undo_or_redo_that_ends_the_harmony_line_trial_stops_its_sound(browser, server_url):
+    # Issue 187 (HARM.2): a line that is no longer tried is not heard either.
+    playing = "() => !!document.getElementById('timeline').dataset.t"
+    with guided_page(browser, server_url) as page:
+        page.click("#gdemo")
+        expect(page.locator("#gstatus")).to_have_text(re.compile("Example loaded"))
+        # An edit before the trial, so there is something to undo.
+        open_view(page, "chords")
+        page.click("#gchords")
+        expect(page.locator("#gharmstate")).to_have_text("Chords added")
+        page.click("#gviewdone")
+        open_view(page, "voice2")
+
+        def audition():
+            page.click("#gvoice2create")
+            expect(page.locator("#gvoice2try")).to_be_visible()
+            wait_until(page, playing, "the line plays")
+
+        def silent():
+            expect(page.locator("#gvoice2try")).to_be_hidden()
+            assert not page.evaluate(playing), "the line's sound goes on after its trial ended"
+            page.wait_for_timeout(300)
+            assert not page.evaluate(playing)
+
+        audition()
+        page.click("#gundo")
+        expect(page.locator("#gharmstate")).to_have_text("Not added")
+        silent()
+        audition()
+        page.click("#gredo")
+        expect(page.locator("#gharmstate")).to_have_text("Chords added")
+        silent()
+        # Any other edit ends the trial too.
+        audition()
+        page.evaluate(
+            "() => { const s = document.getElementById('voice2instrument');"
+            " s.value = [...s.options].find(o => o.value !== s.value).value;"
+            " s.dispatchEvent(new Event('change')); }"
+        )
+        silent()
