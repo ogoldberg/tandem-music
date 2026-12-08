@@ -995,7 +995,8 @@ def chat_plan(raw, req: ChatRequest):
     with melody lock on, every melody change left out. Raises ValueError when the text is not JSON."""
     obj=extract_json(raw)
     if not isinstance(obj,dict): raise ValueError("Model did not return a JSON object")
-    actions=normalize_actions(obj.get("actions",[]))
+    written=obj.get("actions",[])
+    actions=normalize_actions(written)
     reply=str(obj.get("reply","I updated your arrangement."))[:1200]
     if req.project.melody_locked:
         kept=[a for a in actions if not touches_melody(a)]
@@ -1003,6 +1004,10 @@ def chat_plan(raw, req: ChatRequest):
         if len(kept)<len(actions): reply+=" "+LOCKED_REPLY
         actions=kept
     plan={"reply":reply,"actions":actions}
+    # MOOD.2: how many of the model's actions were left out here (validation and the lock), only when some were. The
+    # page cannot count them, and Make it feel must not show or remember the model's account of an action never made.
+    dropped=(len(written) if isinstance(written,list) else 0)-len(actions)
+    if dropped>0: plan["dropped"]=dropped
     # PRACTICE.4: the model's reading of the practice measurements, kept apart from the reply so the page can
     # label it as such; only when a pass was sent. It never brings actions of its own.
     reading=obj.get("reading") if req.practice else None

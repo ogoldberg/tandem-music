@@ -1346,7 +1346,7 @@ async function askTandem(text,{feelOnly=false,stale=null}={}){
     if(epoch!==projectEpoch)return null;
     if(stale?.()){message('You chose a feeling while the AI was answering, so its answer was not used.');return null}
     const actions=feelOnly?feelingActions(answer.actions):answer.actions,problems=[],reports=[];
-    const dropped=feelOnly&&Array.isArray(answer.actions)&&answer.actions.length>actions.length;
+    const dropped=feelOnly&&(answer.dropped>0||Array.isArray(answer.actions)&&answer.actions.length>actions.length);
     const changed=(!feelOnly||actions.length>0)&&apply(actions,problems,startedIn,reports);
     const felt=reports.findLast(r=>r.type==='set_feel');
     const mood=felt?moodById(felt.feeling):null;

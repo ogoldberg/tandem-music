@@ -197,14 +197,15 @@ export function readMood(text) {
 
 // True when the drums are exactly a starter beat as Tandem writes it (any groove, a whole number of bars, from any bar
 // line): those are Tandem's to replace. Fills, a kept beat or one moved hit make them the person's.
+// grooveHits stops at the longest a song can be, so a long slow beat ends inside a bar: the bars are counted up, and
+// the hits must still be exactly what grooveHits writes for them.
 // grooveHits rounds its times to the microsecond, so a starter beat read back matches to well under one; a hit moved
 // by even a millisecond is the person's.
 const STARTER_EPS = 5e-7;
 export function isStarterBeat(drums, { bpm, from = 0 }) {
   if (!Array.isArray(drums) || !drums.length) return false;
   for (const g of GROOVES) {
-    const perBar = Object.values(g.bar).reduce((n, beats) => n + beats.length, 0), bars = drums.length / perBar;
-    if (!Number.isInteger(bars)) continue;
+    const perBar = Object.values(g.bar).reduce((n, beats) => n + beats.length, 0), bars = Math.ceil(drums.length / perBar);
     let hits;
     try { hits = grooveHits(g.id, { bpm, bars, from }); } catch { continue; }
     if (hits.length === drums.length && hits.every((h, i) => h.k === drums[i].k && Math.abs(h.t - drums[i].t) < STARTER_EPS)) return true;
