@@ -27,6 +27,9 @@ const clipsDir = join(args.out, "clips"), modelDir = join(args.out, "model");
 const sets = (args.sets || "hum-,csd-dev").split(",").filter(Boolean);
 // --sung '{"strikeMin":0.6}' tries other contour.js sungNotes settings.
 const SUNG = args.sung ? JSON.parse(args.sung) : {};
+// --tuning null reads every take against concert pitch (HUM.3 off); --tuning '{"margin":0.1}' tries other
+// contour.js takeTuning settings.
+const TUNING = args.tuning ? JSON.parse(args.tuning) : {};
 const HELD_OUT = "csd-test";
 
 // The model output is `frames` rows each of the contour (264 wide), the note activations (88) and the onsets (88), as
@@ -69,7 +72,7 @@ export function scoreClip(name) {
   const truthText = readFileSync(join(clipsDir, name + ".truth.json"));
   const truth = JSON.parse(truthText.toString("utf8"));
   const model = loadModel(name);
-  const notes = melodyFromModel(model, model.duration, { sung: SUNG });
+  const notes = melodyFromModel(model, model.duration, { sung: SUNG, tuning: TUNING });
   const sung = truth.sung || truth.notes;
   const ns = noteScores(sung, notes);
   const errors = noteErrors(sung, notes, ns.pairs);

@@ -38,7 +38,8 @@ time, has another number of frames than that length gives, or is of another reco
 (or names none) always stops it, saying to run the model on it again; `--against` prints a change only for a set that
 has the same clips as the saved run, each with the same truth file, recording and model output, all three known by
 their SHA-256 (a run saved before the benchmark kept those shows no change: save it again); `--sung '{"strike":null}'` passes
-`contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--clip <name>` prints one clip.
+`contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--tuning null` reads every take against concert pitch (HUM.3 off) and
+`--tuning '{"margin":0.1}'` passes `contour.js` `takeTuning` options; `--clip <name>` prints one clip.
 
 ## What is measured (`score.mjs`, tested by `tests/humbench.test.mjs`)
 
