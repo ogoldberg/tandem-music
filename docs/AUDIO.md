@@ -9,7 +9,7 @@ For beatboxing, the reader uses approximate energy peaks and spectral centroid t
 
 A recording is read as its live channels (REC.1, `recordings.js` `liveChannels`): a channel 60 dB or more below the loudest is left out before the take is played, transcribed, polished, tuned, separated or exported, and the rest are averaged where one channel is needed. The Mac app's WebKit recorder writes a one-sided microphone as 2-channel audio with the right side all zero; without this the take played in the left ear only and was analysed at half level. Real stereo and a take that is silent throughout keep every channel. While Basic Pitch transcribes, the page gets one task between the model's windows (a second or two of audio each), so it can draw the progress.
 
-## Hum to score (HUM.0 to HUM.2)
+## Hum to score (HUM.0 to HUM.3)
 `tools/hum-bench` (HUM.0, its README says how to run it) scores the path a hum takes to a written score: Transcribe's melody (`transcription.js` `melodyFromModel`), the tempo found with no count-in (`groove.js`), the key (`harmony.js` `detectKey`) and the melody as `notation.js` writes it after the guided flow's lining-up. The note measures are `mir_eval.transcription`'s: COn is a note whose onset is within 50 ms, COnP also has the pitch within half a semitone, COnPOff also the offset within the larger of 50 ms and 20% of the note; each is the F measure per clip, averaged over clips. "Written score" is the F of notes with the right start and pitch on the sixteenth grid against the tune's own score written the same way, with the take's true tempo (as after a count-in) and with the tempo found.
 
 Two changes were measured with it. HUM.1: a note sung again at the same pitch is a new note where it is struck (`contour.js` `sungNotes` `strike`: the model's onset output at that pitch peaks after the pitch's salience dipped); before it, repeated notes were written as one long note. HUM.2: the score is written from the song's first bar line (`bars.js` `fromBarLine`; in a take sung in free time that is the bar the tune itself starts on, with whole bars before it for whatever comes earlier), and a first note within a thirty-second of the beat is on the beat (one read after its beat is moved onto it, ending where it ended). "Before" below is the same code with the strike rule off (`--sung '{"strike":null}'`), so both columns have HUM.2's score writing.
@@ -34,7 +34,22 @@ What got worse and what is weak:
 - On `csd-dev` the written score with the true tempo was 66.8 with HUM.1 alone and is 64.0 with HUM.2: three takes get a wrong guess of where the bars start.
 - Key right fell on `csd-dev` by one take (97.1% to 94.1%).
 - Synthetic legato hums: COnP 32.1, 20 lower than before. Notes are found 50 to 80 ms after a glide starts, repeated notes are not struck again, and the bars are off in half the takes.
-- A synthetic take that sinks 70 cents: 27.6 semitone errors per 100 notes and the key is never right. A take sung flat throughout: 8.2 semitone errors per 100. The take's distance from concert pitch and its drift are not yet estimated before rounding to semitones.
+- A synthetic take that sinks 70 cents: 27.6 semitone errors per 100 notes and the key is never right. A take sung flat throughout: 8.2 semitone errors per 100. HUM.3, below, reads such a take against its own pitch.
+
+### The take's own pitch (HUM.3)
+Someone humming with no instrument is rarely at concert pitch and often sinks as the take goes on. `contour.js` `takeTuning` reads, from the held parts of the sung line, how far the take sits from the semitones and how fast that moves, and `transcription.js` `melodyFromModel` rounds each note against that (`m - offset - rate * t`). A drift is believed only when it gathers the held pitches around the semitones much better than no drift does (the mean resultant length rises by 0.15 or more: a take sinking 70 cents gives 0.55, real singing in tune up to 0.09 by chance), and a take that does not drift and is within a fifth of a semitone of concert pitch is read as before. A take sung 50 cents off cannot be told from one sung 50 cents the other way: it is read a semitone up or down as a whole, which is the same tune. The offset is the one nearest concert pitch where the singing starts, so silence before a sinking take does not move it by a semitone.
+
+Measured on 2026-12-07 on the hums and `csd-dev` only; `csd-test` was not read again, so the table above is HUM.2's.
+
+| Synthetic hums | COnP before | after | Semitone errors per 100, before | after | Key right, before | after |
+|---|---|---|---|---|---|---|
+| Sung 40 cents flat (6) | 88.7 | 97.5 | 8.2 | 0 | 83.3% | 83.3% |
+| Sinking 70 cents (6) | 70.5 | 98.0 | 27.6 | 0 | 0% | 83.3% |
+| All 66 | 89.2 | 92.5 | 3.2 | 0 | 75.8% | 83.3% |
+
+`csd-dev` is unchanged in every measure (COnP 63.6, semitone errors 4.2 per 100): one of its 34 takes is far enough from concert pitch to be read against its own, with the same notes, and none is found to drift. So HUM.3 is shown to work on synthesised takes only. The Children's Song Dataset is sung in tune to an accompaniment, so it cannot show a gain; no real take sung flat or sinking has been scored (HUMAN: real hums from a phone). A drift is fitted as a straight line over the take: a take that sinks, recovers and sinks again is not followed.
+
+Tried for the legato hums and not kept: starting a note where the voice begins to slide away from the note before brought the synthetic legato hums' COn from 32.1 to 50.6, but made real singing worse in every setting tried (`csd-dev` COn 71.7 to 70.3, notes started early 4.6 to 6.1 per 100): on real singing a note is heard where the voice arrives, which is where it is placed now, and the synthetic legato hums mark the start of the slide. Loosening HUM.1's strike rule to strike the legato hums' repeated notes again (merged 20.4 to 10.2 per 100) split real held notes (`csd-dev` COnP 63.6 to 62.1). Both need real legato humming to judge, not these clips.
 
 What these numbers do not show: the real takes are one trained singer singing words in a studio, not humming, not an untrained voice, not a phone's microphone in a room. The synthetic hums show how the code behaves on a known input, not how real humming is read. No real hum with known notes has been scored. The sung takes have no key of their own (theirs is the key their notes give). Chords are not scored. On the held-out takes the F measures after the changes are 58.7 with onset and pitch and 37.9 with the note's end as well: far from a clean transcription.
 

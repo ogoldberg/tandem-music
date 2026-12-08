@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   frameTime, pitchContour, noteCentre, scalePitchClasses, snapToScale, stepInScale, snapNotesToScale,
-  previewCorrection, contourRange, resizeNote, mergeFragments, sungNotes, SCALES, KEY_NAMES, CONTOUR_BINS, MIN_TARGET_SECONDS,
+  previewCorrection, contourRange, resizeNote, mergeFragments, sungNotes, takeTuning, CONCERT_PITCH, SCALES, KEY_NAMES, CONTOUR_BINS, MIN_TARGET_SECONDS,
 } from "../contour.js";
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
@@ -362,4 +362,52 @@ test("a slide into a struck note is left out of it: the note starts at the strik
   const notes = sungNotes(line, loud, restruck(line, [0.75]));
   assert.deepEqual(notes.map(n => n.m), [55, 60]);
   close(notes[1].t, 0.75, 0.03);
+});
+
+// HUM.3: a tune of half-second notes with a short breath between them, sung `centsAt(t)` cents from concert pitch.
+const TUNE = [60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 72, 67, 64, 62, 60, 62, 64, 65, 67, 69, 67, 65, 64, 62, 60, 59, 60, 64, 62];
+const tuneAt = (t, centsAt) => (t % 0.5 < 0.44 && t / 0.5 < TUNE.length ? TUNE[Math.floor(t / 0.5)] + centsAt(t) / 100 + vibrato(t, 25) * Math.min(1, (t % 0.5) / 0.25) : NaN);
+const SECONDS = TUNE.length * 0.5;
+
+test("a take's tuning is how far its held pitches sit from the semitones (HUM.3)", () => {
+  const flat = takeTuning(sung(SECONDS, t => tuneAt(t, () => -40)));
+  close(flat.offset, -0.4, 0.03);
+  assert.equal(flat.rate, 0);
+  const sharp = takeTuning(sung(SECONDS, t => tuneAt(t, () => 30)));
+  close(sharp.offset, 0.3, 0.03);
+});
+
+test("a take that sinks is read with its drift (HUM.3)", () => {
+  const sinking = takeTuning(sung(SECONDS, t => tuneAt(t, t => -70 * t / SECONDS)));
+  close(sinking.rate * SECONDS, -0.7, 0.08);
+  close(sinking.offset, 0, 0.06);
+  // Halfway through, the take is 35 cents flat: a pitch there is rounded against that.
+  close(sinking.offset + sinking.rate * SECONDS / 2, -0.35, 0.05);
+});
+
+test("silence before a sinking take does not move its tuning by a semitone (HUM.3)", () => {
+  const PAD = 20, cents = t => -70 * t / SECONDS;
+  const plain = takeTuning(sung(SECONDS, t => tuneAt(t, cents)));
+  const padded = takeTuning(sung(PAD + SECONDS, t => (t < PAD ? NaN : tuneAt(t - PAD, cents))));
+  close(padded.rate, plain.rate, 1e-3);
+  // Where it is sung, the padded take is read as far from concert pitch as the same take with no silence.
+  for (const t of [0.2, SECONDS / 2, SECONDS - 0.5]) close(padded.offset + padded.rate * (PAD + t), plain.offset + plain.rate * t, 0.03);
+});
+
+test("a drift step or a most drift that cannot be searched is refused, not searched for ever (HUM.3)", () => {
+  const held = sung(4, () => 60.3);
+  for (const driftStep of [0, -0.05, NaN, Infinity, 1e-6]) assert.throws(() => takeTuning(held, { driftStep }), RangeError, `driftStep ${driftStep}`);
+  for (const maxDrift of [-1, NaN, Infinity]) assert.throws(() => takeTuning(held, { maxDrift }), RangeError, `maxDrift ${maxDrift}`);
+  // No drift searched at all is a setting of its own.
+  close(takeTuning(held, { maxDrift: 0 }).offset, 0.3, 0.03);
+});
+
+test("a take near concert pitch, a short one and one with no held pitch are read as they are (HUM.3)", () => {
+  assert.equal(takeTuning(sung(SECONDS, t => tuneAt(t, () => 0))), CONCERT_PITCH);
+  assert.equal(takeTuning(sung(SECONDS, t => tuneAt(t, () => -12))), CONCERT_PITCH, "12 cents flat is within `least`");
+  assert.equal(takeTuning(sung(0.4, t => tuneAt(t, () => -40))), CONCERT_PITCH, "too little is held to tell");
+  // A siren never holds a pitch.
+  assert.equal(takeTuning(sung(6, t => 60 + 6 * Math.sin(2 * Math.PI * 0.5 * t))), CONCERT_PITCH);
+  // Pitches spread evenly between the semitones gather nowhere.
+  assert.equal(takeTuning(sung(SECONDS, t => tuneAt(t, t => 100 * ((Math.floor(t / 0.5) * 0.37) % 1)))), CONCERT_PITCH);
 });
