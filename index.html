@@ -1353,14 +1353,18 @@ async function askTandem(text,{feelOnly=false,stale=null}={}){
     const choice=felt?'Tandem\u2019s AI chose '+mood.name.toLowerCase()+(felt.shape?', shaped for your words':'')+'.':'';
     const report=felt?'What Tandem did: '+felt.report.map(r=>r.text).join('. ')+'.':'';
     const skipped='Make it feel only changes the feeling. The other actions in the reply were not done.';
-    const reply=dropped?[choice,report,skipped].filter(Boolean).join(' '):(answer.reply||'');
+    // The feeling the reply chose could not be made on this song (applyActions gave its reason): the model's reply says it
+    // was, so what is shown and remembered is what happened, as for an action the server left out.
+    const refused=feelOnly&&actions.length>0&&!felt;
+    const unmade=refused?'Tandem\u2019s AI chose '+moodById(actions[0].feeling).name.toLowerCase()+', but that could not be made on this song, so nothing was changed for it.':'';
+    const reply=refused?[unmade,dropped?skipped:''].filter(Boolean).join(' '):dropped?[choice,report,skipped].filter(Boolean).join(' '):(answer.reply||'');
     message(reply||'Updated the composition.');
     for(const p of problems)message('Tandem could not do '+p.type+': '+p.message);
     if(felt){
       feelShow(mood,(dropped?choice+' '+skipped:choice+' '+reply)+' What Tandem did:',felt.report);
       if(!dropped)message(report);
-    }else if(dropped)feelShow(null,reply,null);
-    const reading=!dropped&&pass&&typeof answer.reading==='string'?answer.reading:'';
+    }else if(dropped||refused)feelShow(null,reply,null);
+    const reading=!dropped&&!refused&&pass&&typeof answer.reading==='string'?answer.reading:'';
     if(reading)readingMessage(reading);
     conversation.push({role:'user',content:text},{role:'assistant',content:reply+(reading?'\n'+reading:'')});
     status((changed?'Applied '+((actions||[]).length-problems.length)+' AI edit(s). Undo is available.':'The AI reply did not change the project.')+(problems.length?' '+problems.length+' could not be done; see the chat.':''));return {answer,reports,changed}
