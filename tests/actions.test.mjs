@@ -3,11 +3,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { HANDLERS, applyActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
+import { HANDLERS, applyActions, feelingActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
 import { CHORD_QUALITIES, generateHarmony, readChords, chordName } from "../harmony.js";
 import { KEY_NAMES } from "../contour.js";
-import { GROOVES, grooveHits } from "../beats.js";
+import { GROOVES, grooveHits, barsToCover } from "../beats.js";
+import { barOrigin } from "../bars.js";
 import { GENRE_IDS, genreChanges, harmonyStyle } from "../genre.js";
+import { MOODS, MOOD_IDS, moodById, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_CHOICES } from "../mood.js";
+import { VOICINGS, RHYTHMS } from "../genre.js";
+import { INSTRUMENTS } from "../voices.js";
+import { channel } from "../mixer.js";
 
 const registry = JSON.parse(readFileSync(new URL("../actions.json", import.meta.url), "utf8"));
 const backend = readFileSync(new URL("../tandem_backend.py", import.meta.url), "utf8");
@@ -19,6 +24,16 @@ test("actions.js runs exactly the actions actions.json declares", () => {
     assert.ok(a.summary.startsWith(a.name + " "), a.name);
     assert.ok(a.description && a.params && a.parts, a.name);
   }
+});
+
+test("Make it feel takes only the first valid feeling from a reply", () => {
+  const tempo = { type: "set_tempo", bpm: 80 };
+  const calm = { type: "set_feel", feeling: "calm", room: 0.6 };
+  assert.deepEqual(feelingActions([tempo]), []);
+  assert.deepEqual(feelingActions([
+    tempo, null, { type: "set_feel", feeling: "unknown" }, { ...calm, beat: "unknown" },
+    calm, { type: "set_feel", feeling: "joyful" },
+  ]), [calm]);
 });
 
 test("each handler changes the project as the chat always has", () => {
@@ -225,4 +240,128 @@ test("an action that cannot run on this song is skipped with its reason and chan
   applyActions(q, [{ type: "add_beat", groove: "straight", bars: 4 }], { problems });
   assert.equal(problems.length, 2);
   assert.deepEqual(q.drums, [{ k: "kick", t: 0 }]);
+});
+
+// MOOD.2: set_feel, the chat's way to Make it feel.
+test("the server's feelings and set_feel's choices are the studio's", () => {
+  const block = backend.match(/^FEELINGS=\{\n([\s\S]*?)\n\}/m);
+  assert.ok(block, "FEELINGS found in tandem_backend.py");
+  assert.deepEqual([...block[1].matchAll(/^\s+"([a-z]+)":/gm)].map(m => m[1]), MOOD_IDS);
+  assert.match(backend, /"\$FEELINGS":FEELING_IDS,"\$BEAT_CHOICES":\("none",\)\+GROOVES/);
+  const spec = registry.actions.find(a => a.name === "set_feel");
+  assert.deepEqual(Object.keys(spec.params), ["feeling", ...SHAPE_FIELDS]);
+  assert.ok(!spec.params.feeling.optional && SHAPE_FIELDS.every(f => spec.params[f].optional === true));
+  assert.deepEqual(spec.params.chords.values, [...VOICINGS]);
+  assert.deepEqual(spec.params.strum.values, Object.keys(RHYTHMS));
+  assert.deepEqual([spec.params.melody_instrument.values, spec.params.chords_instrument.values, spec.params.beat.values], ["$INSTRUMENTS", "$INSTRUMENTS", "$BEAT_CHOICES"]);
+  assert.deepEqual([spec.params.drums_level.min, spec.params.drums_level.max, spec.params.room.min, spec.params.room.max], [-30, 6, 0, 1]);
+  // Every value the server lets through is one cleanShape takes.
+  for (const v of spec.params.chords.values) cleanShape({ chords: v });
+  for (const v of BEAT_CHOICES) cleanShape({ beat: v });
+  for (const v of INSTRUMENTS) cleanShape({ melody_instrument: v, chords_instrument: v });
+  // The server's Feel line model names the same fields.
+  const made = backend.match(/^class FeelMade\(BaseModel\):([\s\S]*?)\n(?=class |\S)/m);
+  assert.deepEqual([...made[1].matchAll(/^    ([a-z_]+): /gm)].map(m => m[1]), ["feeling", ...SHAPE_FIELDS]);
+  assert.equal(MOODS.length, 10);
+});
+
+test("set_feel after a tempo change in the same reply covers the song at the new tempo", () => {
+  // The studio's "As long as the song" is worked out when set_feel runs, not before the reply's first action.
+  const long = seconds => ({ ...song(), drums: [], harmony: [], notes: Array.from({ length: Math.round(seconds / 0.6) }, (_, i) => ({ m: 60 + i % 5, t: +(i * 0.6).toFixed(3), d: 0.6 })) });
+  const run = (p, bpm) => {
+    const problems = [], asked = [];
+    const bars = q => { asked.push(q.bpm); return barsToCover(Math.max(...q.notes.map(n => n.t + n.d)), q.bpm); };
+    const ran = applyActions(p, [{ type: "set_tempo", bpm }, { type: "set_feel", feeling: "joyful" }], { bars, problems });
+    return { ran, problems, asked };
+  };
+  const faster = long(30), up = run(faster, 200);
+  assert.deepEqual([up.ran, up.problems, up.asked], [2, [], [200]]);
+  assert.ok(faster.drums.at(-1).t >= 30 - 1.2, `the beat ends at ${faster.drums.at(-1).t}`);
+  // Slower: the bar count from the old tempo would be twice the song and past the chat's limit of hits.
+  const slower = { ...long(140), bpm: 200 }, down = run(slower, 100);
+  assert.deepEqual([down.ran, down.problems], [2, []]);
+  assert.ok(slower.drums.length && slower.drums.at(-1).t < 140 + 2.4);
+});
+
+test("a starter beat stays Tandem's to replace after a tempo change in the same reply; an edited one stays the person's", () => {
+  // set_tempo leaves the hits where they are, so at the new tempo they no longer read as a starter beat.
+  const notes = Array.from({ length: 50 }, (_, i) => ({ m: 60 + i % 5, t: +(i * 0.6).toFixed(3), d: 0.6 }));
+  const withBeat = () => ({ ...song(), notes, harmony: [], drums: grooveHits("halftime", { bpm: 100, bars: 13 }) });
+  const bars = q => barsToCover(30, q.bpm);
+  const beat = reports => reports[0].report.find(r => r.part === "beat").text;
+  const p = withBeat(), reports = [];
+  assert.equal(applyActions(p, [{ type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars, reports }), 2);
+  assert.deepEqual(p.drums, grooveHits("straight", { bpm: 200, bars: 25 }));
+  assert.match(beat(reports), /^A straight beat/);
+  // A hit the reply itself adds after the new tempo makes the beat one to keep, as a hit the person moved does.
+  const added = withBeat(), kept = [];
+  applyActions(added, [{ type: "set_tempo", bpm: 200 }, { type: "add_hit", drum: "kick", start: 0.1 }, { type: "set_feel", feeling: "joyful" }], { bars, reports: kept });
+  assert.deepEqual(added.drums, [...withBeat().drums, { k: "kick", t: 0.1 }]);
+  assert.equal(beat(kept), "Your own beat stays as it is");
+  const moved = withBeat(), own = [];
+  moved.drums[3] = { ...moved.drums[3], t: moved.drums[3].t + 0.01 };
+  const mine = structuredClone(moved.drums);
+  applyActions(moved, [{ type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars, reports: own });
+  assert.deepEqual(moved.drums, mine);
+  assert.equal(beat(own), "Your own beat stays as it is");
+  // A beat the reply adds and then speeds up is Tandem's too.
+  const fresh = { ...withBeat(), drums: [] };
+  applyActions(fresh, [{ type: "add_beat", groove: "shuffle", bars: 4 }, { type: "set_tempo", bpm: 200 }, { type: "set_feel", feeling: "joyful" }], { bars });
+  assert.deepEqual(fresh.drums, grooveHits("straight", { bpm: 200, bars: 25 }));
+});
+
+test("after a new speed in the same reply the chords are on the grid of the beat set_feel writes", () => {
+  // A tune sung off the grid, with a starter beat on its bar grid at 100. At 115 the old hits no longer mark the bars,
+  // so chords read against them start somewhere else than the new beat does.
+  const notes = [60, 64, 67, 62, 65, 69, 60, 67].map((m, i) => ({ m, t: 0.13 + i * 0.6, d: 0.4 }));
+  const grid = q => barOrigin({ bpm: q.bpm, notes: q.notes, drums: [], harmony: q.harmony, voice2: q.voice2, grid: null });
+  const p = { bpm: 100, instrument: "piano", notes, harmony: [], voice2: [], drums: [] };
+  p.drums = grooveHits("straight", { bpm: 100, bars: 4, from: grid(p) });
+  assert.equal(applyActions(p, [{ type: "set_tempo", bpm: 115 }, { type: "set_feel", feeling: "joyful" }]), 2);
+  assert.equal(p.drums[0].t, grid(p));
+  assert.equal(p.harmony[0].t, p.drums[0].t);
+  // The chords are what the generator makes of the song as the reply leaves it.
+  assert.deepEqual(p.harmony, generateHarmony(p, { style: "chords", feel: moodById("joyful").harmony }).notes);
+  // A feeling without drums: the chords are on the tune's own grid, not the removed beat's.
+  const q = { bpm: 100, instrument: "piano", notes, harmony: [], voice2: [], drums: [] };
+  q.drums = grooveHits("straight", { bpm: 100, bars: 4, from: grid(q) });
+  assert.equal(applyActions(q, [{ type: "set_tempo", bpm: 115 }, { type: "set_feel", feeling: "joyful", beat: "none" }]), 2);
+  assert.deepEqual(q.drums, []);
+  assert.deepEqual(q.harmony, generateHarmony(q, { style: "chords", feel: moodById("joyful").harmony }).notes);
+});
+
+test("set_feel makes what Make it feel makes, shaped as asked, and reports it", () => {
+  const p = { ...song(), drums: [] }, before = structuredClone(p), reports = [];
+  const key = { tonic: 0, mode: "major" };
+  assert.equal(applyActions(p, [{ type: "set_feel", feeling: "tender" }], { key, bars: 6, reports }), 1);
+  const plain = moodChanges(before, "tender", { key, bars: 6, from: 0 });
+  assert.deepEqual(p, { ...before, ...plain.changes });
+  assert.deepEqual(p.notes, before.notes);
+  assert.equal(p.bpm, before.bpm);
+  assert.deepEqual(reports, [{ type: "set_feel", feeling: "tender", shape: null, report: plain.report }]);
+  // Shaped: the choices replace the feeling's own, and the report carries the cleaned shape for the Feel line.
+  const q = structuredClone(before), shaped = [];
+  applyActions(q, [{ type: "set_feel", feeling: "sad", beat: "halftime", room: 0.2, chords: "seventh", chords_instrument: "organ" }], { key, bars: 4, reports: shaped });
+  const want = moodChanges(before, "sad", { key, bars: 4, from: 0, shape: { beat: "halftime", room: 0.2, chords: "seventh", chords_instrument: "organ" } });
+  assert.deepEqual(q, { ...before, ...want.changes });
+  assert.deepEqual(q.drums, grooveHits("halftime", { bpm: 100, bars: 4 }));
+  assert.equal(q.harmony_instrument, "organ");
+  assert.equal(channel(q, "voice").room, 0.2);
+  assert.deepEqual(shaped[0].shape, { chords: "seventh", chords_instrument: "organ", beat: "halftime", room: 0.2 });
+  // Without bars from the studio the beat covers the song.
+  const r = structuredClone(before);
+  applyActions(r, [{ type: "set_feel", feeling: "joyful" }]);
+  assert.ok(r.drums.length > 0 && r.drums.at(-1).t >= before.notes.at(-1).t - 2.4);
+  // The person's own beat stays.
+  const own = song(), ownDrums = structuredClone(own.drums);
+  applyActions(own, [{ type: "set_feel", feeling: "angry" }]);
+  assert.deepEqual(own.drums, ownDrums);
+});
+
+test("a set_feel the studio cannot run changes nothing and says why", () => {
+  const p = song(), before = structuredClone(p), problems = [], reports = [];
+  assert.equal(applyActions(p, [{ type: "set_feel", feeling: "grumpy" }, { type: "set_feel", feeling: "sad", beat: "cowbell" }], { problems, reports }), 0);
+  assert.deepEqual(p, before);
+  assert.deepEqual(problems.map(x => x.type), ["set_feel", "set_feel"]);
+  assert.deepEqual(reports, []);
 });

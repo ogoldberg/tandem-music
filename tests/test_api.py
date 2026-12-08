@@ -190,6 +190,23 @@ def test_melody_lock_blocks_transcription_rewrites(client,monkeypatch):
     assert response.json()["actions"]==[{"type":"add_hit","drum":"kick","start":0.0}]
     # AI.5: the reply was written for the dropped melody edits too, so it says they were not made.
     assert response.json()["reply"]=="Added a rhythm "+server.LOCKED_REPLY
+    # MOOD.2: how many of the model's actions the server left out, so a caller never repeats the model's account of them.
+    assert response.json()["dropped"]==2
+
+def test_a_reply_says_how_many_actions_the_server_left_out_and_nothing_when_none(client,monkeypatch):
+    replies=iter([
+        {"reply":"Calm, and up a tone.","actions":[{"type":"set_feel","feeling":"calm"},{"type":"transpose","semitones":2},{"type":"execute_python","code":"x"},"junk"]},
+        {"reply":"Calm.","actions":[{"type":"set_feel","feeling":"calm","beat":"cowbell"}]},
+        {"reply":"Nothing to do.","actions":"none"},
+    ])
+    async def fake(messages, config=None): return json.dumps(next(replies))
+    monkeypatch.setattr(server,"invoke_llm",fake)
+    ask=lambda: run(client("POST","/api/chat",json={"message":"calm","project":{"notes":[{"m":60,"t":0,"d":1}],"drums":[],"melody_locked":True}})).json()
+    # The lock leaves out the transpose and validation the unknown action and the thing that is no action.
+    assert ask()=={"reply":"Calm, and up a tone. "+server.LOCKED_REPLY,"actions":[{"type":"set_feel","feeling":"calm"}],"dropped":3}
+    # A setting left out of an action that stays is not a dropped action.
+    assert ask()=={"reply":"Calm.","actions":[{"type":"set_feel","feeling":"calm"}]}
+    assert ask()=={"reply":"Nothing to do.","actions":[]}
 
 def test_the_model_is_told_in_words_when_melody_lock_is_on(client,monkeypatch):
     # AI.5: with the lock only a key in the project JSON, every model tried melody edits under it.
@@ -678,6 +695,14 @@ def test_placement_module_is_served_and_precached(client):
     assert "export function placeSamples" in js.text
     assert "from './placement.js'" in run(client("GET","/")).text
     assert "'./placement.js'" in run(client("GET","/sw.js")).text
+
+def test_mood_module_is_served_and_precached(client):
+    # MOOD.1: the studio imports mood.js statically.
+    js=run(client("GET","/mood.js"))
+    assert js.status_code==200 and "javascript" in js.headers["content-type"]
+    assert "export function readMood" in js.text
+    assert "from './mood.js'" in run(client("GET","/")).text
+    assert "'./mood.js'" in run(client("GET","/sw.js")).text
 
 def test_tap_module_is_served_and_precached(client):
     # TEMPO.1: the studio and the capture page import tap.js statically.

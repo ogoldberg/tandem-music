@@ -52,7 +52,7 @@ def test_every_registry_action_runs_as_one_edit_and_the_request_carries_the_song
         {"type": "add_hit", "drum": "snare", "start": 5}, {"type": "remove_track", "track": "rhythm"},
         {"type": "replace_drums", "drums": [{"k": "kick", "t": 0}, {"k": "cowbell", "t": 1}, {"k": "hat", "t": 0.5}]},
     ]
-    assert [a["type"] for a in actions] == [n for n in server.ACTIONS if n not in ("replace_notes", "generate_harmony", "add_beat", "set_genre")]
+    assert [a["type"] for a in actions] == [n for n in server.ACTIONS if n not in ("replace_notes", "generate_harmony", "add_beat", "set_genre", "set_feel")]
     before = page.evaluate(IDB_DRAFT)
     req, prompt = ask(page, server, json.dumps({"reply": "Brighter and faster.", "actions": actions}), "brighter and faster")
     expect(page.locator("#status")).to_have_text("Applied 7 AI edit(s). Undo is available.")

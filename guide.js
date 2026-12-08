@@ -27,6 +27,8 @@ export const VIEWS = Object.freeze([
   Object.freeze({ id: "notes", name: "Notes", group: "fix", plays: "both", roll: true }),
   Object.freeze({ id: "timing", name: "Timing", group: "fix", plays: "both", roll: true }),
   Object.freeze({ id: "words", name: "Words", group: "fix", plays: "both", roll: true }),
+  // MOOD.1: say how the song should feel; the chords, sounds and beat are made to suit it (mood.js).
+  Object.freeze({ id: "feel", name: "Feel", group: "add", plays: "song", roll: false }),
   Object.freeze({ id: "chords", name: "Chords", group: "add", plays: "song", roll: false }),
   Object.freeze({ id: "voice2", name: "Second voice", group: "add", plays: "song", roll: false }),
   Object.freeze({ id: "beat", name: "Beat", group: "add", plays: "song", roll: false }),
@@ -44,7 +46,7 @@ export const viewById = id => VIEWS.find(v => v.id === id) ?? null;
 // docs/design/tandem-flow-redesign.html). Sound is the melody's Sound group; Ask Tandem is the `song` panel.
 export const VIEW_PARTS = Object.freeze({
   voice: "voice", notes: "melody", timing: "melody", words: "melody", chords: "harmony", voice2: "voice2", beat: "drums",
-  sound: "melody", sections: "melody", takes: "voice", practise: "melody", ask: "song",
+  sound: "melody", sections: "melody", takes: "voice", practise: "melody", ask: "song", feel: "song",
 });
 // The change view a part chosen in the studio comes back to, when it is not the part the studio was opened on.
 export const PART_VIEWS = Object.freeze({
@@ -221,6 +223,7 @@ export function viewSummaries(project, { recorded = false, polished = false, tun
     notes: notes ? plural(notes, "note") : "No notes yet",
     timing: speedText(Number.isFinite(p.bpm) ? p.bpm : 100),
     words: words ? plural(words, "word") : "No words yet",
+    feel: notes ? "Say how it should feel" : "Works best once there is a tune",
     chords: harmony.length ? (isChords(harmony) ? "Chords added" : "A line added") : "Not added",
     voice2: voice2 ? plural(voice2, "note") + (sung ? ", sung in your voice" : "") : "Not added",
     beat: drums ? plural(drums, "hit") : "Not added",
@@ -312,6 +315,8 @@ export const MOVES = Object.freeze([
   ["#notesbar", "slot-notes-more"], ["#phrasegroup", "slot-notes-more"], ["#miditrack", "slot-notes-more"],
   // Timing: the grid, swing and strength under More.
   ["#quantizeopts", "slot-timing-more"], ["#quantize", "slot-timing-more"],
+  // Feel (MOOD.1): the description, the feelings and what Tandem did.
+  ["#feelgroup", "slot-feel"],
   // Chords: the chord names and Change a chord in view, the chord notes under More.
   ["#chordstrip", "slot-chords"], ["#chordtools", "slot-chords"], ["#harmonyroll", "slot-chords-more"], ["#harmonyeditgroup", "slot-chords-more"],
   // Second voice: the sung harmony's own controls in view, the copy and its notes under More.
@@ -366,6 +371,7 @@ const PLACE_IDS = {
   "view:timing": "gbpm gfindspeed gmore-timing bpm=#gbpm detecttempo=#gfindspeed",
   "view:timing:more": "grid swing qstrength quantize",
   "view:words": "lyrics",
+  "view:feel": "feeltext feelgo",
   "view:chords": "gkeysel gchords gbass gnoharm gmore-chords chordroot chordquality harmonystyle=#gchords genharmony=#gchords " +
     "harmonykey=#gkeysel clearharmony=#gnoharm",
   "view:chords:more": "harmonydraw harmonyall harmonydelete harmonyoctdown harmonyoctup harmonykeydown harmonykeyup harmonysemidown harmonysemiup",
