@@ -4,7 +4,7 @@
 // tools/basic-pitch/build.sh, hashes in its SHA256SUMS), not by a CDN.
 export const BASIC_PITCH_PACKAGE = "/vendor/basic-pitch-1.0.1-2/basic-pitch.mjs";
 export const BASIC_PITCH_MODEL = "/vendor/basic-pitch-1.0.1-2/model/model.json";
-import { pitchContour, mergeFragments, sungNotes, MIN_MIDI } from "./contour.js";
+import { pitchContour, mergeFragments, sungNotes, MIN_MIDI, CONTOUR_BASE_MIDI, BINS_PER_SEMITONE, CONTOUR_BIN_OFFSET } from "./contour.js";
 
 // Melody transcribed into the project stays within what /api/chat and its prompt accept
 // (arrangements under 60 s, at most 128 events per track).
@@ -81,16 +81,41 @@ export const MELODY_SALIENCE = 0.15;
 export async function transcribeWithBasicPitch(audioBuffer, progress = () => {}, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, loadModule = loadBasicPitch } = {}) {
   const run = await runBasicPitch(audioBuffer, progress, maxSeconds, loadModule);
   if (!run) return [];
-  const line = pitchContour(run.contours, { duration: audioBuffer.duration, threshold: MELODY_SALIENCE, lowest: MIN_MIDI, subharmonics: true });
+  return melodyFromModel(run, audioBuffer.duration, { maxSeconds, maxNotes });
+}
+
+/** The melody from Basic Pitch's outputs for a recording `duration` seconds long: `contours` (one row of pitch
+ * salience per frame) and `frames` (one row of note activation per frame). Pure, so the hum benchmark
+ * (tools/hum-bench) scores exactly what Transcribe writes.
+ */
+export function melodyFromModel({ contours, frames, onsets = null }, duration, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, sung = {} } = {}) {
+  const line = pitchContour(contours, { duration, threshold: MELODY_SALIENCE, lowest: MIN_MIDI, subharmonics: true });
   const activation = (r, midi) => {
-    const row = run.frames[r];
+    const row = frames[r];
     if (!row) return 0;
     let a = 0;
     for (let p = midi - 1; p <= midi + 1; p++) a = Math.max(a, row[p - BASIC_PITCH_LOWEST_MIDI] ?? 0);
     return a;
   };
-  const end = Math.min(maxSeconds, audioBuffer.duration), notes = [];
-  for (const note of sungNotes(line, activation, { gap: MELODY_GAP })) {
+  const near = (rows, r, midi) => {
+    const row = rows[r];
+    if (!row) return 0;
+    let a = 0;
+    for (let p = midi - 1; p <= midi + 1; p++) a = Math.max(a, row[p - BASIC_PITCH_LOWEST_MIDI] ?? 0);
+    return a;
+  };
+  // HUM.1: the model's onset output and the contour's salience at a pitch, for a note sung again at the same pitch.
+  const strike = onsets ? (r, midi) => near(onsets, r, midi) : null;
+  const salience = (r, midi) => {
+    const row = contours[r];
+    if (!row) return 0;
+    const centre = (midi - CONTOUR_BASE_MIDI) * BINS_PER_SEMITONE + CONTOUR_BIN_OFFSET;
+    let a = 0;
+    for (let b = centre - BINS_PER_SEMITONE; b <= centre + BINS_PER_SEMITONE; b++) a = Math.max(a, row[b] ?? 0);
+    return a;
+  };
+  const end = Math.min(maxSeconds, duration), notes = [];
+  for (const note of sungNotes(line, activation, { gap: MELODY_GAP, strike, salience, ...sung })) {
     if (note.t >= end) break;
     const d = Math.round(Math.min(note.d, end - note.t) * 1000) / 1000;
     if (d > 0) notes.push({ ...note, d });
@@ -150,6 +175,7 @@ async function runBasicPitch(audioBuffer, progress, maxSeconds, loadModule) {
   return {
     contours,
     frames,
+    onsets,
     notes: opts => normalizeBasicPitchNotes(timed, { maxSeconds: Math.min(maxSeconds, audioBuffer.duration), ...opts }),
   };
 }

@@ -68,7 +68,7 @@ def test_a_hum_is_made_a_song_tried_first_kept_as_one_edit(browser, server_url):
         expect(page.locator("#shapename")).to_have_text(re.compile(r"^Shape 1 of 3: Three times round, \d:\d\d$"))
         # The fake microphone's hum may be one bar long: then its third time round is the ending itself.
         names = shape(page)
-        assert names in (["Intro", "Your idea", "Your idea", "Your idea", "Outro"], ["Intro", "Your idea", "Your idea", "Outro"]), names
+        assert names in (["Intro", "Your idea", "Your idea", "Your idea", "Outro"], ["Intro", "Your idea", "Your idea", "Outro"]), (names, page.locator("#shapewhy").inner_text(), before["bpm"])
         expect(page.locator("#shapewhy")).to_have_text(re.compile(r"Added chords, a beat, an intro, (a drum fill|drum fills) and an ending( on the last time round)?\.$"))
         wait_until(page, "() => window.bufs.length > 0 && document.getElementById('timeline').dataset.t !== ''", "the trial plays")
         heard = page.evaluate("window.bufs.map(b => b.duration)")

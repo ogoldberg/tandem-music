@@ -1,0 +1,299 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { matching, noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMatch } from "../tools/hum-bench/score.mjs";
+
+const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
+const note = (m, t, d = 0.4) => ({ m, t, d });
+
+test("matching finds the largest pairing, not the first one that fits", () => {
+  // Left 0 may take either right; left 1 only right 0: a greedy pairing of 0 with 0 would leave 1 alone.
+  const { size, pairs } = matching([[0, 1], [0]], 2);
+  assert.equal(size, 2);
+  assert.deepEqual(pairs.sort(), [[0, 1], [1, 0]].sort());
+  assert.equal(matching([[], []], 3).size, 0);
+});
+
+test("note measures use mir_eval's tolerances: 50 ms onset, half a semitone, offset 20% or 50 ms", () => {
+  const truth = [note(60, 0, 0.5), note(62, 0.5, 0.5), note(64, 1, 1)];
+  const same = noteScores(truth, truth);
+  assert.equal(same.con.f, 1); assert.equal(same.conp.f, 1); assert.equal(same.conpoff.f, 1);
+  // Onset 50 ms off still counts, 60 ms does not.
+  assert.equal(noteScores([note(60, 1)], [note(60, 1.05)]).con.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(60, 1.06)]).con.f, 0);
+  // Half a semitone off still counts, a little more does not.
+  assert.equal(noteScores([note(60, 1)], [note(60.25, 1)]).conp.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(60.5, 1)]).conp.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(59.5, 1)]).conp.f, 1);
+  assert.equal(noteScores([note(60, 1)], [note(60.51, 1)]).conp.f, 0);
+  assert.equal(noteScores([note(60, 1)], [note(59.49, 1)]).conp.f, 0);
+  // A semitone off: the onset counts, the pitch does not.
+  const flat = noteScores([note(60, 1)], [note(59, 1)]);
+  assert.equal(flat.con.f, 1); assert.equal(flat.conp.f, 0);
+  // Offset: within 20% of a 1 s note (0.2 s), and within 50 ms of a short one.
+  assert.equal(noteScores([note(60, 0, 1)], [note(60, 0, 1.19)]).conpoff.f, 1);
+  assert.equal(noteScores([note(60, 0, 1)], [note(60, 0, 1.25)]).conpoff.f, 0);
+  assert.equal(noteScores([note(60, 0, 0.1)], [note(60, 0, 0.14)]).conpoff.f, 1);
+  assert.equal(noteScores([note(60, 0, 0.1)], [note(60, 0, 0.17)]).conpoff.f, 0);
+});
+
+test("precision, recall and F count each note once", () => {
+  // Two transcribed notes at one true note: one match. An extra note lowers precision, a missed one recall.
+  const s = noteScores([note(60, 0), note(62, 1)], [note(60, 0), note(60, 0.02), note(67, 3)]);
+  close(s.conp.p, 1 / 3); close(s.conp.r, 1 / 2); close(s.conp.f, 0.4);
+  assert.deepEqual(s.pairs.length, 1);
+  assert.equal(noteScores([], []).conp.f, 0);
+  assert.equal(noteScores([note(60, 0)], []).conp.f, 0);
+});
+
+test("errors are named by kind", () => {
+  const kinds = (truth, guess) => {
+    const all = noteErrors(truth, guess, noteScores(truth, guess).pairs);
+    return Object.fromEntries(Object.entries(all).filter(([, n]) => n));
+  };
+  assert.deepEqual(kinds([note(60, 0)], [note(60, 0)]), {});
+  assert.deepEqual(kinds([note(60, 0)], [note(61, 0)]), { semitone: 1 });
+  assert.deepEqual(kinds([note(60, 0)], [note(48, 0)]), { octave: 1 });
+  assert.deepEqual(kinds([note(60, 0)], [note(65, 0)]), { pitch: 1 });
+  // The same note sung twice, written as one long note: the second is merged.
+  assert.deepEqual(kinds([note(60, 0, 0.5), note(60, 0.5, 0.5)], [note(60, 0, 1)]), { merged: 1 });
+  assert.deepEqual(kinds([note(60, 1)], [note(60, 0.9)]), { early: 1 });
+  assert.deepEqual(kinds([note(60, 1)], [note(60, 1.15)]), { late: 1 });
+  assert.deepEqual(kinds([note(60, 1)], []), { missed: 1 });
+  // One long note written as two: the second is a split. A note where nothing was sung is extra.
+  assert.deepEqual(kinds([note(60, 0, 1)], [note(60, 0, 0.5), note(60, 0.5, 0.5)]), { split: 1 });
+  assert.deepEqual(kinds([note(60, 0)], [note(60, 0), note(72, 3)]), { extra: 1 });
+});
+
+test("tempo is right within 4%, or named double, half or 3:2", () => {
+  assert.equal(tempoVerdict(100, 103), "right");
+  assert.equal(tempoVerdict(100, 105), "wrong");
+  // 4% itself is right, either side and at double and half; a little more is not.
+  assert.deepEqual([96, 104, 208, 192, 48, 52].map(bpm => tempoVerdict(100, bpm)), ["right", "right", "double", "double", "half", "half"]);
+  assert.deepEqual([95.9, 104.1].map(bpm => tempoVerdict(100, bpm)), ["wrong", "wrong"]);
+  assert.equal(tempoVerdict(87, 87 * 1.04), "right");
+  assert.equal(tempoVerdict(100, 200), "double");
+  assert.equal(tempoVerdict(100, 50), "half");
+  assert.equal(tempoVerdict(100, 150), "3:2");
+  assert.equal(tempoVerdict(120, 80), "3:2");
+  assert.equal(tempoVerdict(100, null), "none");
+});
+
+test("key verdicts follow MIREX's categories", () => {
+  const key = (tonic, mode) => ({ tonic, mode });
+  assert.equal(keyVerdict(key(0, "major"), key(0, "major")), "right");
+  assert.equal(keyVerdict(key(0, "major"), key(9, "minor")), "relative");
+  assert.equal(keyVerdict(key(9, "minor"), key(0, "major")), "relative");
+  assert.equal(keyVerdict(key(0, "major"), key(7, "major")), "fifth");
+  assert.equal(keyVerdict(key(0, "major"), key(5, "major")), "fifth");
+  assert.equal(keyVerdict(key(0, "major"), key(0, "minor")), "parallel");
+  assert.equal(keyVerdict(key(0, "major"), key(2, "major")), "wrong");
+  assert.equal(keyVerdict(key(0, "major"), null), "none");
+});
+
+test("a written part is read as its notes: ties join, a chord is its top pitch, and symbols are counted", () => {
+  const measures = [
+    [{ at: 0, length: 4, pitches: [60] }, { at: 4, length: 3, pitches: [60, 64] }, { at: 7, length: 1, rest: true }, { at: 8, length: 8, pitches: [67], tieStart: true }],
+    [{ at: 0, length: 4, pitches: [67], tieStop: true }, { at: 4, length: 12, rest: true }],
+  ];
+  const w = writtenNotes(measures);
+  assert.deepEqual(w.notes, [{ at: 0, m: 60, length: 4 }, { at: 4, m: 64, length: 3 }, { at: 8, m: 67, length: 12 }]);
+  assert.equal(w.symbols, 6);
+  assert.equal(w.fussy, 2);
+  assert.equal(w.ties, 1);
+  assert.equal(w.bars, 2);
+});
+
+test("a written part is matched by start and pitch, whole bars free, and wrong bar lines are told", () => {
+  const ref = [0, 4, 8, 12, 16, 20, 24, 28].map((at, i) => ({ at, m: 60 + (i % 5), length: 4 }));
+  const same = scoreMatch(ref, ref);
+  assert.equal(same.on, 1); assert.equal(same.len, 1); assert.equal(same.phase, 0);
+  // A bar of lead-in before the tune is not an error.
+  const later = scoreMatch(ref, ref.map(n => ({ ...n, at: n.at + 16 })));
+  assert.equal(later.on, 1); assert.equal(later.phase, 0);
+  // The right starts with wrong lengths: on stays, len falls.
+  const short = scoreMatch(ref, ref.map(n => ({ ...n, length: 2 })));
+  assert.equal(short.on, 1); assert.equal(short.len, 0);
+  // Everything a beat late: the notes do not match at whole bars, and the phase says where the bar lines are.
+  const beatLate = scoreMatch(ref, ref.map(n => ({ ...n, at: n.at + 4 })));
+  assert.ok(beatLate.on < 0.9, `on ${beatLate.on}`);
+  assert.equal(beatLate.shifted, 1);
+  assert.equal(beatLate.phase, 12);
+  // One wrong pitch in eight.
+  close(scoreMatch(ref, ref.map((n, i) => (i === 3 ? { ...n, m: n.m + 1 } : n))).on, 7 / 8);
+});
+
+// The command itself, over a folder of clips whose model output is empty (no frames): which takes it reads.
+{
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const bench = new URL("../tools/hum-bench/bench.mjs", import.meta.url).pathname;
+  // A clip is [name, set, modelled, model]: `model` is {frames, data (a Float32Array), duration (1.16 s unless given)},
+  // else the output for 1.16 s in which the model heard nothing.
+  const SILENT = { frames: 100, data: new Float32Array(100 * 440) };
+  const inFolder = (clips, use) => {
+    const out = mkdtempSync(join(tmpdir(), "humbench-"));
+    try {
+      mkdirSync(join(out, "clips")); mkdirSync(join(out, "model"));
+      for (const [name, set, modelled = true, model = SILENT] of clips) {
+        writeFileSync(join(out, "clips", name + ".truth.json"), JSON.stringify({ set, bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }], score: [{ m: 60, at: 0, length: 4 }] }));
+        if (modelled) { writeFileSync(join(out, "model", name + ".json"), JSON.stringify({ frames: model.frames, duration: "duration" in model ? model.duration : 1.16, ...(model.wav ? { wav: model.wav } : {}) })); writeFileSync(join(out, "model", name + ".f32"), Buffer.from(model.data.buffer)); }
+      }
+      return use((...args) => spawnSync(process.execPath, [bench, "--out", out, ...args], { encoding: "utf8" }), out);
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  };
+  const run = (clips, args = []) => inFolder(clips, bench => bench(...args));
+
+  test("the benchmark reads the held-out takes only when csd-test is named", () => {
+    const clips = [["dev", "csd-dev"], ["held", "csd-test"], ["hum", "hum-clean"]];
+    const plain = run(clips);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /^csd-dev\s/m);
+    assert.match(plain.stdout, /^hum-clean\s/m);
+    assert.doesNotMatch(plain.stdout, /csd-test/);
+    assert.match(run(clips, ["--sets", "csd-test"]).stdout, /^csd-test\s/m);
+    // A wider start of the name does not reach them, alone or in the csd-* line.
+    const wide = run(clips, ["--sets", "csd-"]);
+    assert.equal(wide.status, 0, wide.stderr);
+    assert.doesNotMatch(wide.stdout, /^csd-test\s/m);
+    assert.match(wide.stdout, /^csd-\*\s+1 \|/m);
+    assert.doesNotMatch(run(clips, ["--sets", "c"]).stdout, /csd-test/);
+  });
+
+  test("the benchmark refuses a model output shorter than its frames, by the clip's name", () => {
+    const cut = run([["whole", "csd-dev"], ["cut", "csd-dev", true, { frames: 100, data: new Float32Array(0) }]], ["--sets", "csd-dev"]);
+    assert.notEqual(cut.status, 0);
+    assert.match(cut.stderr, /^cut: the model output is 0 bytes/m);
+    assert.doesNotMatch(cut.stdout, /csd-dev/);
+    const long = run([["long", "csd-dev", true, { frames: 100, data: new Float32Array(100 * 440 + 1) }]], ["--sets", "csd-dev"]);
+    assert.notEqual(long.status, 0);
+    assert.match(long.stderr, /^long: /m);
+    assert.equal(run([["exact", "csd-dev", true, { frames: 100, data: new Float32Array(100 * 440) }]], ["--sets", "csd-dev"]).status, 0);
+  });
+
+  test("the benchmark refuses a model output whose length in time is missing or not its frames', by the clip's name", () => {
+    const data = new Float32Array(100 * 440);
+    for (const [duration, why] of [[null, "no length"], [0, "no length"], [-1, "no length"], ["1.16", "no length"], [30, "100 frames"], [0.2, "100 frames"]]) {
+      const r = run([["fine", "csd-dev"], ["odd", "csd-dev", true, { frames: 100, data, duration }]], ["--sets", "csd-dev"]);
+      assert.notEqual(r.status, 0, `duration ${duration} was scored`);
+      assert.match(r.stderr, /^odd: /m);
+      assert.ok(r.stderr.includes(why), r.stderr);
+      assert.doesNotMatch(r.stdout, /csd-dev/);
+    }
+    // No frames for audio that has a length is a run that kept nothing, not a silent take.
+    const none = run([["none", "csd-dev", true, { frames: 0, data: new Float32Array(0) }]], ["--sets", "csd-dev"]);
+    assert.notEqual(none.status, 0);
+    assert.match(none.stderr, /^none: /m);
+    // The model's own frame counts for real takes (a few short of 22,050 / 256 a second) pass.
+    for (const [frames, duration] of [[1325, 15.409083], [3444, 40.05275]])
+      assert.equal(run([["real", "csd-dev", true, { frames, data: new Float32Array(frames * 440), duration }]], ["--sets", "csd-dev"]).status, 0);
+  });
+
+  test("the benchmark prints no change for a clip whose truth or recording is not the saved run's", async () => {
+    const { createHash } = await import("node:crypto");
+    const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const truth = m => JSON.stringify({ set: "hum-check", bpm: 100, notes: [{ m, t: 0, d: 0.5 }], score: [{ m, at: 0, length: 4 }] });
+    const wav = Buffer.from("RIFF one take"), other = Buffer.from("RIFF another take");
+    inFolder([["a", "hum-check", true, { frames, data, wav: sha(wav) }]], (bench, out) => {
+      writeFileSync(join(out, "clips", "a.wav"), wav);
+      assert.equal(bench("--save", "before").status, 0);
+      assert.doesNotMatch(bench("--against", "before").stdout, /no change is shown/);
+      // The same id with another truth (the clip made again): not a change in the code.
+      writeFileSync(join(out, "clips", "a.truth.json"), truth(72));
+      const again = bench("--against", "before");
+      assert.equal(again.status, 0, again.stderr);
+      assert.doesNotMatch(again.stdout, /^hum-check.*\([+-]\d/m);
+      assert.match(again.stdout, /no change is shown for hum-check, hum-\*: not the same clips, recordings, model output and truth as in "before"/);
+      // The recording made again while the model output is the old one's: refused by name.
+      writeFileSync(join(out, "clips", "a.truth.json"), truth(60));
+      writeFileSync(join(out, "clips", "a.wav"), other);
+      const stale = bench("--against", "before");
+      assert.notEqual(stale.status, 0);
+      assert.match(stale.stderr, /^a: the model output is of another recording/m);
+      // The model run on the new recording: scored, and still no change shown against the old one.
+      writeFileSync(join(out, "model", "a.json"), JSON.stringify({ frames, duration: 1.16, wav: sha(other) }));
+      const rerun = bench("--against", "before");
+      assert.equal(rerun.status, 0, rerun.stderr);
+      assert.match(rerun.stdout, /no change is shown for hum-check, hum-\*/);
+      // A model output that does not say which recording it is of, beside a recording: refused.
+      writeFileSync(join(out, "model", "a.json"), JSON.stringify({ frames, duration: 1.16 }));
+      assert.match(bench().stderr, /^a: the model output does not say which recording/m);
+    });
+  });
+
+  test("the benchmark prints no change for a recording it cannot name, or for another model output", async () => {
+    const { createHash } = await import("node:crypto");
+    const { rmSync: remove } = await import("node:fs");
+    const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const held = /no change is shown for hum-check, hum-\*/, delta = /^hum-check.*\([+-]\d/m;
+    // No WAV beside it and an output that does not name one: scored, but never compared, also with itself.
+    inFolder([["a", "hum-check", true, { frames, data }]], (bench, out) => {
+      assert.equal(bench("--save", "before").status, 0);
+      const same = bench("--against", "before");
+      assert.equal(same.status, 0, same.stderr);
+      assert.match(same.stdout, held);
+      // The output of a silent take under the same name and truth is not a 100-point change in the code.
+      writeFileSync(join(out, "model", "a.f32"), Buffer.alloc(data.byteLength));
+      const other = bench("--against", "before");
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, delta);
+      assert.match(other.stdout, held);
+      // Something that is not a SHA-256 names no recording.
+      writeFileSync(join(out, "model", "a.json"), JSON.stringify({ frames, duration: 1.16, wav: "the first take" }));
+      assert.equal(bench("--save", "named").status, 0);
+      assert.match(bench("--against", "named").stdout, held);
+    });
+    // The recording is named but the WAV is gone, and the output under its name is another one: no change shown.
+    const wav = Buffer.from("RIFF one take");
+    inFolder([["a", "hum-check", true, { frames, data, wav: sha(wav) }]], (bench, out) => {
+      writeFileSync(join(out, "clips", "a.wav"), wav);
+      assert.equal(bench("--save", "before").status, 0);
+      remove(join(out, "clips", "a.wav"));
+      assert.doesNotMatch(bench("--against", "before").stdout, /no change is shown/);
+      writeFileSync(join(out, "model", "a.f32"), Buffer.alloc(data.byteLength));
+      const other = bench("--against", "before");
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, delta);
+      assert.match(other.stdout, held);
+    });
+  });
+
+  test("the benchmark prints a change only for a set with the same clips as the saved run", () => {
+    // One clip the model reads its note in, one it reads nothing in: other clips, not a change in the code.
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const wav = "0".repeat(64);
+    const clips = [["a", "hum-a", true, { frames, data, wav }], ["b", "hum-b", true, { ...SILENT, wav }], ["c", "csd-dev", true, { ...SILENT, wav }]];
+    inFolder(clips, (bench, out) => {
+      assert.equal(bench("--sets", "hum-a,csd-dev", "--save", "before").status, 0);
+      const other = bench("--sets", "hum-b,csd-dev", "--against", "before");
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, /^hum-\*.*\([+-]\d/m);
+      assert.match(other.stdout, /no change is shown for hum-b, hum-\*: not the same clips, recordings, model output and truth as in "before"/);
+      // The same clips again: nothing is held back.
+      const same = bench("--sets", "hum-a,csd-dev", "--against", "before");
+      assert.doesNotMatch(same.stdout, /no change is shown/);
+      // The same recording, model output and truth under another clip id: the name alone makes it another clip.
+      for (const [dir, ext] of [["clips", ".truth.json"], ["model", ".json"], ["model", ".f32"]]) renameSync(join(out, dir, "a" + ext), join(out, dir, "z" + ext));
+      const renamed = bench("--sets", "hum-a,csd-dev", "--against", "before");
+      assert.equal(renamed.status, 0, renamed.stderr);
+      assert.match(renamed.stdout, /no change is shown for hum-a, hum-\*/);
+      assert.doesNotMatch(renamed.stdout, /no change is shown for[^:]*csd-dev/);
+    });
+  });
+
+  test("the benchmark refuses to score while a chosen clip has no model output, unless --partial", () => {
+    const clips = [["ready", "csd-dev"], ["missing", "csd-dev", false]];
+    const refused = run(clips, ["--sets", "csd-dev"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /1 of 2 chosen clips have no model output \(missing\)/);
+    assert.equal(run(clips, ["--sets", "csd-dev", "--partial"]).status, 0);
+    // A clip outside the chosen sets is not asked for.
+    assert.equal(run([["ready", "csd-dev"], ["held", "csd-test", false]]).status, 0);
+  });
+}
