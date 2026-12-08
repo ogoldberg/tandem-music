@@ -182,6 +182,12 @@ export function proposeShapes(project, { idea = null, key = null, lengths = {}, 
   let base = { ...project }, grid = null;
   if (!cleanSections(base.sections).length) {
     if (!idea) throw Error("Sing or add something first: the song has nothing to shape yet.");
+    // A tune that is all before the first bar line (a pickup and nothing after it) leaves the block with no tune to
+    // repeat: say so rather than offer the block empty, with the tune once inside the Intro.
+    const notes = base.notes || [];
+    if (notes.length && !notes.some(n => n.t >= idea.from - EPS && n.t < idea.to - EPS)) {
+      throw Error("The tune is all before the first bar line, so there is no bar of it to repeat. Sing on past the first beat, or mark a block on the Timeline.");
+    }
     const first = withIdea(base, idea);
     base = { ...base, ...first };
     grid = first.grid;

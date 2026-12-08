@@ -333,3 +333,14 @@ test("a speed whose bar is not a whole millisecond: every shape still gets its e
     }
   }
 });
+
+test("a hum that is all before the first bar line is refused, not repeated as an empty block", () => {
+  // Review of #185: 100 BPM, two notes just before the bar line at 2.4 s and a take running on past it. The idea block
+  // starts at that bar line, so it holds none of the tune: every shape would repeat an empty block with the tune inside
+  // the Intro. Make it a song says why instead.
+  const notes = [{ m: 57, t: 1.822, d: 0.226 }, { m: 67, t: 1.824, d: 0.69 }];
+  const p = { bpm: 100, notes, drums: [], harmony: [], voice2: [], sections: [], placed: null };
+  const idea = ideaBlock(p, { end: 2.7985, tune: 2.514 });
+  assert.ok(notes.every(n => n.t < idea.from), "the tune is before the block");
+  assert.throws(() => proposeShapes(p, { idea, key: KEY, lengths: { voice: 2.7985 } }), /before the first bar/);
+});
