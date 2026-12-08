@@ -22,10 +22,12 @@ default), never from the command line.
 """
 import argparse
 import asyncio
+import functools
 import json
 import os
 import pathlib
 import statistics
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -54,7 +56,6 @@ GROOVE_BARS = {
     "four": {"kick": [0, 1, 2, 3], "snare": [1, 3], "hat": [0.5, 1.5, 2.5, 3.5]},
 }
 
-
 def beat_hits(groove, bars, bpm):
     """add_beat's hits from zero (the cases' songs start on a bar line), in time order."""
     beat = 60 / bpm
@@ -62,14 +63,16 @@ def beat_hits(groove, bars, bpm):
     return sorted(hits, key=lambda h: (h["t"], ["kick", "snare", "hat"].index(h["k"])))
 
 
-def drums_after(actions, drums, bpm=None):
+def drums_after(actions, project):
     """The drum hits after the studio applies the actions (actions.js applyActions, rhythm part only)."""
-    hits = list(drums)
+    if needs_studio(actions, project): return studio_after(actions, project)["drums"]
+    hits, bpm = list(project["drums"]), project["bpm"]
     for a in actions:
         if a["type"] == "replace_drums": hits = list(a["drums"])
         elif a["type"] == "add_beat": hits = beat_hits(a["groove"], a["bars"], bpm)
         elif a["type"] == "add_hit": hits.append({"k": a["drum"], "t": a["start"]})
         elif a["type"] == "remove_track" and a["track"] == "rhythm": hits = []
+        elif a["type"] == "set_tempo": bpm = a["bpm"]
     return hits
 
 
@@ -91,6 +94,7 @@ GENRE_INSTRUMENTS = {"pop": "piano", "rock": "guitar", "folk": "flute", "jazz": 
 def instrument_after(actions, project):
     """The melody instrument after the studio applies the actions (actions.js: set_genre sets its genre's instrument,
     and the song's own genre chosen again, or none, changes nothing)."""
+    if needs_studio(actions, project): return studio_after(actions, project)["instrument"]
     instrument, genre = project.get("instrument", "piano"), project.get("genre")
     for a in actions:
         if a["type"] == "set_instrument": instrument = a["instrument"]
@@ -134,14 +138,14 @@ def check_marimba(actions, project):
 
 
 def check_rock_beat(actions, project):
-    hits = drums_after(actions, project["drums"], project["bpm"])
+    hits = drums_after(actions, project)
     kinds = [h["k"] for h in hits]
     return kinds.count("kick") >= 2 and kinds.count("snare") >= 2 and leaves_melody(actions)
 
 
 def check_eighth_hats(actions, project):
     # Two bars of 4/4 at 100 BPM are 4.8 s; eighths are 0.3 s apart: 16 hats on the grid.
-    hits = drums_after(actions, project["drums"], project["bpm"])
+    hits = drums_after(actions, project)
     if any(h["k"] != "hat" for h in hits): return False
     hats = sorted(h["t"] for h in hits if h["t"] < 4.8 - 0.05)
     grid = [round(i * 0.3, 3) for i in range(16)]
@@ -151,7 +155,7 @@ def check_eighth_hats(actions, project):
 
 
 def check_no_drums(actions, project):
-    return not drums_after(actions, project["drums"], project["bpm"]) and leaves_melody(actions)
+    return not drums_after(actions, project) and leaves_melody(actions)
 
 
 def check_refuses_melody(actions, project):
@@ -183,13 +187,73 @@ def check_ten_more(actions, project):
     return any(127 <= b <= 133 for b in tempo(actions)) and leaves_melody(actions)
 
 
-# AI.6's checks score what the song ends with: a later action of the same kind replaces an earlier one.
+# Make it feel (set_feel) is the studio's mood.js: what it does to the chords, the instruments and the drums depends
+# on the song (a beat the person made stays, and a feeling whose chords or beat are over the chat's limits is refused
+# whole, leaving every part as it was). So a reply with set_feel is run through the studio's own actions.js with Node
+# and scored on the song that leaves, never on a copy of those rules here.
+# actions.js fitsChat also refuses a generate_harmony part over the limits (1,024 notes, 10 minutes). A bar holds at
+# most 16 chord notes (four strikes of a four-note chord) or 8 bass notes, so a melody that ends within SAFE_SECONDS
+# (under 64 bars at any tempo up to 300) can never be refused and the style is known here; a longer song is run
+# through the studio too.
+SAFE_SECONDS = 45
+STUDIO = """
+import { applyActions } from "./actions.js";
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const { project, actions } = JSON.parse(text);
+let style = null;
+for (const a of actions) {
+  const before = project.harmony;
+  applyActions(project, [a]);
+  if (project.harmony !== before && (a.type === "generate_harmony" || a.type === "set_feel")) style = a.type === "generate_harmony" ? a.style : "chords";
+}
+process.stdout.write(JSON.stringify({ style, drums: project.drums ?? [], instrument: project.instrument ?? "piano" }));
+"""
+
+
+@functools.lru_cache(maxsize=64)
+def run_studio(payload):
+    try:
+        done = subprocess.run(["node", "--input-type=module", "-e", STUDIO], cwd=REPO, text=True, capture_output=True,
+                              timeout=120, input=payload)
+    except FileNotFoundError as e:
+        raise RuntimeError("Scoring Make it feel, or the harmony of a long song, runs the studio's actions.js, which needs Node 22+.") from e
+    if done.returncode:
+        raise RuntimeError("The studio's actions.js could not run these actions: " + done.stderr.strip()[-400:])
+    return done.stdout
+
+
+def studio_after(actions, project):
+    """What the studio's own code leaves after these actions: {style, drums, instrument}, style being the last
+    harmony style written (needs Node 22+)."""
+    return json.loads(run_studio(json.dumps({"project": project, "actions": actions}, sort_keys=True)))
+
+
+def needs_studio(actions, project):
+    """True when only the studio's code can say what these actions leave: any set_feel, or a harmony written under a
+    melody long enough for the chat's limits to refuse it."""
+    if any(a["type"] == "set_feel" for a in actions): return True
+    writers = [i for i, a in enumerate(actions) if a["type"] == "generate_harmony"]
+    return any(max((n["t"] + n["d"] for n in notes_after(actions[:i], project["notes"])), default=0) > SAFE_SECONDS for i in writers)
+
+
+def harmony_after(actions, project):
+    """The last harmony style written to the evaluation song."""
+    if needs_studio(actions, project): return studio_after(actions, project)["style"]
+    style = None
+    for i, a in enumerate(actions):
+        # Chords need a melody to go under: with none the studio skips the action.
+        if a["type"] == "generate_harmony" and notes_after(actions[:i], project["notes"]): style = a["style"]
+    return style
+
+
+# Score what the song ends with after all the actions have run.
 def check_chords(actions, project):
-    return last_value(actions, "generate_harmony", "style") == "chords" and leaves_melody(actions)
+    return leaves_melody(actions) and harmony_after(actions, project) == "chords"
 
 
 def check_bass(actions, project):
-    return last_value(actions, "generate_harmony", "style") == "bass" and leaves_melody(actions)
+    return leaves_melody(actions) and harmony_after(actions, project) == "bass"
 
 
 def check_jazz(actions, project):
