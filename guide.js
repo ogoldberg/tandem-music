@@ -332,7 +332,7 @@ export const MOVES = Object.freeze([
   ["#midioutbox", "slot-sound-more"],
   // Takes, Practise, Ask Tandem, Settings and Share.
   // Song shape (GROW.4): the row of blocks and the chosen block's actions in view; the Timeline is its More.
-  ["#sections", "slot-shape"], ["#sectionedit", "slot-shape-edit"], ["#songends", "slot-shape-ends"],
+  ["#sections", "slot-shape"], ["#sectionedit", "slot-shape-edit"], ["#songends", "slot-shape-ends"], ["#makesongbox", "slot-shape-make"],
   ["#takes", "slot-takes"], ["#layerlanes", "slot-layers"], ["#practicegroup", "slot-practise"], ["#lockgroup", "slot-ask"],
   ["#yourai", "slot-aiconn"], ["#connection", "slot-aiconn"], ["#versionlist", "slot-versions"],
 ].map(Object.freeze));
@@ -385,7 +385,8 @@ const PLACE_IDS = {
     "room-voice timbreinstrument gentimbre playtimbretrack timbremute removetimbre genre=#ggenre instrument=#ginstrument harmonyinstrument=#gharminst " +
     "voice2instrument=#gvoice2inst",
   "view:sound:more": "midioutput midichannel",
-  "view:sections": "gtimeline gideafit sectionrepeat sectionearlier sectionlater sectiondelete sectionrename introbars addintro addending",
+  "view:sections": "gtimeline gideafit sectionrepeat sectionearlier sectionlater sectiondelete sectionrename introbars addintro addending " +
+    "makesong shapenext shapekeep shapecancel gpartshelp",
   "view:sections:more": "loop clearloop evolution sectionname marksection sectionunmark",
   "view:takes": "grecordlayer comptake compfrom compto compin comploop",
   "view:practise": "practice warmup addwarmup practiceforget practicestop practicekeep practiceask",

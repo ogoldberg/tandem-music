@@ -298,3 +298,38 @@ test("SONG.3: Add ending changes only its own bar: the chords, drums, harmony vo
   const again = addEnding({ ...solo, ...r }, { key: C });
   for (const k of ["notes", "harmony", "voice2", "drums", "sections"]) assert.deepEqual(again[k], r[k], k);
 });
+
+test("GROW.7: Add ending with `through` runs on to the bar line at or after it, the chord held to there", () => {
+  const p = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.4 }, { m: 67, t: 1.5, d: 0.4 }], harmony: [], voice2: [], drums: [{ k: "kick", t: 0 }, { k: "hat", t: 2.5 }, { k: "hat", t: 4.5 }] };
+  const key = { tonic: 0, mode: "major" };
+  const plain = addEnding(p, { key });
+  assert.deepEqual(plain.sections, [{ name: "Outro", from: 0, to: 2 }]);
+  // A time inside the note's own bar changes nothing.
+  assert.deepEqual(addEnding(p, { key, through: 1.2 }), plain);
+  const r = addEnding(p, { key, through: 3.1 });
+  assert.deepEqual(r.sections, [{ name: "Outro", from: 0, to: 4 }]);
+  assert.ok(r.harmony.length >= 3 && r.harmony.every(n => n.t === 0 && n.d === 4));
+  assert.deepEqual(r.drums, [{ k: "kick", t: 0 }, { k: "snare", t: 0 }, { k: "hat", t: 4.5 }]);
+  assert.deepEqual(r.notes, p.notes);
+});
+
+test("GROW.7: Add ending counts its bars from the block the last note is in, when repeats left it a millisecond off the grid", () => {
+  // At 90 BPM a bar is 2.6667 s: a block of two bars repeated three times starts at 15.999, not 16.
+  const p = {
+    bpm: 90, voice2: [], harmony: [], drums: [],
+    notes: [{ m: 69, t: 0, d: 0.1 }, { m: 69, t: 5.333, d: 0.1 }, { m: 69, t: 10.666, d: 0.1 }, { m: 69, t: 15.999, d: 0.1 }],
+    sections: [{ name: "Verse", from: 0, to: 5.333 }, { name: "Verse", from: 5.333, to: 10.666 }, { name: "Verse", from: 10.666, to: 15.999 }, { name: "Verse", from: 15.999, to: 21.332 }],
+  };
+  const key = { tonic: 0, mode: "major" };
+  const r = addEnding(p, { key });
+  assert.deepEqual(r.sections.slice(0, 3), p.sections.slice(0, 3));
+  assert.deepEqual(r.sections[3], { name: "Outro", from: 15.999, to: 18.666 });
+  assert.deepEqual(r.sections[4], { name: "Verse", from: 18.666, to: 21.332 });
+  assert.ok(r.harmony.length >= 3 && r.harmony.every(n => n.t === 15.999 && n.d === 2.667));
+  // Held on while a recording runs: to the block's own end, not a millisecond past it.
+  assert.deepEqual(addEnding(p, { key, through: 18.699 }).sections[3], { name: "Outro", from: 15.999, to: 21.332 });
+  // A block marked on a beat, not a bar line, does not move the bars.
+  const beat = { ...p, notes: [{ m: 69, t: 1, d: 0.1 }], sections: [{ name: "Verse", from: 0.667, to: 6 }] };
+  const outro = x => addEnding(x, { key }).sections.find(s => s.name === "Outro");
+  assert.deepEqual(outro(beat), outro({ ...beat, sections: [] }));
+});
