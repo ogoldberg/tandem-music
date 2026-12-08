@@ -6,6 +6,7 @@
 
 import { barGrid, barsBetween, pickup, songBars } from "./bars.js";
 import { MAX_TIME, SECTION_PARTS, addEnding, addIntro, cleanSections, deleteSection, moveSection, repeatSection } from "./sections.js";
+import { cleanPlaced, clipsOf, deleteClips, placedSeconds, withClips } from "./placement.js";
 import { grooveHits, withFills } from "./beats.js";
 import { detectKey, generateHarmony } from "./harmony.js";
 import { fillFor, harmonyStyle } from "./genre.js";
@@ -208,6 +209,20 @@ export function proposeShapes(project, { idea = null, key = null, lengths = {}, 
   return unique;
 }
 
+// `p` stopping at `end`: every note and hit that starts at or after it goes (none is shortened), and each recording
+// plays to there and no further (its clips are cut; no audio is). The same fields as a section edit's.
+function cutAfter(p, end, lengths) {
+  const out = { ...p };
+  for (const k of SECTION_PARTS) if ((p[k] || []).some(e => e.t >= end - EPS)) out[k] = p[k].filter(e => e.t < end - EPS);
+  let placed = cleanPlaced(p.placed);
+  const keys = new Set([...Object.keys(placed || {}), ...Object.entries(lengths || {}).filter(([, s]) => s > 0).map(([k]) => k)]);
+  for (const key of keys) {
+    const seconds = lengths?.[key] || 0, stop = placedSeconds(placed, key, seconds);
+    if (stop > end + EPS) placed = withClips(placed, key, deleteClips(clipsOf(placed, key, seconds), { from: end, to: stop }, key), seconds);
+  }
+  return { ...out, placed };
+}
+
 function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
   const made = [...added], not = [...left];
   let p = arrange(base, parts, t.order, lengths);
@@ -230,6 +245,8 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
       p = take(p, r);
       // What was left of the last part after the ending's bar (a beat running on past the tune) goes, so the song stops there.
       for (let i = cleanSections(p.sections).length - 1; i > r.index; i--) p = take(p, deleteSection(p, i, { lengths }));
+      // And what runs on after it in no block (a starter beat or a recording longer than the tune as sung).
+      p = cutAfter(p, cleanSections(p.sections)[r.index].to, lengths);
       // A part of one bar is its own ending: its last time round is the Outro, tune and all.
       made.push(r.sections[r.index].from <= lastPart.from + EPS ? "an ending on the last time round" : "an ending");
     } catch (e) { not.push("No ending: " + e.message); }

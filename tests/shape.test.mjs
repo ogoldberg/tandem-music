@@ -177,6 +177,31 @@ test("a song with a tune and no chords or drums gets the generators' own, and sa
   assert.match(shapeReport(y), /^Added an intro and a drum fill\. No ending: /);
 });
 
+test("what runs on after the ending in no block goes: a starter beat and a recording longer than the tune", () => {
+  // One bar of tune at 120 bpm over a four-bar starter beat and an eight-second band recording, the block as sung.
+  const p = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.4 }, { m: 64, t: 0.5, d: 0.4 }, { m: 67, t: 1.5, d: 0.4 }], harmony: [], voice2: [],
+    drums: grooveHits("straight", { bpm: 120, bars: 4 }) };
+  const idea = ideaBlock(p, { end: 8, tune: 1.9, asSung: true });
+  assert.deepEqual([idea.from, idea.to], [0, 2]);
+  for (const x of proposeShapes(p, { idea, key: KEY, lengths: { band: 8, voice: 1.9 } })) {
+    const last = x.project.sections.at(-1);
+    assert.equal(last.name, "Outro");
+    assert.equal(x.seconds, last.to);
+    for (const part of ["notes", "harmony", "voice2", "drums"]) assert.ok(x.project[part].every(e => e.t < x.seconds - 1e-3), x.id + ": " + part + " after the ending");
+    // The band plays its first bar under each block and stops with the song; no recording is cut, only where it plays.
+    const band = x.project.placed.band;
+    assert.ok(band.every(c => c.at + c.to - c.from <= x.seconds + 1e-3), x.id + ": the band after the ending");
+    assert.ok(band.every(c => c.from === 0 && c.to <= 2));
+    assert.ok((x.project.placed.voice ?? [{ from: 0, to: 1.9, at: 0 }]).every(c => c.at + c.to - c.from <= x.seconds + 1e-3));
+    // The ending's own bar is as Add ending leaves it: the tune, one kick and one snare.
+    assert.deepEqual(rel(x.project.drums, last), [{ k: "kick", t: 0 }, { k: "snare", t: 0 }]);
+    assert.deepEqual(rel(x.project.notes, last), p.notes);
+  }
+  // A song whose parts fill it loses nothing: the cut changes only what starts after the ending.
+  const q = song(), y = proposeShapes(q, { idea: ideaOf(q), key: KEY, lengths: { voice: 7.2 } })[1];
+  assert.equal(y.project.notes.length, 10);
+});
+
 test("two parts: verse, verse, chorus, and the recording's clips go with the blocks", () => {
   // Verse in bars 1-2, Chorus in bars 3-4, one recording over both.
   const notes = [0, 1, 2, 3].flatMap(b => [0, 0.6, 1.2, 1.8].map((x, i) => ({ m: (b < 2 ? 60 : 67) + i, t: Math.round((b * BAR + x) * 1000) / 1000, d: 0.5 })));
