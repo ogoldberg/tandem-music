@@ -169,7 +169,7 @@ This is the working task list, in strategic order: protect the deployment, prove
 - [x] **HUM.0** A benchmark for the hum-to-score path
   - Why: a possible showing of hum to notes to chords to score to music-technology researchers (2026-12-10) needs honest numbers, and changes to the melody reader had only been judged by ear and by a few synthetic tests.
   - **Acceptance:** one command scores Transcribe's melody (onset, pitch, offset), the tempo, the key and the written score on clips with known notes, before and after a change; a set of real singing is held out and read once (`node --test tests/humbench.test.mjs`).
-  - Done: `tools/hum-bench` (`clips.mjs`, `model.py`, `bench.mjs`, `score.mjs`, README); 66 synthetic hums and 86 Children's Song Dataset takes (CC BY-NC-SA 4.0, kept off the repository). Results in docs/AUDIO.md.
+  - Done: `tools/hum-bench` (`clips.mjs`, `model.py`, `bench.mjs`, `score.mjs`, README); 66 synthetic hums and 86 Children's Song Dataset takes (CC BY-NC-SA 4.0, kept off the repository). `--against` shows a change only for a set whose clips have the same truth, recording and model output as the saved run's, each known by its SHA-256. Results in docs/AUDIO.md.
 
 - [x] **HUM.1** A note sung again at the same pitch is a new note
   - Found with HUM.0: on real singing 25 to 29 true notes in 100 were merged with a neighbour, mostly a syllable repeated on one pitch.
@@ -178,7 +178,7 @@ This is the working task list, in strategic order: protect the deployment, prove
 
 - [x] **HUM.2** The score is written from the song's first bar line
   - **Acceptance:** a tune sung in free time is barred where it was sung in Export MusicXML; a first note within a thirty-second of the beat is on the beat; a project on the grid is written as before (`node --test tests/bars.test.mjs tests/notation.test.mjs tests/humbench.test.mjs && python -m pytest tests/test_notation.py -q`).
-  - Done: `bars.js` `fromBarLine`, used by `notation.js` `musicXml`; `barOrigin`, and `scoreOrigin` where the first note is read just after a beat that falls before zero: only the score starts on that beat, the studio's bars (chords, starter beat, Song shape, Add intro) are as before. Three `csd-dev` takes get a wrong bar-origin guess with it (written score 66.8 to 64.0 there).
+  - Done: `bars.js` `fromBarLine`, used by `notation.js` `musicXml`; `barOrigin`, and `scoreOrigin`, the bar line the tune itself starts on in a take sung in free time (whole bars are written before it for whatever starts earlier, and it may be just before zero when the first note is read just after its beat): only the score counts from it, the studio's bars (chords, starter beat, Song shape, Add intro) are as before. A first note up to a thirty-second after its beat is written on the beat on a pinned grid and one counted from zero too. Above 512 onsets the beat's place is read from the onsets counted by where in the beat they fall (at most 1024 steps), so a long song's grid does not take the square of its notes. Three `csd-dev` takes get a wrong bar-origin guess with it (written score 66.8 to 64.0 there).
 
 - [ ] **HUM.3** A take sung flat or sinking is read against its own pitch, and legato onsets
   - From HUM.0: a synthetic take that sinks 70 cents has 27.6 semitone errors per 100 notes and its key is never right; legato hums' notes are found 50 to 80 ms late and repeated notes in them are not struck again.

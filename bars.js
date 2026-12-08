@@ -45,21 +45,53 @@ const PHASE_SIGMA_SECONDS = 0.02;
 export const ZERO_GRID_SHARE = 0.8;
 const ZERO_FIT_SIGMA_SECONDS = 0.05;
 
-// Where the beat grid sits: the onset phase (within one beat) that the most onsets agree with,
-// so a pickup note before the downbeat does not shift the grid. Ties go to the earliest onset.
-// Returned as a time at or before the earliest onset.
-function beatOrigin(times, beat) {
-  const sorted = times.slice().sort((a, b) => a - b);
+// Every onset is tried as the phase against every onset, which is the square of their number: fine for a tune, too slow
+// on the page for a song at the size the project allows (thousands of notes and hits). Above PHASE_EXACT_ONSETS the
+// onsets are first counted by where in the beat they fall, in at most PHASE_BINS steps of a millisecond or more, and
+// each step that holds an onset is tried against the steps, so the work no longer grows with the song.
+const PHASE_EXACT_ONSETS = 512, PHASE_BINS = 1024;
+const phaseWeight = (d) => Math.exp(-(d * d) / (2 * PHASE_SIGMA_SECONDS * PHASE_SIGMA_SECONDS));
+function exactPhase(sorted, beat) {
   let bestPhase = sorted[0], bestScore = -Infinity;
   for (const candidate of sorted) {
     let score = 0;
     for (const t of sorted) {
       const x = (t - candidate) / beat;
-      const d = Math.abs(x - Math.round(x)) * beat;
-      score += Math.exp(-(d * d) / (2 * PHASE_SIGMA_SECONDS * PHASE_SIGMA_SECONDS));
+      score += phaseWeight(Math.abs(x - Math.round(x)) * beat);
     }
     if (score > bestScore + 1e-9) { bestScore = score; bestPhase = candidate; }
   }
+  return bestPhase;
+}
+function binnedPhase(sorted, beat) {
+  const bins = Math.max(1, Math.min(PHASE_BINS, Math.ceil(beat / 0.001))), width = beat / bins;
+  const count = new Float64Array(bins), sum = new Float64Array(bins), earliest = new Array(bins).fill(null);
+  for (const t of sorted) {
+    const phase = ((t % beat) + beat) % beat, b = Math.min(bins - 1, Math.floor(phase / width));
+    count[b]++; sum[b] += phase;
+    if (earliest[b] === null) earliest[b] = t;
+  }
+  const used = [];
+  for (let b = 0; b < bins; b++) if (count[b]) used.push({ at: sum[b] / count[b], n: count[b], t: earliest[b] });
+  // In the order the onsets come, so a tie still goes to the earliest onset.
+  let best = null, bestScore = -Infinity;
+  for (const c of used.slice().sort((a, b) => a.t - b.t)) {
+    let score = 0;
+    for (const u of used) {
+      const d = Math.abs(u.at - c.at);
+      score += u.n * phaseWeight(Math.min(d, beat - d));
+    }
+    if (score > bestScore + 1e-9) { bestScore = score; best = c; }
+  }
+  return best.t;
+}
+
+// Where the beat grid sits: the onset phase (within one beat) that the most onsets agree with,
+// so a pickup note before the downbeat does not shift the grid. Ties go to the earliest onset.
+// Returned as a time at or before the earliest onset.
+function beatOrigin(times, beat) {
+  const sorted = times.slice().sort((a, b) => a - b);
+  const bestPhase = sorted.length > PHASE_EXACT_ONSETS ? binnedPhase(sorted, beat) : exactPhase(sorted, beat);
   // Anchor on the earliest onset in that phase, so the first downbeat stays where it was played.
   const onPhase = t => {
     const x = (t - bestPhase) / beat;
@@ -80,16 +112,25 @@ export function barOrigin(project) {
   return typeof read === "number" ? read : wrapped(read.early < 0 ? read.onBeat : read.early, read.bar);
 }
 
-// HUM.2: the bar line a score counts from. It is barOrigin, except when the first note was read a little after a beat
-// that falls before zero seconds (within a thirty-second note): that beat is the score's first bar line, a little
-// before zero, so the first note is written on the first beat of bar 1. The studio's own grid (barOrigin: the chords,
-// the starter beat, Song shape, Add intro) has no bar line before zero and keeps the first later note on the beat.
+// HUM.2: the bar line a score counts from. A pinned grid, or one counted from zero, is barOrigin. A grid read from a
+// take sung in free time is the bar line the tune itself starts on, however long the take waits before it (barOrigin
+// is that line less whole bars, so the studio's bars start within the first bar; a score has no use for bars of
+// silence before the tune). When the first note was read a little after a beat that falls before zero seconds (within
+// a thirty-second note), that beat is the score's first bar line, a little before zero, so the first note is written on
+// the first beat of bar 1; the studio's own grid has no bar line before zero and keeps the first later note on the beat.
 export function scoreOrigin(project) {
   return scoreLine(readOrigin(project));
 }
-const scoreLine = read => (typeof read === "number" ? read : read.early < 0 ? round6(read.early) : wrapped(read.early, read.bar));
+const scoreLine = read => (typeof read === "number" ? read : round6(read.early));
 
 const wrapped = (anchor, bar) => round6(((anchor % bar) + bar) % bar);
+
+// The onsets the bar grid is read from: the melody and the drums, and only without them the chords and harmony voice.
+function gridOnsets(project) {
+  const onsets = list => list.map(e => Number(e.t)).filter(Number.isFinite);
+  const times = onsets([...(project.notes || []), ...(project.drums || [])]);
+  return times.length ? times : onsets([...(project.harmony || []), ...(project.voice2 || [])]);
+}
 
 // The guess behind barOrigin and scoreOrigin: a number when the grid is pinned, empty or from zero; else {onBeat, early,
 // bar, first}: `onBeat` the earliest onset on the beat the onsets agree on, and `early` the bar line HUM.2 reads, which
@@ -99,9 +140,7 @@ function readOrigin(project) {
   const bpm = tempo(project?.bpm, "Set a tempo first.");
   const beat = 60 / bpm, bar = beat * BEATS_PER_BAR;
   if (project.grid != null) return cleanGrid(project.grid, bpm).origin;
-  const onsets = list => list.map(e => Number(e.t)).filter(Number.isFinite);
-  let times = onsets([...(project.notes || []), ...(project.drums || [])]);
-  if (!times.length) times = onsets([...(project.harmony || []), ...(project.voice2 || [])]);
+  const times = gridOnsets(project);
   if (!times.length) return 0;
   const fitAt = phase => times.reduce((sum, t) => {
     const x = (t - phase) / beat, d = Math.abs(x - Math.round(x)) * beat;
@@ -159,14 +198,29 @@ export function pickup(project) {
 // whose bars are counted from zero is returned as it is. A pinned grid moves with the notes. A first note read up to a
 // thirty-second note after the beat it is on (the beat the bar line was read from) is put on that beat, ending where it
 // ended, with everything struck with it: exactly a thirty-second late it would otherwise be written a sixteenth late.
+// That holds on every grid: a pinned one and one counted from zero too (firstJustAfterBeat).
 // The onsets are read once (readOrigin compares every pair), so a long song's export does not do it twice.
 export const SCORE_PARTS = Object.freeze(["notes", "harmony", "voice2", "drums"]);
+// On a grid that was not read from the onsets (pinned, or counted from zero): the first onset, when it is after a beat
+// by up to a thirty-second note, as {t, beat}; else null.
+function firstJustAfterBeat(project, origin, beat) {
+  const times = gridOnsets(project);
+  if (!times.length) return null;
+  let t = times[0];
+  for (const x of times) if (x < t) t = x;
+  const on = origin + Math.round((t - origin) / beat) * beat;
+  return t - on > EPS && t - on <= beat / 8 + EPS ? { t, beat: on } : null;
+}
 export function fromBarLine(project) {
-  const { bar, beat } = barLengths(project), read = readOrigin(project), origin = scoreLine(read);
-  if (Math.abs(origin) < EPS) return { project, offset: 0 };
-  const early = SCORE_PARTS.some(k => (project[k] || []).some(e => Number(e.t) < origin - beat / 8));
-  const offset = round6(early ? origin - bar : origin);
-  const late = read.first && read.first.t > read.first.beat ? read.first : null;
+  const read = readOrigin(project), origin = scoreLine(read);
+  const bar = barSeconds(project?.bpm), beat = bar / BEATS_PER_BAR;
+  const late = typeof read === "number" ? firstJustAfterBeat(project, origin, beat) : read.first && read.first.t > read.first.beat ? read.first : null;
+  if (Math.abs(origin) < EPS && !late) return { project, offset: 0 };
+  // Whole bars before the line for whatever starts before it: one for a pickup, more for a longer lead-in.
+  let earliest = origin;
+  for (const k of SCORE_PARTS) for (const e of project[k] || []) { const t = Number(e.t); if (t < earliest) earliest = t; }
+  const before = earliest < origin - beat / 8 ? Math.ceil((origin - beat / 8 - earliest) / bar) : 0;
+  const offset = round6(origin - before * bar);
   const place = e => {
     const t = Number(e.t);
     if (!late || Math.abs(t - late.t) > EPS) return { ...e, t: Math.max(0, round6(t - offset)) };

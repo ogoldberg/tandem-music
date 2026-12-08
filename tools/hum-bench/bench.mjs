@@ -52,7 +52,9 @@ export function loadModel(name) {
   }
   const flat = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
   const rows = (from, width) => Array.from({ length: n }, (_, r) => flat.subarray(from + r * width, from + (r + 1) * width));
-  return { contours: rows(0, 264), frames: rows(n * 264, 88), onsets: rows(n * (264 + 88), 88), duration: seconds, seconds: info.seconds, wav: info.wav ?? null };
+  // `wav` names the recording only when it is a SHA-256; `output` is the model output itself, whatever it is said to be of.
+  const digest = typeof info.wav === "string" && /^[0-9a-f]{64}$/.test(info.wav) ? info.wav : null;
+  return { contours: rows(0, 264), frames: rows(n * 264, 88), onsets: rows(n * (264 + 88), 88), duration: seconds, seconds: info.seconds, wav: digest, output: sha256(raw) };
 }
 
 // The written melody, as the guided flow leaves it: lined up "gently" (its default), then written as Export MusicXML
@@ -80,7 +82,7 @@ export function scoreClip(name) {
   // At double or half speed the same notes are written with other values: a different score, scored as it is.
   return {
     // What was scored: the truth file and the recording the model heard. A saved run is compared only like with like.
-    name, set: truth.set, inputs: { truth: sha256(truthText), wav: model.wav }, truthNotes: sung.length, notes: notes.length,
+    name, set: truth.set, inputs: { truth: sha256(truthText), wav: model.wav, model: model.output }, truthNotes: sung.length, notes: notes.length,
     con: ns.con.f, conp: ns.conp.f, conpoff: ns.conpoff.f, conpP: ns.conp.p, conpR: ns.conp.r, errors,
     tempo: tv, bpm, trueBpm: truth.bpm, key: trueKey ? keyVerdict(trueKey, key) : "none", keyKnown: !!truth.key,
     timed: { ...scoreMatch(ref.notes, timed.notes), symbols: timed.symbols / ref.symbols, fussy: timed.fussy, refFussy: ref.fussy },
@@ -133,12 +135,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const groups = [...bySet.entries()].map(([set, rs]) => [set, summarize(rs)]);
   const all = prefix => { const rs = rows.filter(r => r.set.startsWith(prefix)); return rs.length ? [[prefix + "*", summarize(rs)]] : []; };
   const table = [...groups, ...all("hum-"), ...all("csd-")];
-  // A change is only printed for a set whose clips are the same ones as in the saved run, with the same truth and the
-  // same recording (a clip made again under its id): anything else is another measurement, not a change in the code.
-  // A run saved before the inputs were kept is never the same.
+  // A change is only printed for a set whose clips are the same ones as in the saved run, with the same truth, the same
+  // recording (a clip made again under its id) and the same model output: anything else is another measurement, not a
+  // change in the code. A clip whose recording is not known (a model output that does not name it, read with no WAV
+  // beside it), and a run saved before all three were kept, is never the same.
   const saved = args.against ? JSON.parse(readFileSync(join(args.out, "results", args.against + ".json"), "utf8")) : null;
-  const inSet = (set, rs) => rs.filter(r => (set.endsWith("*") ? r.set.startsWith(set.slice(0, -1)) : r.set === set)).map(r => [r.name, r.inputs ? r.inputs.truth : "?", r.inputs ? r.inputs.wav : "?"].join(" ")).sort().join("\n");
-  const sameClips = set => !!saved && inSet(set, saved.rows || []) === inSet(set, rows);
+  const known = r => ["truth", "wav", "model"].every(k => typeof r.inputs?.[k] === "string" && /^[0-9a-f]{64}$/.test(r.inputs[k]));
+  const inSet = (set, rs) => {
+    const of = rs.filter(r => (set.endsWith("*") ? r.set.startsWith(set.slice(0, -1)) : r.set === set));
+    return of.every(known) ? of.map(r => [r.name, r.inputs.truth, r.inputs.wav, r.inputs.model].join(" ")).sort().join("\n") : null;
+  };
+  const sameClips = set => { const was = saved ? inSet(set, saved.rows || []) : null; return was !== null && was === inSet(set, rows); };
   const before = saved ? Object.fromEntries(Object.entries(saved.summary).filter(([set]) => sameClips(set))) : null;
   const differ = saved ? table.map(([set]) => set).filter(set => !sameClips(set)) : [];
   const cell = (set, key, v) => {
@@ -152,7 +159,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       + cell(set, "timedOn", s.timedOn) + cell(set, "timedLen", s.timedLen) + cell(set, "timedPhase", s.timedPhase) + s.timedSymbols.toFixed(2).padStart(5) + " | "
       + cell(set, "freeOn", s.freeOn) + cell(set, "freeShifted", s.freeShifted) + cell(set, "freePhase", s.freePhase));
   }
-  if (differ.length) console.log(`\nno change is shown for ${differ.join(", ")}: not the same clips, recordings and truth as in "${args.against}".`);
+  if (differ.length) console.log(`\nno change is shown for ${differ.join(", ")}: not the same clips, recordings, model output and truth as in "${args.against}".`);
   console.log("\nerrors per 100 true notes:");
   for (const [set, s] of table) console.log(set.padEnd(18) + Object.entries(s.errors).map(([k, v]) => `${k} ${v}`).join("  "));
   if (args.save) {

@@ -79,10 +79,10 @@ export function noteErrors(truth, guess, pairs) {
   return kinds;
 }
 
-// Tempo: right within 4% (MIREX's tolerance), or at double or half the speed, or wrong.
+// Tempo: right within 4% (MIREX's tolerance, 4% itself included), or at double or half the speed, or wrong.
 export function tempoVerdict(truth, guess) {
   if (guess == null) return "none";
-  const near = x => Math.abs(guess / x - 1) <= 0.04;
+  const near = x => Math.abs(guess - x) <= 0.04 * x + 1e-9;
   return near(truth) ? "right" : near(truth * 2) ? "double" : near(truth / 2) ? "half" : near(truth * 1.5) || near(truth / 1.5) ? "3:2" : "wrong";
 }
 

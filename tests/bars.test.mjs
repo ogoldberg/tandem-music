@@ -303,3 +303,80 @@ test("Export MusicXML reads the bar grid of a long song once (HUM.2)", async () 
   const calls = count(() => musicXml({ bpm: 180, notes }));
   assert.ok(calls <= n * (n + 2), `musicXml: ${calls} for ${n} notes`);
 });
+
+test("a first note a thirty-second after a bar line is written on it on a grid from zero and a pinned one (HUM.2)", async () => {
+  const { fromBarLine } = await import("../bars.js");
+  const { musicXml } = await import("../notation.js");
+  // 100 bpm: a thirty-second is 0.075 s. The later notes are on the beat from zero, so the bars are counted from zero.
+  const tune = (first, from = 0) => [first, ...Array.from({ length: 8 }, (_, i) => from + (i + 1) * 0.6)].map((t, i) => ({ t: +t.toFixed(6), d: 0.4, m: 60 + i }));
+  for (const by of [0.075, 0.074, 0.03]) {
+    const zero = { bpm: 100, notes: tune(by) };
+    assert.equal(barOrigin(zero), 0);
+    const moved = fromBarLine(zero);
+    assert.equal(moved.offset, 0);
+    assert.equal(moved.project.notes[0].t, 0, `the first note is on the bar line (${by})`);
+    assert.ok(Math.abs(moved.project.notes[0].d - (0.4 + by)) < 1e-6, "and ends where it ended");
+    assert.deepEqual(moved.project.notes.slice(1), zero.notes.slice(1), "nothing else is touched");
+    assert.equal(zero.notes[0].t, by, "the project itself is not changed");
+    assert.match(musicXml(zero).split("<note>")[1], /^<pitch>/, `the score starts with the note, not a rest (${by})`);
+    const pinned = { bpm: 100, grid: { origin: 0.25 }, notes: tune(0.25 + by, 0.25) };
+    const p = fromBarLine(pinned);
+    assert.ok(Math.abs(p.offset - 0.25) < 1e-6);
+    assert.equal(p.project.notes[0].t, 0, `pinned: the first note is on the bar line (${by})`);
+    assert.ok(Math.abs(p.project.notes[1].t - 0.6) < 1e-6);
+    assert.match(musicXml(pinned).split("<note>")[1], /^<pitch>/, `pinned: the score starts with the note (${by})`);
+  }
+  // More than a thirty-second late is not on the beat: the project is left as it is.
+  const later = { bpm: 100, notes: tune(0.08) };
+  assert.equal(fromBarLine(later).project, later);
+  // A hit and a chord struck with the first note move with it.
+  const struck = { bpm: 100, notes: tune(0.075), drums: [{ k: "kick", t: 0.075 }, { k: "hat", t: 0.6 }], harmony: [{ m: 48, t: 0.075, d: 1 }] };
+  const m = fromBarLine(struck).project;
+  assert.deepEqual([m.drums[0].t, m.drums[1].t, m.harmony[0].t], [0, 0.6, 0]);
+});
+
+test("a free-time take's score starts on the bar the tune starts on, however long the take waits first (HUM.2)", async () => {
+  const { fromBarLine, scoreOrigin } = await import("../bars.js");
+  const { musicXml } = await import("../notation.js");
+  const firstBar = xml => xml.split('<measure number="1"')[1].split("</measure>")[0];
+  for (const lead of [3.13, 10.43, 0.83]) {
+    const p = { bpm: 100, notes: Array.from({ length: 8 }, (_, i) => ({ t: +(lead + i * 0.6).toFixed(6), d: 0.4, m: 60 + i })) };
+    assert.ok(Math.abs(scoreOrigin(p) - lead) < 1e-6, `the score's first bar line is at ${scoreOrigin(p)}, not ${lead}`);
+    // The studio's bars still start within the first bar.
+    assert.ok(barOrigin(p) < 2.4 && Math.abs(((lead - barOrigin(p)) / 2.4) % 1) < 1e-4);
+    const moved = fromBarLine(p);
+    assert.ok(Math.abs(moved.offset - lead) < 1e-6, `offset ${moved.offset}`);
+    assert.ok(Math.abs(moved.project.notes[0].t) < 1e-6);
+    assert.match(firstBar(musicXml(p)), /<pitch>/, `bar 1 has the tune's first note (${lead})`);
+    assert.match(musicXml(p).split("<note>")[1], /^<pitch>/);
+  }
+  // What starts before that bar keeps its place in whole bars before it: a pickup one bar, chords from further back more.
+  const tune = Array.from({ length: 8 }, (_, i) => ({ t: +(5.53 + i * 0.6).toFixed(6), d: 0.4, m: 60 + i }));
+  const pickup = fromBarLine({ bpm: 100, notes: [{ t: 5.23, d: 0.2, m: 59 }, ...tune] });
+  assert.ok(Math.abs(pickup.offset - (5.53 - 2.4)) < 1e-6, `offset ${pickup.offset}`);
+  assert.ok(Math.abs(pickup.project.notes[0].t - 2.1) < 1e-6);
+  const chords = fromBarLine({ bpm: 100, notes: tune, harmony: [{ m: 48, t: 0.73, d: 2.4 }] });
+  assert.ok(Math.abs(chords.offset - 0.73) < 1e-6, `offset ${chords.offset}`);
+  assert.ok(Math.abs(chords.project.notes[0].t - 4.8) < 1e-6);
+  assert.ok(chords.project.harmony[0].t === 0);
+});
+
+test("the bar grid of a song at the size a project allows is read in bounded work (HUM.2)", async () => {
+  const { fromBarLine } = await import("../bars.js");
+  const { musicXml } = await import("../notation.js");
+  const exp = Math.exp;
+  const count = fn => { let calls = 0; Math.exp = x => { calls++; return exp(x); }; try { fn(); } finally { Math.exp = exp; } return calls; };
+  const n = 4096, big = bpm => ({ bpm, notes: Array.from({ length: n }, (_, i) => ({ t: 0.11 + i * 0.12, m: 60 + (i % 5), d: 0.09 })), drums: Array.from({ length: n }, (_, i) => ({ t: 0.11 + i * 0.12, k: "kick" })) });
+  for (const bpm of [140, 40, 240]) {
+    const calls = count(() => musicXml(big(bpm)));
+    assert.ok(calls < 2e6, `export at ${bpm} bpm used ${calls} Gaussian evaluations`);
+  }
+  // The long way and the short way agree on where the beat is: a tune on a beat 0.31 s in, with strays, is found
+  // from 400 onsets (every pair) and from 4,000 (counted by place in the beat).
+  const beat = 0.5, song = k => ({ bpm: 120, notes: Array.from({ length: k }, (_, i) => ({ m: 60, d: 0.2, t: +(0.31 + i * beat + (i % 7 === 3 ? 0.21 : i % 5 === 1 ? 0.004 : 0)).toFixed(6) })) });
+  for (const k of [400, 4000]) {
+    const origin = barOrigin(song(k));
+    assert.ok(Math.abs(origin - 0.31) < 0.003, `${k} onsets: bar 1 at ${origin}`);
+    assert.ok(Math.abs(fromBarLine(song(k)).offset - 0.31) < 0.003);
+  }
+});
