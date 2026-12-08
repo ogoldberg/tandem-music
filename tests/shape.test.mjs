@@ -322,3 +322,14 @@ test("the person's recording in the last part is never cut by the ending: it is 
   assert.deepEqual(z.project.sections.at(-1), { name: "Outro", from: 4, to: 6 });
   assert.ok(z.project.placed.band.every(c => c.at + c.to - c.from <= 6 + 1e-3));
 });
+
+test("a speed whose bar is not a whole millisecond: every shape still gets its ending", () => {
+  for (const bpm of [90, 100, 140, 87]) for (const L of [2.7, 3.2, 4.1]) {
+    const p = { format: "tandem-project", version: 1, bpm, instrument: "piano", notes: [{ m: 69, t: 0, d: 0.1 }, { m: 71, t: 0.5, d: 0.3 }], harmony: [], drums: [] };
+    const idea = ideaBlock(p, { end: L, tune: L });
+    for (const s of proposeShapes(p, { idea, key: { tonic: 0, mode: "major" }, lengths: { voice: L } })) {
+      assert.equal(s.blocks[s.blocks.length - 1], "Outro", `${bpm} BPM, ${L} s, ${s.name}: ${s.left.join("; ")}`);
+      assert.deepEqual(s.left, []);
+    }
+  }
+});
