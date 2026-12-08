@@ -1164,3 +1164,43 @@ def test_in_voice_before_plays_the_take_as_sung(browser, server_url):
         expect(page.locator("#status")).to_have_text("Playing your voice")
         assert float(page.get_attribute("#gviewplays", "data-from")) >= 0.5
         page.click("#gviewstop")
+
+
+VOICE2_ONS = "window.__midiSent.filter(e => (e.data[0] & 0xf0) === 0x90 && e.data[2] > 0 && (e.data[0] & 15) === 2).length"
+MELODY_ONS = "window.__midiSent.filter(e => (e.data[0] & 0xf0) === 0x90 && e.data[2] > 0 && (e.data[0] & 15) === 0).length"
+
+
+def test_leaving_second_voice_ends_the_harmony_line_being_tried(browser, server_url):
+    # Issue 187 (HARM.2): a harmony line that was never kept is not played once its view is left, and that is said.
+    with guided_page(browser, server_url, init=MOCK_MIDI) as page:
+        page.click("#gdemo")
+        use_midi_output(page)
+        wait_until(page, f"async () => (await ({RAW_DRAFT})()).includes('\"m\":')", "the example in the draft")
+        start = page.evaluate(RAW_DRAFT)
+        open_view(page, "voice2")
+        page.evaluate("window.__midiSent.length = 0")
+        page.click("#gvoice2create")
+        expect(page.locator("#gvoice2try")).to_be_visible()
+        page.wait_for_function(f"{VOICE2_ONS} > 0", timeout=10_000)
+        # Done leaves the view: the trial ends and stops, in words, and nothing was written.
+        page.click("#gviewdone")
+        expect(page.locator("#gstatus")).to_have_text("Harmony line not kept")
+        assert page.evaluate("document.getElementById('timeline').dataset.t") == ""
+        page.evaluate("window.__midiSent.length = 0")
+        page.click("#gplay")
+        page.wait_for_function(f"{MELODY_ONS} >= 3", timeout=10_000)
+        page.click("#gstop")
+        assert page.evaluate(VOICE2_ONS) == 0, "Your song plays the song as it is, with no second voice"
+        assert page.evaluate(RAW_DRAFT) == start
+        open_view(page, "voice2")
+        expect(page.locator("#gvoice2try")).to_be_hidden()
+        expect(page.locator("#gvoice2state")).to_have_text("Not added")
+        # Another view from the jump menu ends it as well.
+        page.click("#gvoice2create")
+        expect(page.locator("#gvoice2try")).to_be_visible()
+        page.select_option("#gviewjump", "chords")
+        expect(page.locator('.gview[data-view="chords"]')).to_be_visible()
+        expect(page.locator("#gstatus")).to_have_text("Harmony line not kept")
+        open_view(page, "voice2")
+        expect(page.locator("#gvoice2try")).to_be_hidden()
+        assert page.evaluate(RAW_DRAFT) == start
