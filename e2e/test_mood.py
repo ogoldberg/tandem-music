@@ -290,6 +290,43 @@ def test_make_it_feel_does_not_repeat_the_models_account_of_an_action_the_server
     assert "transposed" not in narration
 
 
+def test_make_it_feel_does_not_repeat_the_models_account_of_a_feeling_the_studio_refused(studio, tmp_path):
+    """The server keeps the model's feeling, but the studio cannot make it on this song: seventh chords on every beat of
+    400 notes are 1600 chord notes, more than the chat holds. The model's words say it was done; they are not shown or
+    remembered, the reason is, and the words are then read here."""
+    import tandem_backend as server
+    page = studio
+    notes = [{"m": 60 + i % 5, "t": round(i * 0.6, 3), "d": 0.6} for i in range(400)]
+    project = tmp_path / "long.json"
+    project.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
+                                   "notes": notes, "drums": []}))
+    page.set_input_files("#projectfile", str(project))
+    expect(page.locator("#status")).to_have_text("Project opened")
+    show_part(page, "song")
+    claim = "I put joyful seventh chords on every beat."
+    sent = connect_ai(page, server, lambda req: json.dumps(
+        {"reply": claim, "actions": [{"type": "set_feel", "feeling": "joyful", "chords": "seventh", "beat": "none"}]}
+        if req.message.startswith("Make the song feel like this:") else {"reply": "Tell me more.", "actions": []}
+    ))
+
+    feel(page, "calm and peaceful")
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "calm")
+    expect(page.locator("#feelinfo")).to_contain_text("Tandem heard “calm” and “peaceful”: calm.")
+    chat = page.locator("#chat")
+    expect(chat).not_to_contain_text("I put joyful")
+    expect(chat).to_contain_text("AI chose joyful, but that could not be made on this song")
+    expect(chat).to_contain_text("The chords would have 1600 notes")
+    after = saved(page, tmp_path)
+    assert after["notes"] == notes and after["instrument"] == "flute"
+
+    page.fill("#prompt", "less busy")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#chat .bubble").last).to_have_text("Tell me more.")
+    history = [m.model_dump() for m in sent[1][0].history]
+    assert history[-1]["role"] == "assistant" and history[-1]["content"].startswith("Tandem\u2019s AI chose joyful, but")
+    assert not any("I put joyful" in m["content"] for m in history)
+
+
 def wait_held(page, held):
     # The request has been seen, but the route's handler lists its release only once it has run (the readiness
     # handler fetches the real config first): wait for it instead of reading an empty list.
