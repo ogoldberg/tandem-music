@@ -67,6 +67,10 @@ test("errors are named by kind", () => {
 test("tempo is right within 4%, or named double, half or 3:2", () => {
   assert.equal(tempoVerdict(100, 103), "right");
   assert.equal(tempoVerdict(100, 105), "wrong");
+  // 4% itself is right, either side and at double and half; a little more is not.
+  assert.deepEqual([96, 104, 208, 192, 48, 52].map(bpm => tempoVerdict(100, bpm)), ["right", "right", "double", "double", "half", "half"]);
+  assert.deepEqual([95.9, 104.1].map(bpm => tempoVerdict(100, bpm)), ["wrong", "wrong"]);
+  assert.equal(tempoVerdict(87, 87 * 1.04), "right");
   assert.equal(tempoVerdict(100, 200), "double");
   assert.equal(tempoVerdict(100, 50), "half");
   assert.equal(tempoVerdict(100, 150), "3:2");
@@ -120,7 +124,7 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
 
 // The command itself, over a folder of clips whose model output is empty (no frames): which takes it reads.
 {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync } = await import("node:fs");
   const { spawnSync } = await import("node:child_process");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -202,7 +206,7 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
       const again = bench("--against", "before");
       assert.equal(again.status, 0, again.stderr);
       assert.doesNotMatch(again.stdout, /^hum-check.*\([+-]\d/m);
-      assert.match(again.stdout, /no change is shown for hum-check, hum-\*: not the same clips, recordings and truth as in "before"/);
+      assert.match(again.stdout, /no change is shown for hum-check, hum-\*: not the same clips, recordings, model output and truth as in "before"/);
       // The recording made again while the model output is the old one's: refused by name.
       writeFileSync(join(out, "clips", "a.truth.json"), truth(60));
       writeFileSync(join(out, "clips", "a.wav"), other);
@@ -220,20 +224,66 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
     });
   });
 
+  test("the benchmark prints no change for a recording it cannot name, or for another model output", async () => {
+    const { createHash } = await import("node:crypto");
+    const { rmSync: remove } = await import("node:fs");
+    const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const held = /no change is shown for hum-check, hum-\*/, delta = /^hum-check.*\([+-]\d/m;
+    // No WAV beside it and an output that does not name one: scored, but never compared, also with itself.
+    inFolder([["a", "hum-check", true, { frames, data }]], (bench, out) => {
+      assert.equal(bench("--save", "before").status, 0);
+      const same = bench("--against", "before");
+      assert.equal(same.status, 0, same.stderr);
+      assert.match(same.stdout, held);
+      // The output of a silent take under the same name and truth is not a 100-point change in the code.
+      writeFileSync(join(out, "model", "a.f32"), Buffer.alloc(data.byteLength));
+      const other = bench("--against", "before");
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, delta);
+      assert.match(other.stdout, held);
+      // Something that is not a SHA-256 names no recording.
+      writeFileSync(join(out, "model", "a.json"), JSON.stringify({ frames, duration: 1.16, wav: "the first take" }));
+      assert.equal(bench("--save", "named").status, 0);
+      assert.match(bench("--against", "named").stdout, held);
+    });
+    // The recording is named but the WAV is gone, and the output under its name is another one: no change shown.
+    const wav = Buffer.from("RIFF one take");
+    inFolder([["a", "hum-check", true, { frames, data, wav: sha(wav) }]], (bench, out) => {
+      writeFileSync(join(out, "clips", "a.wav"), wav);
+      assert.equal(bench("--save", "before").status, 0);
+      remove(join(out, "clips", "a.wav"));
+      assert.doesNotMatch(bench("--against", "before").stdout, /no change is shown/);
+      writeFileSync(join(out, "model", "a.f32"), Buffer.alloc(data.byteLength));
+      const other = bench("--against", "before");
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, delta);
+      assert.match(other.stdout, held);
+    });
+  });
+
   test("the benchmark prints a change only for a set with the same clips as the saved run", () => {
     // One clip the model reads its note in, one it reads nothing in: other clips, not a change in the code.
     const frames = 100, data = new Float32Array(frames * 440);
     for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
-    const clips = [["a", "hum-a", true, { frames, data }], ["b", "hum-b"], ["c", "csd-dev"]];
-    inFolder(clips, bench => {
+    const wav = "0".repeat(64);
+    const clips = [["a", "hum-a", true, { frames, data, wav }], ["b", "hum-b", true, { ...SILENT, wav }], ["c", "csd-dev", true, { ...SILENT, wav }]];
+    inFolder(clips, (bench, out) => {
       assert.equal(bench("--sets", "hum-a,csd-dev", "--save", "before").status, 0);
       const other = bench("--sets", "hum-b,csd-dev", "--against", "before");
       assert.equal(other.status, 0, other.stderr);
       assert.doesNotMatch(other.stdout, /^hum-\*.*\([+-]\d/m);
-      assert.match(other.stdout, /no change is shown for hum-b, hum-\*: not the same clips, recordings and truth as in "before"/);
+      assert.match(other.stdout, /no change is shown for hum-b, hum-\*: not the same clips, recordings, model output and truth as in "before"/);
       // The same clips again: nothing is held back.
       const same = bench("--sets", "hum-a,csd-dev", "--against", "before");
       assert.doesNotMatch(same.stdout, /no change is shown/);
+      // The same recording, model output and truth under another clip id: the name alone makes it another clip.
+      for (const [dir, ext] of [["clips", ".truth.json"], ["model", ".json"], ["model", ".f32"]]) renameSync(join(out, dir, "a" + ext), join(out, dir, "z" + ext));
+      const renamed = bench("--sets", "hum-a,csd-dev", "--against", "before");
+      assert.equal(renamed.status, 0, renamed.stderr);
+      assert.match(renamed.stdout, /no change is shown for hum-a, hum-\*/);
+      assert.doesNotMatch(renamed.stdout, /no change is shown for[^:]*csd-dev/);
     });
   });
 

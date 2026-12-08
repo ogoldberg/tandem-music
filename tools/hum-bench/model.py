@@ -12,6 +12,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import pathlib
 import socket
@@ -56,14 +57,32 @@ def wav_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+ROW_FLOATS = 264 + 88 + 88
+FRAMES_A_SECOND = 22050 / 256
+
+
+def is_whole(info, size):
+    """Whether a model output of `size` bytes is what its .json says, by bench.mjs loadModel's own rules: `frames` rows
+    of ROW_FLOATS 32-bit floats, a length in time, and about that length's number of frames."""
+    frames, seconds = info.get("frames"), info.get("duration")
+    if type(frames) is not int or frames < 1 or size != frames * ROW_FLOATS * 4:
+        return False
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+        return False
+    expected = seconds * FRAMES_A_SECOND
+    return abs(frames - expected) <= 4 + 0.03 * expected
+
+
 def is_current(clips, model, name):
-    """Whether <model>/<name>.f32 and .json are there and were made from the WAV now in <clips>."""
+    """Whether <model>/<name>.f32 and .json are there, whole, and were made from the WAV now in <clips>: an output
+    bench.mjs would refuse (and say to run the model again) is run again."""
     info, data = model / f"{name}.json", model / f"{name}.f32"
     if not (info.exists() and data.exists()):
         return False
     try:
-        return json.loads(info.read_text()).get("wav") == wav_hash(clips / f"{name}.wav")
-    except (ValueError, AttributeError):
+        read = json.loads(info.read_text())
+        return read.get("wav") == wav_hash(clips / f"{name}.wav") and is_whole(read, data.stat().st_size)
+    except (ValueError, AttributeError, OverflowError):
         return False
 
 
