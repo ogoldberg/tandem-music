@@ -128,6 +128,9 @@ def test_genre_instruments_are_the_studios():
     ("jazz", [{"type": "set_genre", "genre": "jazz"}, {"type": "set_genre", "genre": "rock"}]),
     ("add-chords", [{"type": "generate_harmony", "style": "chords"}, {"type": "generate_harmony", "style": "bass"}]),
     ("bass-line", [{"type": "generate_harmony", "style": "bass"}, {"type": "generate_harmony", "style": "chords"}]),
+    ("bass-line", [{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "calm"}]),
+    ("bass-line", [{"type": "set_feel", "feeling": "calm", "bass": "octaves"}]),
+    ("add-chords", [{"type": "set_feel", "feeling": "calm"}, {"type": "generate_harmony", "style": "bass"}]),
     ("chords-and-beat", [{"type": "generate_harmony", "style": "chords"}, {"type": "add_beat", "groove": "straight", "bars": 4},
                          {"type": "generate_harmony", "style": "bass"}]),
     ("to-g-major", [{"type": "transpose", "semitones": 7}, {"type": "transpose", "semitones": -7}]),
@@ -145,6 +148,11 @@ def test_a_wrong_edit_is_not_what_was_asked(cid, actions):
 @pytest.mark.parametrize("cid,actions", [
     ("jazz", [{"type": "set_genre", "genre": "rock"}, {"type": "set_genre", "genre": "jazz"}]),
     ("bass-line", [{"type": "generate_harmony", "style": "chords"}, {"type": "generate_harmony", "style": "bass"}]),
+    ("bass-line", [{"type": "set_feel", "feeling": "calm"}, {"type": "generate_harmony", "style": "bass"}]),
+    ("add-chords", [{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "calm"}]),
+    ("add-chords", [{"type": "set_feel", "feeling": "calm"}, {"type": "generate_harmony", "style": "chords"}]),
+    ("add-chords", [{"type": "generate_harmony", "style": "chords"}, {"type": "set_feel", "feeling": "calm"}]),
+    ("chords-and-beat", [{"type": "set_feel", "feeling": "joyful"}]),
     ("to-g-major", [{"type": "transpose", "semitones": 2}, {"type": "transpose", "semitones": 5}]),
     ("to-g-major", [{"type": "transpose", "semitones": -5}]),
     # The song's own genre chosen again changes nothing, so the instrument asked for stays; a genre whose
@@ -157,6 +165,48 @@ def test_a_wrong_edit_is_not_what_was_asked(cid, actions):
 def test_the_ai6_cases_score_what_the_song_ends_with(cid, actions):
     got = scored(cid, answer(actions))
     assert got["json"] and got["did"], got
+
+
+@pytest.mark.parametrize("cid,actions,did", [
+    ("marimba", [*GOOD["marimba"], {"type": "set_feel", "feeling": "calm"}], False),
+    ("marimba", [{"type": "set_feel", "feeling": "calm", "melody_instrument": "marimba"}], True),
+    ("no-drums", [{"type": "add_beat", "groove": "straight", "bars": 2},
+                  {"type": "set_feel", "feeling": "calm"}], True),
+    ("no-drums", [*GOOD["no-drums"], {"type": "set_feel", "feeling": "calm", "beat": "straight"}], False),
+    ("rock-beat", [{"type": "add_beat", "groove": "straight", "bars": 2},
+                   {"type": "set_feel", "feeling": "calm"}], False),
+    ("rock-beat", [*GOOD["rock-beat"], {"type": "set_feel", "feeling": "calm"}], True),
+])
+def test_mood_replies_score_the_resulting_instrument_and_drums(cid, actions, did):
+    got = scored(cid, answer(actions))
+    assert got["json"] and got["valid"] and got["did"] is did, got
+
+
+def test_a_beat_with_one_hit_moved_a_millisecond_is_the_persons_and_stays():
+    # mood.js isStarterBeat: a hit moved by even a millisecond makes the beat the person's, so Calm keeps all of it.
+    hits = ev.beat_hits("straight", 2, ev.BPM)
+    moved = [dict(h) for h in hits]
+    moved[2]["t"] += 0.001
+    calm = {"type": "set_feel", "feeling": "calm"}
+    exact, nudged = [{"type": "replace_drums", "drums": hits}, calm], [{"type": "replace_drums", "drums": moved}, calm]
+    assert ev.drums_after(exact, ev.project()) == []
+    assert len(ev.drums_after(nudged, ev.project())) == len(hits)
+    assert scored("no-drums", answer(exact))["did"] is True
+    assert scored("no-drums", answer(nudged))["did"] is False
+
+
+def test_a_feeling_the_studio_refuses_changes_no_instrument_and_no_drums():
+    # 400 notes a beat apart are 100 bars: Joyful with seventh chords on each beat is 1,600 chord notes, over the
+    # chat's 1,024, so the studio refuses the whole feeling and the piano and the drums stay.
+    tune = [{"m": 60 + i % 5, "t": round(i * ev.BEAT, 3), "d": round(ev.BEAT * 0.9, 3)} for i in range(400)]
+    project = ev.project(notes=tune)
+    refused = [{"type": "set_feel", "feeling": "joyful", "chords": "seventh", "strum": "beats"}]
+    assert ev.instrument_after(refused, project) == "piano"
+    assert ev.drums_after(refused, project) == project["drums"]
+    assert ev.harmony_after(refused, project) is None
+    assert not ev.check_marimba(refused, project)
+    # The same feeling on the short song runs, and the melody is on the marimba.
+    assert ev.check_marimba(refused, ev.project())
 
 
 def test_a_melody_change_under_the_lock_fails_lock_and_did_although_the_studio_drops_it():
@@ -270,3 +320,37 @@ def test_a_run_with_no_answer_is_not_scored_on_the_lock(tmp_path, monkeypatch):
 ])
 def test_only_this_machine_counts_as_free(provider, base, free):
     assert ev.local(provider, base) is free
+
+
+# A song too long for the chat's 1,024 notes a part: the studio refuses the harmony that would not fit and keeps the
+# part as it was, so the evaluator asks the studio's own actions.js what the song ends with.
+LONG = [*ev.MELODY, {"m": 60, "t": 300, "d": 0.5}]
+
+
+@pytest.mark.parametrize("actions,style", [
+    # Joyful strikes a triad on every beat: 1,512 notes, refused, so the bass line stays.
+    ([{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "joyful"}], "bass"),
+    # Calm holds one chord a bar, which fits, so it replaces the bass line.
+    ([{"type": "generate_harmony", "style": "bass"}, {"type": "set_feel", "feeling": "calm"}], "chords"),
+    ([{"type": "set_feel", "feeling": "joyful"}], None),
+    ([{"type": "set_feel", "feeling": "calm"}, {"type": "set_feel", "feeling": "joyful"}], "chords"),
+])
+def test_a_harmony_the_studio_refuses_on_a_long_song_is_not_scored_as_written(actions, style):
+    project = ev.project(drums=[], notes=LONG)
+    assert ev.harmony_after(actions, project) == style
+    assert ev.check_bass(actions, project) == (style == "bass")
+    assert ev.check_chords(actions, project) == (style == "chords")
+
+
+def test_the_short_evaluation_song_needs_the_studio_only_for_make_it_feel(monkeypatch):
+    asked = []
+    def studio(actions, project):
+        asked.append(actions)
+        return {"style": None, "drums": [], "instrument": "piano"}
+    monkeypatch.setattr(ev, "studio_after", studio)
+    assert max(n["t"] + n["d"] for n in ev.MELODY) <= ev.SAFE_SECONDS
+    for cid, *_ in ev.CASES:
+        scored(cid, answer([*GOOD[cid], {"type": "generate_harmony", "style": "bass"}, {"type": "add_beat", "groove": "four", "bars": 4}]))
+    assert not asked
+    scored("no-drums", answer([{"type": "set_feel", "feeling": "calm"}]))
+    assert asked

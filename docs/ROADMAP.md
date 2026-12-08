@@ -20,6 +20,7 @@ Last reviewed: 2026-11-13. This is a prioritized working plan, not a delivery pr
 | Implemented from source, needs QA | Mac app | The same studio in a native window with its own local backend (DESK.1, `python -m tandem_desktop`); no hosted limits (DESK.2) and projects as folders of files (DESK.3) implemented, needing the same QA; your own AI key in the Keychain (AI.4) implemented, needing a real-key check; next: a signed app (DESK.4), ADR-012 |
 | Implemented, needs listening QA | Sampled instruments | Recorded General MIDI samples for melody, harmony and drums in playback and WAV export, with the oscillator voices as a fallback (SND.1); not yet judged by ear on real speakers |
 | Implemented from source, needs QA | Local AI audio models | Voice separation (Demucs), a backing band that follows the melody (MusicGen-Melody) and the voice played as an instrument (RAVE) in the Mac app, implemented (SEP.1, GEN.2, TIMBRE.1; checked on fixtures, by ear pending) on the runtime that downloads, verifies and runs models (MODEL.1) |
+| Implemented, needs listening QA | Make it feel | A feeling said in the person's own words shapes the chords, the sounds and the beat around the tune, chosen and shaped by the connected AI model through the chat action `set_feel`, the studio writing every note (MOOD.2), and read from a word list on the device when no model is connected (MOOD.1); whether each feeling sounds like its name is not yet judged by ear, and no real model has been scored on it (MOOD.3) |
 | Planned | Music generation | Capability-specific adapters for externally hosted or self-hosted audio models |
 | Planned | Conversational speech | Spoken chat and audio intent alongside text |
 | Implemented, needs device QA | Local-first storage | No accounts (ADR-011): the draft, versions and recordings in IndexedDB/OPFS (STORE.2a); in the Mac app projects are plain files (DESK.3); the browser folder and bucket options are parked |
@@ -721,6 +722,65 @@ Asked for by the operator on 2026-11-18 ("find ways to improve the UI/UX, existi
   - The request spoken into the same record button before the hum: speech is turned into text on the device (SPEECH.1), and the sung part is told apart from the spoken part, so one recording carries "add a guitar line that goes like this" and the line.
   - **Acceptance:** e2e test with a recorded fixture of speech then humming gives the request text and the line's notes.
 
+### 9f. Make it feel (operator idea, 2026-12-07)
+The person describes the emotion they want the song to evoke, and Tandem helps the music do that. Their idea stays central: a feeling shapes what Tandem makes around the tune, never the tune.
+- [x] **MOOD.1** Say how it should feel, in your own words
+  - Done: `mood.js` and the Make it feel group (`#feelgroup`) in the Ask Tandem panel and the guided Feel view, first in Add to it (docs/ARCHITECTURE.md, Make it feel). Ten feelings (joyful, hopeful, calm, tender, bittersweet, sad, tense, angry, dreamy, triumphant), each named by a list of words; the description is read on the device, with no AI and nothing sent. A feeling is one edit: the chords generated again in its way in the song's key (a sad feeling over a major tune leans to the minor chords), the melody's and chords' instruments, a starter beat or none (only over no drums or Tandem's own starter beat), the drums' level and the room on the voice. The melody's notes, the speed, the recordings and a beat the person made never change; a speed outside the feeling's usual range is said, not changed. What was heard and what was done are said line by line. No project field. `tests/mood.test.mjs`, `tests/test_api.py`, `e2e/test_mood.py`, `e2e/test_guided.py`.
+  - Open: decisions taken without the operator, to confirm or change: the ten feelings and their word lists; that the speed is never changed; that the feeling is not kept in the project (Generate afterwards uses the genre again); that a feeling replaces chords changed by hand (one Undo away).
+- [x] **MOOD.2** The AI model chooses and shapes the feeling (operator, 2026-12-07: "it makes more sense to put ai in the loop")
+  - Done: with a model connected, Make it feel sends the description to the chat and the model answers with `set_feel {feeling, optional chords, strum, melody_instrument, chords_instrument, beat, drums_level, room}`; Make it feel applies only the first valid `set_feel` in one edit on the song that started the request. The studio shows the model's reason and the report when all actions apply, and reports what ran when it drops actions. It restores the feeling context with Undo, Redo and Put it back, and sends it with every chat request (`feel`, the prompt's `Feel:` line) so follow-ups in the chat ("darker") shape it again. The word list is the fallback without a model, on a failed request or when the reply applies no feeling (ADR-019; docs/ARCHITECTURE.md, Make it feel). Tests: `tests/mood.test.mjs`, `tests/actions.test.mjs`, `tests/test_actions.py`, `e2e/test_mood.py` with a canned model reply.
+  - Open: no real model has been run on it; chat-eval cases for descriptions without listed words are not written (MOOD.3 covers the listening).
+  - Open: a starter beat is known as Tandem's only by matching what `grooveHits` writes at the project's tempo, and across a tempo change only inside one reply (`applyActions`). After a new speed as an edit of its own the starter beat reads as the person's, so a later feeling with no drums leaves it. Carry the starter beat's identity across edits.
+  - Open: a chat reply with two `set_feel` actions, the first made and the second refused (seventh chords on each beat of a 400-note tune pass the 1,024-note limit), shows and remembers the model's own reply, which says the second was made, beside the line "Tandem could not do set_feel" with the reason. The reply is replaced by what happened only when no feeling in it was made (`askTandem`'s `refused`). Build the summary from the made and the refused feelings whenever one is refused, with an e2e test of a reply with both (PR #181's Codex review at 7d921ed).
+  - Open: `tools/chat-eval/chat_eval.py` applies a reply one action a call, the studio applies the reply in one `applyActions` call, so a reply with a new speed and then a feeling is scored on a different song (the starter beat above). Score the batch the studio applies.
+- [ ] **MOOD.3** *(HUMAN)* Listen: does each feeling sound like its name?
+  - On three real songs (a major tune, a minor tune, a beatboxed one), choose each feeling and judge by ear; record which need their chords, instruments or beat changed. Until then the feature is implemented, not verified.
+- [ ] **MOOD.4** A feeling for one section
+  - **Depends:** SONG.1, MOOD.3
+  - With a section chosen (Song shape), the feeling shapes only that section's chords and beat, so a verse can be tender and the chorus triumphant.
+  - **Acceptance:** Node tests that nothing outside the section changes; an e2e test.
+- [ ] **MOOD.5** Score real models on choosing a feeling
+  - **Depends:** MOOD.2, AI.1 or AI.4
+  - MOOD.2 was tested only with canned replies. Add `tools/chat-eval` cases: descriptions with no listed word ("the last day of school", "a Sunday with nobody home"), a follow-up with the `Feel:` line ("darker", "less busy"), and requests that must not use `set_feel`; score that the feeling is a sensible one, the shape is valid, and the melody and tempo are left alone. Record the results in docs/TESTING.md.
+  - **Acceptance:** `tests/test_chat_eval.py` covers the new cases with a mocked model; a results table for at least one real model.
+- [ ] **MOOD.6** Reading the words without a model: what the 2026-12-07 review left
+  - From the independent review of PR #181 (P3s, not fixed): a negation reaches only two words ("I don't want it sad" and "not at all sad" read as sad); a verb of wanting counts as a feeling ("I'd love a sad song" reads as bittersweet). The model path does not have these two.
+  - **Acceptance:** Node tests for each reading.
+- [ ] **MOOD.7** Check the tablet layout with the Make it feel group in the Ask Tandem panel
+  - On 2026-12-07 a local full e2e run failed `e2e/test_studio_layout.py::test_at_tablet_width_the_shortcuts_fold_so_the_tracks_show` (a panel ended 12 px below the 768 px height) while CI passed it on the same commits. The local Chromium was a different build from the one the tests pin, so it may be the environment; not confirmed.
+  - **Acceptance:** the test passes on a second machine with the pinned Chromium, or the layout is fixed.
+
+### 9g. The band room: a long conversation in words and sounds (operator idea, 2026-12-07)
+"Imagine how a group of musicians makes a song together and communicates about what they want in the studio. It's all verbal with mouth sounds or instrumental examples. Our users should be able to have long running exchanges with the AI like that." Design: `docs/design/tandem-band-room.md` (a proposal; nothing is built, and of its five "Decisions for the operator", the first is decided: an example's clip may go to the model, opt-in; the rest are open). Order: JAM.1 and JAM.2 first, then JAM.3, JAM.4, JAM.5 and JAM.6, JAM.7 after SPEECH.1, JAM.8 alongside.
+- [ ] **JAM.1** The conversation belongs to the song
+  - **Depends:** AI.7
+  - The chat is kept with the song (on the device beside the draft, with each version, `conversation.json` in the Tandem file and folder; not in the project). Each request carries the last turns and session notes the model keeps up to date (at most 12 lines of 160 characters, validated like actions, visible and editable). MOOD.2's `Feel:` line is the first small case.
+  - **Acceptance:** API tests for the notes' validation with a mocked provider; a Node test that the request stays under the body cap over a long history; an e2e test that the chat and notes survive a reload, a version and a saved file.
+- [ ] **JAM.2** A reply is a proposal you hear first
+  - **Depends:** JAM.1
+  - A reply's actions run on a copy; the chat shows Hear it (through `playback({src})`), Keep it (the one edit) and Not that. A setting keeps today's apply-then-Undo. Needs an ADR.
+  - **Acceptance:** e2e test that nothing changes until Keep it, that Keep it is one Undo, and that Not that leaves the song byte for byte.
+- [ ] **JAM.3** Point at it
+  - **Depends:** JAM.1
+  - Every request carries `where` (the playhead's bar, the looped stretch, the chosen block, the selected notes, the open view), and actions that take a place accept a bar range.
+  - **Acceptance:** API test for the field; an e2e test that "here" with a loop marked changes only that stretch.
+- [ ] **JAM.4** Say it with a sound
+  - **Depends:** JAM.2, CHAT.1, CHAT.2
+  - A microphone button in the chat records an example lined up with the song; it is read on the device (a pitched line as notes, a beatbox as hits, a MIDI keyboard directly) and sent as `example` in bars and beats. Operator decision, 2026-12-07 (design, decision 1): when the connected model accepts audio and the person has agreed, the example's short clip goes to the model as well, so it hears the character of the sound; with a text-only model or without agreement, notes only. The take and the song's recordings are never sent. Needs an ADR (it amends "recordings never leave the device" for these clips), an audio part in `invoke_llm` per provider, a capability flag in `/api/config`, a clip size cap under the 4.5 MB body limit, and the privacy lines updated.
+  - **Acceptance:** e2e test with recorded fixtures of a hummed bass line and a beatboxed groove giving the request's `example` and a proposal that uses it; API tests with mocked providers that the clip is sent only with agreement and an audio-capable model, is refused over the cap, and that a text-only model gets the same request without it; an e2e test of the agreement prompt and the notes-only fallback.
+- [ ] **JAM.5** Two ways
+  - **Depends:** JAM.2
+  - The model may answer with up to three proposals, each with its own Hear it; one is kept, or none.
+- [ ] **JAM.6** Tandem asks back
+  - **Depends:** JAM.2
+  - A reply may be a question with two to four choices, each a tap sent as the next turn; a choice can carry a proposal.
+- [ ] **JAM.7** Talk and listen
+  - **Depends:** JAM.4, CHAT.3, SPEECH.1
+  - Hold to talk, with a hum inside the speech told apart from the words; replies can be spoken; with the song looping the exchange is hands-free.
+- [ ] **JAM.8** Prove it over a long session
+  - **Depends:** JAM.1
+  - `tools/chat-eval` scripted sessions of twenty to forty turns with examples, reactions and call-backs, scored on the song at the end, on whether the notes held what was decided, and on request size.
+
 ### 10. Later
 - [x] **ARR.1** Better arrangement: richer instruments, harmony, swing and phrase-aware editing
   - **Depends:** CI.2
@@ -764,4 +824,4 @@ Asked for by the operator on 2026-11-18 ("find ways to improve the UI/UX, existi
 - Added simple detected vocal target note +/- controls; VOX.3 replaced them with a visual pitch-contour editor.
 
 ## Decisions still open
-Default model for conversation (AI.5) and provider choice for generation; license audits for distribution; audio quality targets and sample library; monetization/hosting tier; whether Tandem will be distributed commercially, which decides the model weights it may ship (LIC.1). Decided in ADR-012: a native Mac app with its own local backend comes next, and a DAW plugin or a C++ audio engine such as Tracktion Engine is not planned. The account model, cloud storage and offline strategy were decided in ADR-011 (local-first, no accounts, the user's own storage and keys).
+Default model for conversation (AI.5) and provider choice for generation; license audits for distribution; audio quality targets and sample library; monetization/hosting tier; whether Tandem will be distributed commercially, which decides the model weights it may ship (LIC.1). Decided in ADR-012: a native Mac app with its own local backend comes next, and a DAW plugin or a C++ audio engine such as Tracktion Engine is not planned. Make it feel (MOOD.1, MOOD.2; listed under each task's Open line): the ten feelings and their word lists, that a feeling never changes the speed, that it is not kept in the project, that it replaces chords changed by hand, and that the model may set the drums' level and the voice's room (ADR-019). The band room (section 9g): the four decisions still open at the end of `docs/design/tandem-band-room.md` (proposals by default, where the conversation lives, what the session notes hold, the task names). The account model, cloud storage and offline strategy were decided in ADR-011 (local-first, no accounts, the user's own storage and keys).

@@ -31,15 +31,15 @@ test("UX.5: a step kept from before Your song (notes or song) opens Your song", 
   assert.equal(normalizeSettings({ step: "view" }).step, "sing");
 });
 
-test("UX.5, UX.7: the twelve change views, grouped, in the order Prev and Next walk them", () => {
-  assert.deepEqual(VIEWS.map(v => v.id), ["voice", "notes", "timing", "words", "chords", "voice2", "beat", "sound", "sections", "takes",
-    "practise", "ask"]);
-  assert.deepEqual(VIEWS.map(v => v.name), ["Voice", "Notes", "Timing", "Words", "Chords", "Second voice", "Beat", "Sound", "Song shape",
-    "Takes", "Practise", "Ask Tandem"]);
+test("UX.5, UX.7, MOOD.1: the thirteen change views, grouped, in the order Prev and Next walk them", () => {
+  assert.deepEqual(VIEWS.map(v => v.id), ["voice", "notes", "timing", "words", "feel", "chords", "voice2", "beat", "sound", "sections",
+    "takes", "practise", "ask"]);
+  assert.deepEqual(VIEWS.map(v => v.name), ["Voice", "Notes", "Timing", "Words", "Feel", "Chords", "Second voice", "Beat", "Sound",
+    "Song shape", "Takes", "Practise", "Ask Tandem"]);
   assert.deepEqual(VIEW_GROUPS.map(g => g.id), ["fix", "add", "more", "ask"]);
   const groups = VIEWS.map(v => v.group);
   // GROW.4: Song shape is in Add to it, after Sound.
-  assert.deepEqual(groups, ["fix", "fix", "fix", "fix", "add", "add", "add", "add", "add", "more", "more", "ask"]);
+  assert.deepEqual(groups, ["fix", "fix", "fix", "fix", "add", "add", "add", "add", "add", "add", "more", "more", "ask"]);
   assert.ok(VIEWS.every(v => ["voice", "both", "song"].includes(v.plays)));
   assert.deepEqual(VIEWS.filter(v => v.roll).map(v => v.id), ["notes", "timing", "words", "practise"]);
   assert.equal(VIEWS[0].plays, "voice");
@@ -51,7 +51,8 @@ test("UX.5, UX.7: the twelve change views, grouped, in the order Prev and Next w
   assert.equal(nextView("sound"), "sections");
   assert.equal(nextView("practise"), "ask");
   assert.equal(nextView("ask"), null);
-  assert.equal(previousView("chords"), "words");
+  assert.equal(previousView("chords"), "feel");
+  assert.equal(previousView("feel"), "words");
   assert.equal(nextView("nope"), null);
   // Walking Next from the first view visits every view once, and Prev walks back.
   const walk = [VIEWS[0].id];
@@ -75,7 +76,7 @@ test("UX.5: viewSummaries says each kind's state in plain words", () => {
   const empty = viewSummaries({ notes: [], drums: [], harmony: [], voice2: [], bpm: 100 });
   assert.deepEqual(empty, {
     voice: "Nothing recorded yet", notes: "No notes yet", timing: "100 beats a minute", words: "No words yet",
-    chords: "Not added", voice2: "Not added", beat: "Not added", sound: "No genre", sections: "Nothing yet",
+    feel: "Works best once there is a tune", chords: "Not added", voice2: "Not added", beat: "Not added", sound: "No genre", sections: "Nothing yet",
     takes: "Nothing recorded yet", practise: "Needs a tune first", ask: "Your melody is protected",
   });
   assert.deepEqual(Object.keys(empty), VIEWS.map(v => v.id), "one line per view, in VIEWS order");

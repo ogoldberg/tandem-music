@@ -17,7 +17,7 @@ def test_phone_views_with_more_open(browser, server_url):
     with guided_page(browser, server_url) as page:
         page.click("#gdemo")
         page.wait_for_function("document.querySelectorAll('#melodyroll .note').length > 0")
-        for view in ["voice", "notes", "timing", "chords", "voice2", "beat", "sound", "sections", "takes", "practise", "ask"]:
+        for view in ["voice", "notes", "timing", "feel", "chords", "voice2", "beat", "sound", "sections", "takes", "practise", "ask"]:
             open_view(page, view)
             if view in FOLDS:
                 page.click(FOLDS[view] + " > summary")
