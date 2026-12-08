@@ -139,18 +139,19 @@ def test_with_an_ai_model_connected_it_chooses_and_shapes_the_feeling_and_follow
     def model(req):
         if req.feel is None:
             # The unknown beat is left out by validation; the rest is the feeling.
-            return json.dumps({"reply": "A rainy Sunday with tea sounds wistful and close: bittersweet, with seventh chords.", "actions": [
+            return json.dumps({"reply": "The last day of school sounds glad and a little wistful: bittersweet, with seventh chords.", "actions": [
                 {"type": "set_feel", "feeling": "bittersweet", "chords_instrument": "organ", "room": 0.5, "beat": "cowbell"}]})
         return json.dumps({"reply": "Darker: no drums and more room.", "actions": [{"type": "set_feel", **{**req.feel.model_dump(exclude_none=True), "beat": "none", "room": 0.7}}]})
     sent = connect_ai(page, server, model)
 
-    # No listed word names a feeling here: the word list alone would find nothing.
-    feel(page, "a rainy Sunday with tea, nobody home")
+    # No listed word names a feeling here: the word list alone finds nothing, so only the AI can have chosen one.
+    assert page.evaluate("async text => (await import('/mood.js')).readMood(text)", "the last day of school") is None
+    feel(page, "the last day of school")
     expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "bittersweet")
-    expect(page.locator("#feelinfo")).to_contain_text("Tandem’s AI chose bittersweet, shaped for your words. A rainy Sunday with tea sounds wistful and close")
+    expect(page.locator("#feelinfo")).to_contain_text("Tandem’s AI chose bittersweet, shaped for your words. The last day of school sounds glad and a little wistful")
     expect(page.locator("#status")).to_have_text("Made it feel bittersweet. Play to hear it; Undo puts the song back as it was.")
     req, prompt = sent[0]
-    assert req.message == "Make the song feel like this: a rainy Sunday with tea, nobody home" and req.feel is None
+    assert req.message == "Make the song feel like this: the last day of school" and req.feel is None
     assert "Feel: " not in prompt
     lines = dict(report(page))
     assert lines["chords"] == "Chords in C major: seventh chords struck twice a bar, on organ"
