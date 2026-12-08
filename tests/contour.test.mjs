@@ -348,6 +348,10 @@ test("a strike too close to the last one does not make a note shorter than `minN
   const notes = sungNotes(line, loud, restruck(line, [0.5, 0.55, 1.0]));
   assert.equal(notes.length, 3);
   for (const n of notes) assert.ok(n.d >= 0.1, `a note of ${n.d} s`);
+  // The strike that counts is the first of the two: the later peak does not move the note's start or leave a gap.
+  close(notes[1].t, 0.5, 0.02);
+  close(notes[0].t + notes[0].d, notes[1].t, 0.02);
+  close(notes[2].t, 1.0, 0.03);
 });
 
 test("a slide into a struck note is left out of it: the note starts at the strike (HUM.1)", () => {

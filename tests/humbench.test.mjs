@@ -125,16 +125,18 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const bench = new URL("../tools/hum-bench/bench.mjs", import.meta.url).pathname;
-  // A clip is [name, set, modelled, model]: `model` is {frames, data} (a Float32Array), else an empty output.
+  // A clip is [name, set, modelled, model]: `model` is {frames, data (a Float32Array), duration (1.16 s unless given)},
+  // else the output for 1.16 s in which the model heard nothing.
+  const SILENT = { frames: 100, data: new Float32Array(100 * 440) };
   const inFolder = (clips, use) => {
     const out = mkdtempSync(join(tmpdir(), "humbench-"));
     try {
       mkdirSync(join(out, "clips")); mkdirSync(join(out, "model"));
-      for (const [name, set, modelled = true, model = { frames: 0, data: new Float32Array(0) }] of clips) {
+      for (const [name, set, modelled = true, model = SILENT] of clips) {
         writeFileSync(join(out, "clips", name + ".truth.json"), JSON.stringify({ set, bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }], score: [{ m: 60, at: 0, length: 4 }] }));
-        if (modelled) { writeFileSync(join(out, "model", name + ".json"), JSON.stringify({ frames: model.frames, duration: 1.16 })); writeFileSync(join(out, "model", name + ".f32"), Buffer.from(model.data.buffer)); }
+        if (modelled) { writeFileSync(join(out, "model", name + ".json"), JSON.stringify({ frames: model.frames, duration: "duration" in model ? model.duration : 1.16, ...(model.wav ? { wav: model.wav } : {}) })); writeFileSync(join(out, "model", name + ".f32"), Buffer.from(model.data.buffer)); }
       }
-      return use((...args) => spawnSync(process.execPath, [bench, "--out", out, ...args], { encoding: "utf8" }));
+      return use((...args) => spawnSync(process.execPath, [bench, "--out", out, ...args], { encoding: "utf8" }), out);
     } finally { rmSync(out, { recursive: true, force: true }); }
   };
   const run = (clips, args = []) => inFolder(clips, bench => bench(...args));
@@ -160,10 +162,62 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
     assert.notEqual(cut.status, 0);
     assert.match(cut.stderr, /^cut: the model output is 0 bytes/m);
     assert.doesNotMatch(cut.stdout, /csd-dev/);
-    const long = run([["long", "csd-dev", true, { frames: 1, data: new Float32Array(441) }]], ["--sets", "csd-dev"]);
+    const long = run([["long", "csd-dev", true, { frames: 100, data: new Float32Array(100 * 440 + 1) }]], ["--sets", "csd-dev"]);
     assert.notEqual(long.status, 0);
     assert.match(long.stderr, /^long: /m);
-    assert.equal(run([["exact", "csd-dev", true, { frames: 1, data: new Float32Array(440) }]], ["--sets", "csd-dev"]).status, 0);
+    assert.equal(run([["exact", "csd-dev", true, { frames: 100, data: new Float32Array(100 * 440) }]], ["--sets", "csd-dev"]).status, 0);
+  });
+
+  test("the benchmark refuses a model output whose length in time is missing or not its frames', by the clip's name", () => {
+    const data = new Float32Array(100 * 440);
+    for (const [duration, why] of [[null, "no length"], [0, "no length"], [-1, "no length"], ["1.16", "no length"], [30, "100 frames"], [0.2, "100 frames"]]) {
+      const r = run([["fine", "csd-dev"], ["odd", "csd-dev", true, { frames: 100, data, duration }]], ["--sets", "csd-dev"]);
+      assert.notEqual(r.status, 0, `duration ${duration} was scored`);
+      assert.match(r.stderr, /^odd: /m);
+      assert.ok(r.stderr.includes(why), r.stderr);
+      assert.doesNotMatch(r.stdout, /csd-dev/);
+    }
+    // No frames for audio that has a length is a run that kept nothing, not a silent take.
+    const none = run([["none", "csd-dev", true, { frames: 0, data: new Float32Array(0) }]], ["--sets", "csd-dev"]);
+    assert.notEqual(none.status, 0);
+    assert.match(none.stderr, /^none: /m);
+    // The model's own frame counts for real takes (a few short of 22,050 / 256 a second) pass.
+    for (const [frames, duration] of [[1325, 15.409083], [3444, 40.05275]])
+      assert.equal(run([["real", "csd-dev", true, { frames, data: new Float32Array(frames * 440), duration }]], ["--sets", "csd-dev"]).status, 0);
+  });
+
+  test("the benchmark prints no change for a clip whose truth or recording is not the saved run's", async () => {
+    const { createHash } = await import("node:crypto");
+    const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const truth = m => JSON.stringify({ set: "hum-check", bpm: 100, notes: [{ m, t: 0, d: 0.5 }], score: [{ m, at: 0, length: 4 }] });
+    const wav = Buffer.from("RIFF one take"), other = Buffer.from("RIFF another take");
+    inFolder([["a", "hum-check", true, { frames, data, wav: sha(wav) }]], (bench, out) => {
+      writeFileSync(join(out, "clips", "a.wav"), wav);
+      assert.equal(bench("--save", "before").status, 0);
+      assert.doesNotMatch(bench("--against", "before").stdout, /no change is shown/);
+      // The same id with another truth (the clip made again): not a change in the code.
+      writeFileSync(join(out, "clips", "a.truth.json"), truth(72));
+      const again = bench("--against", "before");
+      assert.equal(again.status, 0, again.stderr);
+      assert.doesNotMatch(again.stdout, /^hum-check.*\([+-]\d/m);
+      assert.match(again.stdout, /no change is shown for hum-check, hum-\*: not the same clips, recordings and truth as in "before"/);
+      // The recording made again while the model output is the old one's: refused by name.
+      writeFileSync(join(out, "clips", "a.truth.json"), truth(60));
+      writeFileSync(join(out, "clips", "a.wav"), other);
+      const stale = bench("--against", "before");
+      assert.notEqual(stale.status, 0);
+      assert.match(stale.stderr, /^a: the model output is of another recording/m);
+      // The model run on the new recording: scored, and still no change shown against the old one.
+      writeFileSync(join(out, "model", "a.json"), JSON.stringify({ frames, duration: 1.16, wav: sha(other) }));
+      const rerun = bench("--against", "before");
+      assert.equal(rerun.status, 0, rerun.stderr);
+      assert.match(rerun.stdout, /no change is shown for hum-check, hum-\*/);
+      // A model output that does not say which recording it is of, beside a recording: refused.
+      writeFileSync(join(out, "model", "a.json"), JSON.stringify({ frames, duration: 1.16 }));
+      assert.match(bench().stderr, /^a: the model output does not say which recording/m);
+    });
   });
 
   test("the benchmark prints a change only for a set with the same clips as the saved run", () => {
@@ -176,7 +230,7 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
       const other = bench("--sets", "hum-b,csd-dev", "--against", "before");
       assert.equal(other.status, 0, other.stderr);
       assert.doesNotMatch(other.stdout, /^hum-\*.*\([+-]\d/m);
-      assert.match(other.stdout, /no change is shown for hum-b, hum-\*: not the same clips as in "before"/);
+      assert.match(other.stdout, /no change is shown for hum-b, hum-\*: not the same clips, recordings and truth as in "before"/);
       // The same clips again: nothing is held back.
       const same = bench("--sets", "hum-a,csd-dev", "--against", "before");
       assert.doesNotMatch(same.stdout, /no change is shown/);

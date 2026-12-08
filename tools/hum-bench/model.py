@@ -5,10 +5,12 @@ outputs, so the rest of the pipeline (contour.js, groove.js, harmony.js, notatio
 
 Reads <out>/clips/*.wav; writes <out>/model/<clip>.f32 (little-endian float32: every frame's 264 contour
 bins, then every frame's 88 note activations, then every frame's 88 onset activations) and <clip>.json
-({frames, duration, seconds: the model's time}). A clip that already has both is skipped.
+({frames, duration, seconds: the model's time, wav: the WAV's SHA-256}). A clip that already has both is skipped
+while its WAV is the one they were made from: a clip made again under its name is run again.
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -18,7 +20,6 @@ import sys
 import time
 
 import httpx
-from playwright.sync_api import sync_playwright
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
@@ -51,6 +52,21 @@ def free_port():
         return s.getsockname()[1]
 
 
+def wav_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def is_current(clips, model, name):
+    """Whether <model>/<name>.f32 and .json are there and were made from the WAV now in <clips>."""
+    info, data = model / f"{name}.json", model / f"{name}.f32"
+    if not (info.exists() and data.exists()):
+        return False
+    try:
+        return json.loads(info.read_text()).get("wav") == wav_hash(clips / f"{name}.wav")
+    except (ValueError, AttributeError):
+        return False
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
@@ -60,10 +76,11 @@ def main():
     clips, model = root / "clips", root / "model"
     model.mkdir(parents=True, exist_ok=True)
     names = sorted(f.name[:-4] for f in clips.glob("*.wav") if f.name.startswith(args.only))
-    todo = [n for n in names if not ((model / f"{n}.f32").exists() and (model / f"{n}.json").exists())]
+    todo = [n for n in names if not is_current(clips, model, n)]
     print(f"{len(names)} clips, {len(todo)} to run", flush=True)
     if not todo:
         return
+    from playwright.sync_api import sync_playwright  # only needed to run the model: the tests read the cache rule
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TANDEM_", "VERCEL", "UPSTASH_"))}
     server = subprocess.Popen([sys.executable, "-m", "uvicorn", "tandem_backend:app", "--host", "127.0.0.1", "--port", str(port)],
@@ -83,9 +100,12 @@ def main():
                 status=200, body=(clips / route.request.url.split("/bench/", 1)[1]).read_bytes(), headers={"content-type": "audio/wav"}))
             page.goto(url + "/api/health")
             for name in todo:
+                digest = wav_hash(clips / f"{name}.wav")
                 r = page.evaluate(RUN, {"url": f"/bench/{name}.wav"})
+                # The .json names the recording: it is removed first and written last, so a run cut short leaves none.
+                (model / f"{name}.json").unlink(missing_ok=True)
                 (model / f"{name}.f32").write_bytes(base64.b64decode(r.pop("data")))
-                (model / f"{name}.json").write_text(json.dumps(r))
+                (model / f"{name}.json").write_text(json.dumps({**r, "wav": digest}))
                 print(f"{name}: {r['duration']:.1f} s of audio in {r['seconds']:.1f} s", flush=True)
             browser.close()
     finally:
