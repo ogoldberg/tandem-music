@@ -353,7 +353,7 @@ test("a hum whose notes are all before the first bar line but whose recording si
   for (const lengths of [{ voice: 20 }, { voice: 2.7985, "layer-a": 20 }]) {
     const idea = ideaBlock(p, { end: 20, tune: 2.514 });
     assert.equal(idea.bars, 8, "an 8-bar block");
-    const shapes = proposeShapes(p, { idea, key: KEY, lengths });
+    const shapes = proposeShapes(p, { idea, key: KEY, lengths, heard: lengths });
     assert.ok(shapes.length > 0, JSON.stringify(lengths));
   }
 });
@@ -363,5 +363,18 @@ test("a recording that runs on less than a beat past the bar line does not count
   const notes = [{ m: 57, t: 1.822, d: 0.226 }, { m: 67, t: 1.824, d: 0.69 }];
   const p = { bpm: 100, notes, drums: [], harmony: [], voice2: [], sections: [], placed: null };
   const idea = ideaBlock(p, { end: 2.7985, tune: 2.514 });
-  assert.throws(() => proposeShapes(p, { idea, key: KEY, lengths: { voice: 2.7985, band: 2.9 } }), /before the first bar/);
+  const lengths = { voice: 2.7985, band: 2.9 };
+  assert.throws(() => proposeShapes(p, { idea, key: KEY, lengths, heard: lengths }), /before the first bar/);
+});
+
+test("a muted take's silent tail past the bar line does not make the block the take's", () => {
+  // Review of #189 round 2: a hum's voice is muted by default and runs on past its last note until Stop. Heard or
+  // not, it is in lengths (Repeat carries its clips); only a recording the mix lets through counts.
+  const notes = [{ m: 57, t: 1.822, d: 0.226 }, { m: 67, t: 1.824, d: 0.69 }];
+  const p = { bpm: 100, notes, drums: [], harmony: [], voice2: [], sections: [], placed: null };
+  for (const seconds of [3.0, 3.4, 4.0]) {
+    const idea = ideaBlock(p, { end: seconds, tune: 2.514 });
+    assert.throws(() => proposeShapes(p, { idea, key: KEY, lengths: { voice: seconds } }), /before the first bar/, String(seconds));
+    assert.throws(() => proposeShapes(p, { idea, key: KEY, lengths: { voice: seconds }, heard: {} }), /before the first bar/, String(seconds));
+  }
 });
