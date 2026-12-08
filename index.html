@@ -110,7 +110,7 @@ function snap(){normalize();return JSON.stringify({project:{bpm:state.bpm,instru
 function restore(s){
   const x=JSON.parse(s),switched=x.songSerial!==songSerial;
   // Crossing songs invalidates pending chat, Make it feel, band, timbre and sung harmony jobs.
-  if(switched){songSerial=x.songSerial;projectEpoch++}
+  if(switched){songSerial=x.songSerial;projectEpoch++;feelFree()}
   clearSelection();selSection=-1;lineTry=null;drawnLine=null;Object.assign(state,x.project);vocalNotes=x.vocal?.notes??null;originalVocalNotes=x.vocal?.original??null;tuningKey=x.key??{tonic:0,scale:'chromatic'};const feel=x.feel??null;if(switched||JSON.stringify(feel)!==JSON.stringify(lastFeel)){const m=moodById(feel?.feeling);feelShow(m,m?.name??FEEL_INTRO,null)}lastFeel=feel;update();renderVocalNotes();syncComp()
 }
 // UX.5: the guided change view open (gview), and the views an edit was made in since the song was opened (the tiles' mark).
@@ -520,10 +520,13 @@ function makeFeel(m,words){let plan;try{plan=moodChanges(state,m.id,{key:menuKey
 // the feeling and shapes it; the studio makes the music either way. Without a model, when the chat cannot be reached or its
 // reply makes no feeling, the words are read here (readMood). A feeling's own button never asks the AI.
 // feelAsk counts the feelings made and asked for: a reply to an older request than the last one is not used.
-let feelBusy=false,feelAsk=0;
+// feelBusy is the request that holds the Make it feel control (0: none). Only that request frees it when it settles, and a
+// song opened or reached through history frees it at once (feelFree), so a new song never waits for the old song's answer.
+let feelBusy=0,feelAsk=0;
+function feelFree(){feelBusy=0;$('feelgo').disabled=false}
 async function aiReady(){try{const x=await(await request('/api/config')).json();return x.ai_ready===true&&(!x.requires_token||!!$('token').value.trim())}catch{return false}}
 function feelByWords(text){const r=readMood(text);if(!r){feelShow(null,'Tandem did not find a feeling it knows in those words. Try other words, or choose a feeling.',null);status('No feeling found in those words. Nothing changed.');return}makeFeel(r.mood,r.words)}
-$('feelgo').onclick=async()=>{const text=$('feeltext').value.trim();if(!text){status('Say how the song should feel first, or choose a feeling.');$('feeltext').focus();return}if(feelBusy)return;const epoch=projectEpoch,ask=++feelAsk,old=()=>epoch!==projectEpoch||ask!==feelAsk;feelBusy=true;$('feelgo').disabled=true;try{const ready=!chatTooLong(state)&&await aiReady();if(old())return;if(ready){feelShow(null,'Asking Tandem\u2019s AI how that should sound\u2026',null);status('Asking the AI\u2026');const done=await askTandem('Make the song feel like this: '+text,{feelOnly:true,stale:()=>ask!==feelAsk});if(old())return;const felt=done?.reports[0];if(felt){status('Made it feel '+moodById(felt.feeling).name.toLowerCase()+'. Play to hear it; Undo puts the song back as it was.');return}}feelByWords(text)}finally{feelBusy=false;$('feelgo').disabled=false}};
+$('feelgo').onclick=async()=>{const text=$('feeltext').value.trim();if(!text){status('Say how the song should feel first, or choose a feeling.');$('feeltext').focus();return}if(feelBusy)return;const epoch=projectEpoch,ask=++feelAsk,old=()=>epoch!==projectEpoch||ask!==feelAsk;feelBusy=ask;$('feelgo').disabled=true;try{const ready=!chatTooLong(state)&&await aiReady();if(old())return;if(ready){feelShow(null,'Asking Tandem\u2019s AI how that should sound\u2026',null);status('Asking the AI\u2026');const done=await askTandem('Make the song feel like this: '+text,{feelOnly:true,stale:()=>ask!==feelAsk});if(old())return;const felt=done?.reports[0];if(felt){status('Made it feel '+moodById(felt.feeling).name.toLowerCase()+'. Play to hear it; Undo puts the song back as it was.');return}}feelByWords(text)}finally{if(feelBusy===ask)feelFree()}};
 $('feeltext').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('feelgo').onclick()}};
 // How a beatbox is read into a groove: with a genre, the hits just transcribed are lined up to its grid and swing as an edit
 // of its own (Undo gives them as played), at a tempo found in the genre's range when there are no notes yet (a song's tempo is kept).
@@ -1560,7 +1563,7 @@ function linkParts(){const now=partsNow();if(!restoringAudio&&(now.length!==save
 // A band belongs to the project it was made for: after another project, idea or version is opened, a band still being
 // generated is not sent or not added (a model download carries on).
 const STALE_BAND='another project was opened meanwhile, so this band was not added to it.';
-function newProject(){songSerial=++projectEpoch;viewUsed.clear();dropTaps();ideaFit=false;lastFeel=null;feelShow(null,FEEL_INTRO,null);$('feeltext').value=''}
+function newProject(){songSerial=++projectEpoch;feelFree();viewUsed.clear();dropTaps();ideaFit=false;lastFeel=null;feelShow(null,FEEL_INTRO,null);$('feeltext').value=''}
 async function bandMelody(follows){
   if(follows==='melody'){
     const p=structuredClone(state);if(!p.notes.length)throw Error('there are no melody notes; transcribe or add some, or follow the recording.');
