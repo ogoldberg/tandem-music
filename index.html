@@ -1376,7 +1376,8 @@ async function askTandem(text,{feelOnly=false,stale=null}={}){
     if(reading)readingMessage(reading);
     // /api/chat takes a history entry of at most 3000 characters and a refused request remembers nothing, so a longer
     // turn would stop the chat: what is remembered is cut there, the reply (and a refusal's reason) first.
-    conversation.push({role:'user',content:text},{role:'assistant',content:[reply,...told,reading].filter(Boolean).join('\n').slice(0,CHAT_TURN_MAX)});
+    // The cut counts UTF-16 units, so half of a two-unit character left at the end is dropped: the server refuses it.
+    conversation.push({role:'user',content:text},{role:'assistant',content:[reply,...told,reading].filter(Boolean).join('\n').slice(0,CHAT_TURN_MAX).replace(/[\uD800-\uDBFF]$/,'')});
     status((changed?'Applied '+((actions||[]).length-problems.length)+' AI edit(s). Undo is available.':'The AI reply did not change the project.')+(problems.length?' '+problems.length+' could not be done; see the chat.':''));return {answer,reports,changed}
   }catch(err){
     if(epoch!==projectEpoch)return null;message('Could not contact the AI: '+err.message);status('AI request failed');if(/^HTTP 401\b/.test(err.message)){$('connection').open=true;if($('guide').hidden){message('Enter the access token under Connection (advanced), below the chat.');$('token').focus()}else message('Enter the access token under Connection (advanced): open Settings, choose Show every control, then pick Song; it is below the chat.')}return null

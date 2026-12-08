@@ -407,6 +407,39 @@ def test_a_reply_with_many_refused_actions_is_remembered_short_enough_to_send_ba
     assert remembered.startswith("Tandem\u2019s AI chose joyful, but") and "the chat can hold 1024 a part" in remembered
 
 
+def test_a_long_reply_is_cut_between_characters_so_the_next_message_is_still_answered(studio, tmp_path):
+    """A remembered turn is cut to 3000 UTF-16 units, and the cut can fall inside a character that takes two (a treble
+    clef, an emoji): the half left behind is dropped, since /api/chat refuses a history entry holding half a character
+    and every later message would fail."""
+    import tandem_backend as server
+    page = studio
+    long_song(page, tmp_path)
+    connect_ai(page, server, "")
+    sent, refused = [], []
+
+    def answer(route):
+        try:
+            req = server.ChatRequest.model_validate(json.loads(route.request.post_data))
+        except ValueError as err:
+            refused.append(str(err))
+            route.fulfill(status=200, body="refused")
+            return
+        sent.append(req)
+        route.fulfill(status=200, json={"reply": "x" + "\U0001d11e" * 1600 if len(sent) == 1 else "Tell me more.",
+                                        "actions": [], "dropped": 0})
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", answer)
+
+    page.fill("#prompt", "what is a clef")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#chat .bubble").last).to_contain_text("\U0001d11e")
+    page.fill("#prompt", "and then")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#chat .bubble").last).to_have_text("Tell me more.")
+    assert refused == []
+    assert sent[1].history[-1].content == "x" + "\U0001d11e" * 1499
+
+
 def test_a_refused_feeling_in_the_chat_keeps_the_melody_lock_note_and_does_not_claim_what_the_server_left_out(studio, tmp_path):
     """The reply also asked for a melody change the lock left out: the note about the lock is still shown and
     remembered, and the reply does not say the other changes were made."""
