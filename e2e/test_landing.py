@@ -25,7 +25,11 @@ def test_the_landing_page_loads_clean_and_fits(page, server_url, width, height):
         assert page.locator(f"section#{anchor} h2").count() == 1
     # what is coming is a section of its own, after what is built
     assert page.evaluate("document.getElementById('built').compareDocumentPosition(document.getElementById('coming')) & 4")
-    assert page.locator("#built").get_by_text("Make it feel").count() == 0
+    # Make it feel is in the app (MOOD.1, MOOD.2); Make it a song is in review, so it is only under what is coming
+    assert page.locator("#built").get_by_text("Make it feel").count() == 1
+    assert page.locator("#coming").get_by_text("Make it feel").count() == 0
+    assert page.locator("#built").get_by_text("Make it a song").count() == 0
+    assert page.locator("#coming").get_by_text("Make it a song").count() == 1
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     for action in ("#open-studio", "#open-capture"):
         box = page.locator(action).bounding_box()
