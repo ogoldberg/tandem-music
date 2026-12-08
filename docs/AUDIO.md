@@ -9,6 +9,35 @@ For beatboxing, the reader uses approximate energy peaks and spectral centroid t
 
 A recording is read as its live channels (REC.1, `recordings.js` `liveChannels`): a channel 60 dB or more below the loudest is left out before the take is played, transcribed, polished, tuned, separated or exported, and the rest are averaged where one channel is needed. The Mac app's WebKit recorder writes a one-sided microphone as 2-channel audio with the right side all zero; without this the take played in the left ear only and was analysed at half level. Real stereo and a take that is silent throughout keep every channel. While Basic Pitch transcribes, the page gets one task between the model's windows (a second or two of audio each), so it can draw the progress.
 
+## Hum to score (HUM.0 to HUM.2)
+`tools/hum-bench` (HUM.0, its README says how to run it) scores the path a hum takes to a written score: Transcribe's melody (`transcription.js` `melodyFromModel`), the tempo found with no count-in (`groove.js`), the key (`harmony.js` `detectKey`) and the melody as `notation.js` writes it after the guided flow's lining-up. The note measures are `mir_eval.transcription`'s: COn is a note whose onset is within 50 ms, COnP also has the pitch within half a semitone, COnPOff also the offset within the larger of 50 ms and 20% of the note; each is the F measure per clip, averaged over clips. "Written score" is the F of notes with the right start and pitch on the sixteenth grid against the tune's own score written the same way, with the take's true tempo (as after a count-in) and with the tempo found.
+
+Two changes were measured with it. HUM.1: a note sung again at the same pitch is a new note where it is struck (`contour.js` `sungNotes` `strike`: the model's onset output at that pitch peaks after the pitch's salience dipped); before it, repeated notes were written as one long note. HUM.2: the score is written from the song's first bar line (`bars.js` `fromBarLine`; in a take sung in free time that is the bar the tune itself starts on, with whole bars before it for whatever comes earlier), and a first note within a thirty-second of the beat is on the beat (one read after its beat is moved onto it, ending where it ended). "Before" below is the same code with the strike rule off (`--sung '{"strike":null}'`), so both columns have HUM.2's score writing.
+
+The clips: 66 synthetic hums (six public-domain tunes, each hummed in eleven ways) and 86 takes of real singing, the first 30 s of each English 4/4 take of the Children's Song Dataset (Choi et al. 2020, CC BY-NC-SA 4.0, research use only, never in this repository). Songs 1 to 20 (34 takes, `csd-dev`) and the hums were used while developing; the other 52 takes (`csd-test`) were held out and read once, on 2026-12-07, after the code was fixed. Do not tune on `csd-test` or run variants against it.
+
+| | Held out: `csd-test`, 52 takes | | `csd-dev`, 34 takes | | Synthetic hums, 66 | |
+|---|---|---|---|---|---|---|
+| | before | after | before | after | before | after |
+| COn | 61.7 | 66.9 | 57.3 | 71.7 | | |
+| COnP | 51.3 | 58.7 | 49.0 | 63.6 | 62.6 | 89.2 |
+| COnPOff | 30.2 | 37.9 | 24.3 | 41.0 | | |
+| Tempo right (within 4%) | 69.2% | 84.6% | 76.5% | 88.2% | 81.9% | 95.5% |
+| Key right | 92.3% | 92.3% | 97.1% | 94.1% | | 75.8% |
+| Written score, true tempo | 55.5 | 66.1 | 54.7 | 64.0 | 70.3 | 86.4 |
+| Written score, tempo found | 43.9 | 57.5 | | | | |
+
+Errors per 100 true notes on the held-out takes, before then after: merged with a neighbour 25.0 then 6.9, started early 8.3 then 3.2, started late 5.8 then 15.3, missed 6.0 then 9.2, a semitone off 4.1 then 3.9, another pitch 4.2 then 2.8; per 100 true notes, 4.2 then 6.7 transcribed notes were a split of one note and 3.1 then 2.8 were extra. On `csd-dev` after: merged 9.4 (29.2 before), split 8.7, late 7.8, missed 7.7, early 4.6, semitone 4.2.
+
+What got worse and what is weak:
+- Late notes rose on real singing (5.8 to 15.3 per 100 on the held-out takes) and missed notes rose (6.0 to 9.2): a struck note is placed at the strike, and some strikes are found late.
+- On `csd-dev` the written score with the true tempo was 66.8 with HUM.1 alone and is 64.0 with HUM.2: three takes get a wrong guess of where the bars start.
+- Key right fell on `csd-dev` by one take (97.1% to 94.1%).
+- Synthetic legato hums: COnP 32.1, 20 lower than before. Notes are found 50 to 80 ms after a glide starts, repeated notes are not struck again, and the bars are off in half the takes.
+- A synthetic take that sinks 70 cents: 27.6 semitone errors per 100 notes and the key is never right. A take sung flat throughout: 8.2 semitone errors per 100. The take's distance from concert pitch and its drift are not yet estimated before rounding to semitones.
+
+What these numbers do not show: the real takes are one trained singer singing words in a studio, not humming, not an untrained voice, not a phone's microphone in a room. The synthetic hums show how the code behaves on a known input, not how real humming is read. No real hum with known notes has been scored. The sung takes have no key of their own (theirs is the key their notes give). Chords are not scored. On the held-out takes the F measures after the changes are 58.7 with onset and pitch and 37.9 with the note's end as well: far from a clean transcription.
+
 ## Playback and export: sampled instruments
 The melody, harmony and drums play recorded General MIDI samples (`samples.js`, SND.1) rendered from the FluidR3_GM SoundFont (MIT license) and self-hosted in `vendor/gm-samples-1/`: mono 22,050 Hz MP3s, one root note every 3 semitones per instrument, dry (no reverb or chorus), velocity 100. The programs are piano 0 (Acoustic Grand Piano), marimba 12, strings 48 (String Ensemble 1), bass 33 (Electric Bass, finger), chip 80 (Lead 1, square), organ 16 (Drawbar Organ), guitar 24 (Acoustic Guitar, nylon) and flute 73; kick, snare and hat come from the SoundFont's standard drum kit. Sustained instruments (strings, chip, organ, flute) carry crossfaded loop points in `manifest.json` so a held note can last any length.
 - A note plays its nearest root sample, pitched by playback rate (at most 1 semitone from the root inside the range), at a per-instrument level (`LEVELS`), and fades over the voice's release time when the key is released. Decaying instruments (piano, marimba, bass, guitar) are rendered for 2-4 s, so a note held longer than its recording fades out over the release time and ends with it instead of stopping abruptly (a bass or low piano note can still be clearly audible at that point); sustained instruments loop instead. When a key is released close to the end of its recording, the release fade is shortened to finish by the recording's end, so the note is never cut mid-fade.

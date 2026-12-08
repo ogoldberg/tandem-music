@@ -210,3 +210,15 @@ test("SHEET.1: chord symbols go over the first part where each chord starts, a r
   // No chords part, no symbols.
   assert.doesNotMatch(musicXml({ bpm: 120, notes: [{ m: 60, t: 0, d: 1 }] }), /<harmony>/);
 });
+
+test("a song sung in free time is written from its own first bar line, not from zero seconds (HUM.2)", () => {
+  // Quarter notes at 87 bpm starting 0.83 s in (1.2 beats): from zero they would all sit off the beat.
+  const bpm = 87, beat = 60 / bpm;
+  const notes = [60, 62, 64, 65, 67, 65, 64, 62].map((m, i) => ({ m, t: +(0.83 + i * beat).toFixed(6), d: +(beat * 0.95).toFixed(6) }));
+  const xml = musicXml({ bpm, notes, instrument: "piano" });
+  const first = xml.slice(xml.indexOf('<measure number="1"'), xml.indexOf('<measure number="2"'));
+  assert.equal((first.match(/<pitch>/g) || []).length, 4, "four quarter notes in bar 1");
+  assert.equal((first.match(/<type>quarter<\/type>/g) || []).length, 4);
+  assert.ok(!first.includes("<rest"), "no rest before the first note");
+  assert.ok(!xml.includes("<tie "), "no note is tied over a beat or a bar line");
+});

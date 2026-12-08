@@ -1,6 +1,7 @@
 // Export the melody, harmony and harmony voice (HARM.1) as MusicXML 4.0 for notation apps (EXP.2): MuseScore, Sibelius,
 // Finale, Dorico. The notes are snapped to a sixteenth-note grid at the project tempo, in 4/4 from
-// the start of the project (the same zero as the MIDI file and the stems), and every note or rest is
+// the song's first bar line (bars.js fromBarLine, HUM.2: zero, the MIDI file's and the stems' zero, unless the song was
+// sung in free time or its grid is pinned elsewhere), and every note or rest is
 // split into notatable lengths, tied across barlines. Notes that start together are one chord; a note
 // still sounding when the next one starts is cut there, so each part reads as one voice.
 // DOM-free so Node tests import it directly.
@@ -8,6 +9,7 @@
 import { keySignature, PROGRAMS } from "./daw.js";
 import { assignLyrics, sixteenth, GRID } from "./lyrics.js";
 import { readChords } from "./harmony.js";
+import { fromBarLine } from "./bars.js";
 
 // Divisions per quarter note: the grid is a sixteenth note, and a 4/4 measure is 16 of them.
 export const DIVISIONS = GRID;
@@ -173,8 +175,10 @@ function noteXml(e, sf, lyric = null) {
 // The project's melody (with its lyrics, LYR.1, and the chord symbols over it, SHEET.1) and harmony as a MusicXML 4.0 partwise score: one part per part with notes,
 // named and with its General MIDI program, the key signature (and mode) when the key is known, 4/4
 // and the tempo. Throws when neither part has a note: drums are not written as notation.
-export function musicXml(project, { key = null, title = "Tandem" } = {}) {
-  const bpm = finite(project.bpm) && project.bpm > 0 ? project.bpm : 100;
+export function musicXml(song, { key = null, title = "Tandem" } = {}) {
+  const bpm = finite(song.bpm) && song.bpm > 0 ? song.bpm : 100;
+  // HUM.2: the bars are counted from the song's own first bar line (a take sung in free time does not start at zero).
+  const { project } = fromBarLine({ ...song, bpm });
   const parts = PARTS.map(p => ({ ...p, notes: (Array.isArray(project[p.key]) ? project[p.key] : []).filter(n => n && finite(n.m) && finite(n.t) && finite(n.d) && n.d > 0) }))
     .filter(p => p.notes.length);
   if (!parts.length) throw Error("Nothing to write as notation yet: add melody or harmony notes first.");

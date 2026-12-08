@@ -180,10 +180,11 @@ export function readMood(text) {
   }
   tokens.forEach((t, i) => {
     if (used.has(i) || NEGATIONS.has(t.word) || turned(i)) return;
-    for (const m of MOODS) {
-      const own = t.word === m.id || t.word === m.name.toLowerCase();
-      if (own || m.words.some(w => !w.includes(" ") && wordMatches(t.word, w))) { note(m, t.word, t.at); break; }
-    }
+    // A word listed as it is belongs to that feeling ("brighter" is hopeful), before a shorter listed word with an
+    // ending is tried ("bright" is joyful).
+    const named = MOODS.find(m => t.word === m.id || t.word === m.name.toLowerCase() || m.words.includes(t.word)) ??
+      MOODS.find(m => m.words.some(w => !w.includes(" ") && wordMatches(t.word, w)));
+    if (named) note(named, t.word, t.at);
   });
   if (!found.size) return null;
   for (const [pair, to] of MIXES) {
