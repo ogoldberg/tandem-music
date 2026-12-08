@@ -514,6 +514,8 @@ def test_pending_feeling_stays_with_the_song_it_started_on(studio, tmp_path, pen
     wait_held(page, held)
     open_tune(page, tmp_path, bpm=115, instrument="guitar")
     expect(page.locator("#bpm")).to_have_value("115")
+    # The new song's Make it feel does not wait for the old song's answer.
+    expect(page.locator("#feelgo")).to_be_enabled()
     before = saved(page, tmp_path)
     held[0]()
 
@@ -521,6 +523,52 @@ def test_pending_feeling_stays_with_the_song_it_started_on(studio, tmp_path, pen
     assert len(sent) == (0 if pending == "readiness" else 1)
     assert saved(page, tmp_path) == before
     expect(page.locator("#feelreport")).to_be_hidden()
+
+
+def test_a_new_song_can_be_made_to_feel_while_the_old_songs_answer_is_still_out(studio, tmp_path):
+    page = studio
+    open_tune(page, tmp_path)
+    show_part(page, "song")
+    held, sent = [], []
+
+    def config(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "ai_ready": True})
+
+    def answer(route):
+        sent.append(route.request.post_data_json)
+        feeling = "calm" if len(sent) == 1 else "joyful"
+        held.append(lambda: route.fulfill(status=200, json={
+            "reply": feeling, "actions": [{"type": "set_feel", "feeling": feeling}],
+        }))
+
+    page.route("**/api/config", config)
+    page.unroute("**/api/chat")
+    page.route("**/api/chat", answer)
+    with page.expect_request("**/api/chat"):
+        feel(page, "calm")
+    wait_held(page, held)
+    open_tune(page, tmp_path, bpm=115, instrument="guitar")
+    show_part(page, "song")
+    expect(page.locator("#feelgo")).to_be_enabled()
+    with page.expect_request("**/api/chat"):
+        feel(page, "full of light")
+    for _ in range(200):
+        if len(held) == 2:
+            break
+        page.wait_for_timeout(50)
+    assert len(held) == 2 and sent[1]["project"]["bpm"] == 115
+    before = saved(page, tmp_path)
+    # The old song's answer changes nothing and does not free the control the new song's request holds.
+    held[0]()
+    page.wait_for_timeout(300)
+    expect(page.locator("#feelgo")).to_be_disabled()
+    assert saved(page, tmp_path) == before
+    held[1]()
+
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "joyful")
+    expect(page.locator("#feelgo")).to_be_enabled()
+    assert saved(page, tmp_path)["bpm"] == 115
 
 
 @pytest.mark.parametrize("direction", ["undo", "redo"])
@@ -553,6 +601,7 @@ def test_pending_feeling_is_discarded_when_history_restores_another_song(studio,
     page.click("#" + direction)
     expect(page.locator("#bpm")).to_have_value("100" if direction == "undo" else "115")
     expect(page.locator("#instrument")).to_have_value("piano" if direction == "undo" else "guitar")
+    expect(page.locator("#feelgo")).to_be_enabled()
     history = page.locator("#undo, #redo")
     buttons_before = history.evaluate_all("els => els.map(e => [e.disabled, e.title])")
     if direction == "undo":
