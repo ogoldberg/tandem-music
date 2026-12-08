@@ -84,9 +84,9 @@ def record_take(page, seconds=2.5):
     page.wait_for_function("/^(Done|Not everything)/.test(document.getElementById('gstatus').textContent)", timeout=90_000)
 
 
-VIEW_IDS = ["voice", "notes", "timing", "words", "chords", "voice2", "beat", "sound", "sections", "takes", "practise", "ask"]
-VIEW_NAMES = ["Voice", "Notes", "Timing", "Words", "Chords", "Second voice", "Beat", "Sound", "Song shape", "Takes", "Practise",
-              "Ask Tandem"]
+VIEW_IDS = ["voice", "notes", "timing", "words", "feel", "chords", "voice2", "beat", "sound", "sections", "takes", "practise", "ask"]
+VIEW_NAMES = ["Voice", "Notes", "Timing", "Words", "Feel", "Chords", "Second voice", "Beat", "Sound", "Song shape", "Takes",
+              "Practise", "Ask Tandem"]
 # UX.7: the views under More, whose edits are in test_guided_more.py.
 MORE_GROUP = ["takes", "practise"]
 
@@ -924,6 +924,14 @@ def test_every_change_view_makes_its_edit_and_done_shows_it_on_your_song(browser
         done_shows(page, "sections", re.compile(r"^Your idea, Your idea, \d:\d\d$"))
         expect(page.locator("#gtiles .gtsuggest:visible")).to_have_count(0)
         expect(page.locator("#gnext")).to_have_attribute("data-suggested", "true")
+
+        # MOOD.1: a feeling said in words is one edit from the Feel view.
+        check_view("feel")
+        page.fill("#feeltext", "tender and warm")
+        page.click("#feelgo")
+        expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "tender")
+        expect(page.locator("#feelreport li")).not_to_have_count(0)
+        done_shows(page, "feel", "Say how it should feel")
         # Every view was used, Voice and the More group aside.
         assert page.eval_on_selector_all("#gtiles .gtile", "els => els.filter(e => e.dataset.used === 'true').map(e => e.dataset.view)") == [
             v for v in VIEW_IDS[1:] if v not in MORE_GROUP]

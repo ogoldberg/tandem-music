@@ -313,3 +313,23 @@ def test_record_pressed_while_new_song_fails_does_not_record_into_the_song_befor
     expect(page.locator("#finish")).to_be_disabled()
     expect(page.locator("#status")).to_contain_text("The disk is full")
     assert draft(page)["bpm"] == 120, "the song before is still the song"
+
+
+def test_new_song_on_a_song_with_nothing_in_it_keeps_redo(studio, tmp_path):
+    """MOOD.2 review round 25: a New song that changes nothing is no edit, so Redo still brings back what Undo took."""
+    page = studio
+    song = tmp_path / "song.json"
+    song.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano",
+                                "melody_locked": True, "notes": [{"m": 64, "t": 0, "d": 0.5}], "drums": []}))
+    page.set_input_files("#projectfile", str(song))
+    expect(page.locator("#status")).to_have_text("Project opened")
+    expect(page.locator("#melodyroll .note")).to_have_count(1)
+    page.click("#undo")
+    expect(page.locator("#melodyroll .note")).to_have_count(0)
+    expect(page.locator("#redo")).to_be_enabled()
+    page.click("#newsong")
+    expect(page.locator("#status")).to_contain_text("New song")
+    assert not page.evaluate(IDB_GET, "versions"), "nothing was there to keep as a version"
+    expect(page.locator("#redo")).to_be_enabled()
+    page.click("#redo")
+    expect(page.locator("#melodyroll .note")).to_have_count(1)
