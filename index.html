@@ -1333,7 +1333,7 @@ $('polish').onclick=async()=>{
 function apply(actions,problems=[],startedIn=gview,reports=[]){return editIn(startedIn,'AI edit',()=>{applyActions(state,actions,{key:menuKey(),problems,bars:beatBars,reports});const felt=reports.findLast(r=>r.type==='set_feel');if(felt)lastFeel={feeling:felt.feeling,...(felt.shape||{})}})}
 // PRACTICE.4: while a practice pass is marked on the melody roll its scores go with the message, and the model's reading
 // of them comes back apart from the reply, shown under its own label: it read the numbers, it did not hear the voice.
-const PRACTICE_CHAT_NOTES=256;
+const PRACTICE_CHAT_NOTES=256,CHAT_TURN_MAX=3000;
 function readingMessage(text){const e=document.createElement('div'),label=document.createElement('strong');e.className='bubble reading';label.textContent="The AI's reading of your pass's measurements (pitch and timing only; it did not hear you): ";e.append(label,text);$('chat').append(e);$('chat').scrollTop=$('chat').scrollHeight}
 $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim();if(!text)return;if(chatTooLong(state)){const tooLong=chatTooLong(state);message(tooLong);status(tooLong);return}$('prompt').value='';askTandem(text)};
 // One request to the chat and its reply applied as one edit. MOOD.2: the feeling last made goes with it (`feel`), and a
@@ -1360,10 +1360,13 @@ async function askTandem(text,{feelOnly=false,stale=null}={}){
     const refused=!!asked&&!felt;
     const why=refused?problems.find(p=>p.type==='set_feel'):null;
     const unmade=refused?'Tandem\u2019s AI chose '+(moodById(asked.feeling)?.name.toLowerCase()||'a feeling')+', but that could not be made on this song, so nothing was changed for it.'+(why?' '+why.message:''):'';
-    const others=refused&&!feelOnly&&changed?'The other changes in the reply were made.':'';
-    const reply=refused?[unmade,others,dropped?skipped:''].filter(Boolean).join(' '):dropped?[choice,report,skipped].filter(Boolean).join(' '):(answer.reply||'');
-    message(reply||'Updated the composition.');
     const told=problems.filter(p=>p!==why).map(p=>'Tandem could not do '+p.type+': '+p.message);
+    // The rest was done only when nothing else failed here and the server left nothing out; the server's note that the
+    // melody is protected (the end of its reply) is kept, since the model's own words are not shown.
+    const others=refused&&!feelOnly&&changed&&!told.length&&!answer.dropped?'The other changes in the reply were made.':'';
+    const locked=refused&&!feelOnly?/\(Your melody is protected[^)]*\)$/.exec(answer.reply||'')?.[0]||'':'';
+    const reply=refused?[unmade,others,dropped?skipped:'',locked].filter(Boolean).join(' '):dropped?[choice,report,skipped].filter(Boolean).join(' '):(answer.reply||'');
+    message(reply||'Updated the composition.');
     for(const line of told)message(line);
     if(felt){
       feelShow(mood,(dropped?choice+' '+skipped:choice+' '+reply)+' What Tandem did:',felt.report);
@@ -1371,7 +1374,9 @@ async function askTandem(text,{feelOnly=false,stale=null}={}){
     }else if(dropped||refused)feelShow(null,reply,null);
     const reading=!dropped&&!(refused&&feelOnly)&&pass&&typeof answer.reading==='string'?answer.reading:'';
     if(reading)readingMessage(reading);
-    conversation.push({role:'user',content:text},{role:'assistant',content:[reply,...told,reading].filter(Boolean).join('\n')});
+    // /api/chat takes a history entry of at most 3000 characters and a refused request remembers nothing, so a longer
+    // turn would stop the chat: what is remembered is cut there, the reply (and a refusal's reason) first.
+    conversation.push({role:'user',content:text},{role:'assistant',content:[reply,...told,reading].filter(Boolean).join('\n').slice(0,CHAT_TURN_MAX)});
     status((changed?'Applied '+((actions||[]).length-problems.length)+' AI edit(s). Undo is available.':'The AI reply did not change the project.')+(problems.length?' '+problems.length+' could not be done; see the chat.':''));return {answer,reports,changed}
   }catch(err){
     if(epoch!==projectEpoch)return null;message('Could not contact the AI: '+err.message);status('AI request failed');if(/^HTTP 401\b/.test(err.message)){$('connection').open=true;if($('guide').hidden){message('Enter the access token under Connection (advanced), below the chat.');$('token').focus()}else message('Enter the access token under Connection (advanced): open Settings, choose Show every control, then pick Song; it is below the chat.')}return null

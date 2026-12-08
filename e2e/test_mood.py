@@ -368,6 +368,74 @@ def test_ask_tandem_does_not_repeat_the_models_account_of_a_feeling_the_studio_r
     assert not any("I put joyful" in m["content"] for m in history)
 
 
+def long_song(page, tmp_path):
+    notes = [{"m": 60 + i % 5, "t": round(i * 0.6, 3), "d": 0.6} for i in range(400)]
+    project = tmp_path / "long.json"
+    project.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
+                                   "notes": notes, "drums": []}))
+    page.set_input_files("#projectfile", str(project))
+    expect(page.locator("#status")).to_have_text("Project opened")
+    show_part(page, "song")
+
+
+def test_a_reply_with_many_refused_actions_is_remembered_short_enough_to_send_back(studio, tmp_path):
+    """Every refused action is told in the chat, but the remembered turn stays inside what /api/chat accepts as a
+    history entry (3000 characters), so the next message is still answered; the refusal and its reason come first."""
+    import tandem_backend as server
+    page = studio
+    long_song(page, tmp_path)
+    feeling = {"type": "set_feel", "feeling": "joyful", "chords": "seventh", "beat": "none"}
+    sent = connect_ai(page, server, lambda req: json.dumps(
+        {"reply": "Joyful and faster. " + "x" * 1100, "actions": [{"type": "set_tempo", "bpm": 104}] + [feeling] * 40}
+        if req.message == "make it joyful and a bit faster" else {"reply": "Tell me more.", "actions": []}
+    ))
+
+    page.fill("#prompt", "make it joyful and a bit faster")
+    page.click("#chatform button[type=submit]")
+    chat = page.locator("#chat")
+    expect(chat).to_contain_text("AI chose joyful, but that could not be made on this song")
+    expect(chat).to_contain_text("Tandem could not do set_feel")
+    # Other actions failed too, so the reply does not say the rest was done.
+    expect(chat).not_to_contain_text("The other changes in the reply were made.")
+    assert saved(page, tmp_path)["bpm"] == 104
+
+    page.fill("#prompt", "less busy")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#chat .bubble").last).to_have_text("Tell me more.")
+    remembered = sent[1][0].history[-1].content
+    assert len(remembered) == 3000
+    assert remembered.startswith("Tandem\u2019s AI chose joyful, but") and "the chat can hold 1024 a part" in remembered
+
+
+def test_a_refused_feeling_in_the_chat_keeps_the_melody_lock_note_and_does_not_claim_what_the_server_left_out(studio, tmp_path):
+    """The reply also asked for a melody change the lock left out: the note about the lock is still shown and
+    remembered, and the reply does not say the other changes were made."""
+    import tandem_backend as server
+    page = studio
+    long_song(page, tmp_path)
+    sent = connect_ai(page, server, lambda req: json.dumps(
+        {"reply": "Joyful, faster and up a tone.", "actions": [
+            {"type": "set_tempo", "bpm": 104}, {"type": "transpose", "semitones": 2},
+            {"type": "set_feel", "feeling": "joyful", "chords": "seventh", "beat": "none"}]}
+        if req.message == "joyful, faster, up a tone" else {"reply": "Tell me more.", "actions": []}
+    ))
+
+    page.fill("#prompt", "joyful, faster, up a tone")
+    page.click("#chatform button[type=submit]")
+    chat = page.locator("#chat")
+    expect(chat).to_contain_text("AI chose joyful, but that could not be made on this song")
+    expect(chat).to_contain_text(server.LOCKED_REPLY)
+    expect(chat).not_to_contain_text("The other changes in the reply were made.")
+    expect(chat).not_to_contain_text("up a tone.")
+    after = saved(page, tmp_path)
+    assert after["bpm"] == 104 and after["notes"][0]["m"] == 60
+
+    page.fill("#prompt", "less busy")
+    page.click("#chatform button[type=submit]")
+    expect(page.locator("#chat .bubble").last).to_have_text("Tell me more.")
+    assert sent[1][0].history[-1].content.endswith(server.LOCKED_REPLY)
+
+
 def wait_held(page, held):
     # The request has been seen, but the route's handler lists its release only once it has run (the readiness
     # handler fetches the real config first): wait for it instead of reading an empty list.
