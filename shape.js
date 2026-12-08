@@ -4,7 +4,7 @@
 // (`withIdea`), so the bars a repeat copies stay where they were heard.
 // Pure, DOM-free: index.html and the Node tests import it.
 
-import { barGrid, barsBetween, pickup, songBars } from "./bars.js";
+import { barGrid, barsBetween, beatSeconds, pickup, songBars } from "./bars.js";
 import { MAX_TIME, SECTION_PARTS, addEnding, addIntro, cleanSections, deleteSection, moveSection, repeatSection } from "./sections.js";
 import { cleanPlaced, clipsOf, deleteClips, placedSeconds, withClips } from "./placement.js";
 import { grooveHits, withFills } from "./beats.js";
@@ -177,11 +177,22 @@ function arrange(base, parts, order, lengths) {
 // "an intro", "a drum fill", "an ending", or "an ending on the last time round" when the last part is all ending) and left the pieces left out, each with its reason.
 // idea: the block of a song with no sections (ideaBlock), written first with the bar grid pinned. key: the key for the
 // chords and the ending (the melody's own when null). lengths: the recordings, by channel, as for Repeat. groove: the
-// starter beat for a song without drums. fill: the fill (the genre's when null).
-export function proposeShapes(project, { idea = null, key = null, lengths = {}, groove = "straight", fill = null } = {}) {
+// starter beat for a song without drums. fill: the fill (the genre's when null). heard: the recordings the mix lets
+// through, by channel as lengths (none when not given): only these can make a block with no tune the block's.
+export function proposeShapes(project, { idea = null, key = null, lengths = {}, heard = {}, groove = "straight", fill = null } = {}) {
   let base = { ...project }, grid = null;
   if (!cleanSections(base.sections).length) {
     if (!idea) throw Error("Sing or add something first: the song has nothing to shape yet.");
+    // A tune that is all before the first bar line (a pickup and nothing after it) leaves the block with no tune to
+    // repeat: say so rather than offer the block empty, with the tune once inside the Intro. A recording heard in the
+    // mix that plays on for a beat or more inside the block (the voice singing past its notes, a layer, the band) is
+    // the block's, and the block is repeated with it as before; a muted take (a hum's voice is muted by default) and
+    // its silent tail are not.
+    const notes = base.notes || [];
+    if (notes.length && !notes.some(n => n.t >= idea.from - EPS && n.t < idea.to - EPS)
+      && !recordingInBlock(base, idea, heard, beatSeconds(base.bpm))) {
+      throw Error("The tune is all before the first bar line, so there is no bar of it to repeat. Sing on past the first beat, or mark a block on the Timeline.");
+    }
     const first = withIdea(base, idea);
     base = { ...base, ...first };
     grid = first.grid;
@@ -239,6 +250,15 @@ function recordedEnd(p, block, lengths) {
     }
   }
   return end;
+}
+
+// Whether any recording in `lengths` plays for at least `least` seconds inside the block, where it is placed.
+function recordingInBlock(p, block, lengths, least) {
+  const placed = cleanPlaced(p.placed);
+  return Object.entries(lengths || {}).some(([key, seconds]) => seconds > 0 && clipsOf(placed, key, seconds).some(c => {
+    const start = Math.max(c.at, block.from), stop = Math.min(c.at + c.to - c.from, block.to);
+    return stop - start >= least - EPS;
+  }));
 }
 
 // Where the last thing in `p` stops: the notes' ends, the last drum hit and every recording.
