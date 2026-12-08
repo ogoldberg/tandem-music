@@ -138,10 +138,9 @@ def test_with_an_ai_model_connected_it_chooses_and_shapes_the_feeling_and_follow
 
     def model(req):
         if req.feel is None:
-            # The melody edit is dropped by the lock, the unknown beat by validation; the rest is the feeling.
+            # The unknown beat is left out by validation; the rest is the feeling.
             return json.dumps({"reply": "A rainy Sunday with tea sounds wistful and close: bittersweet, with seventh chords.", "actions": [
-                {"type": "set_feel", "feeling": "bittersweet", "chords_instrument": "organ", "room": 0.5, "beat": "cowbell"},
-                {"type": "transpose", "semitones": -2}]})
+                {"type": "set_feel", "feeling": "bittersweet", "chords_instrument": "organ", "room": 0.5, "beat": "cowbell"}]})
         return json.dumps({"reply": "Darker: no drums and more room.", "actions": [{"type": "set_feel", **{**req.feel.model_dump(exclude_none=True), "beat": "none", "room": 0.7}}]})
     sent = connect_ai(page, server, model)
 
@@ -255,6 +254,40 @@ def test_make_it_feel_applies_only_the_first_valid_feeling_in_a_mixed_reply(stud
 
     page.click("#undo")
     assert saved(page, tmp_path) == before
+
+
+def test_make_it_feel_does_not_repeat_the_models_account_of_an_action_the_server_left_out(studio, tmp_path):
+    """With the melody protected the server takes the model's transpose out of the reply, so the page gets the feeling
+    alone: nothing in the page's own count says an action went. The model's words about it are not shown or remembered."""
+    import tandem_backend as server
+    page = studio
+    open_tune(page, tmp_path)
+    before = saved(page, tmp_path)
+    show_part(page, "song")
+    claim = "I transposed your melody up two semitones."
+    skipped = "Make it feel only changes the feeling. The other actions in the reply were not done."
+    sent = connect_ai(page, server, lambda req: json.dumps(
+        {"reply": claim, "actions": [{"type": "set_feel", "feeling": "calm"}, {"type": "transpose", "semitones": 2}]}
+        if req.message.startswith("Make the song feel like this:") else {"reply": "Tell me more.", "actions": []}
+    ))
+
+    feel(page, "still water at dawn")
+    expect(page.locator("#status")).to_contain_text("Made it feel calm")
+    assert saved(page, tmp_path)["notes"] == before["notes"] == TUNE
+    expect(page.locator("#feelinfo")).to_have_attribute("data-mood", "calm")
+    for surface in (page.locator("#chat"), page.locator("#feelinfo")):
+        expect(surface).not_to_contain_text("transposed")
+        expect(surface).to_contain_text(skipped)
+        expect(surface).to_contain_text("AI chose calm")
+    expect(page.locator("#chat")).to_contain_text("What Tandem did: Chords in C major")
+    bubble = page.locator("#chat .bubble").last
+    narration = bubble.text_content()
+
+    page.fill("#prompt", "less busy")
+    page.click("#chatform button[type=submit]")
+    expect(bubble).to_have_text("Tell me more.")
+    assert sent[1][0].history[-1].model_dump() == {"role": "assistant", "content": narration}
+    assert "transposed" not in narration
 
 
 def wait_held(page, held):

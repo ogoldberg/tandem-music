@@ -206,3 +206,15 @@ test("MOOD.2: a shape replaces the feeling's own choices, keeps its chord leanin
   assert.deepEqual(moodChanges(p, "sad", { bars: 4, shape: {} }), plain);
   assert.throws(() => moodChanges(p, "sad", { shape: { beat: "cowbell" } }));
 });
+
+test("a starter beat cut off at the longest song is still Tandem's own, and one hit moved in it is not", () => {
+  // At 45 BPM a bar is 5.33 s, so 113 bars run past the 600 s a song can be and grooveHits stops there.
+  const clipped = grooveHits("straight", { bpm: 45, bars: 113 });
+  assert.notEqual(clipped.length % 12, 0, "the last bar is cut");
+  assert.ok(isStarterBeat(clipped, { bpm: 45 }));
+  assert.ok(isStarterBeat(grooveHits("shuffle", { bpm: 45, bars: 200, from: 2 }), { bpm: 45, from: 2 }));
+  const nudged = clipped.map((h, i) => i === 700 ? { ...h, t: h.t + 0.001 } : h);
+  assert.ok(!isStarterBeat(nudged, { bpm: 45 }));
+  // A whole beat with its last hit taken away is not a cut-off beat.
+  assert.ok(!isStarterBeat(grooveHits("straight", { bpm: 100, bars: 4 }).slice(0, -1), { bpm: 100 }));
+});

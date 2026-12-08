@@ -197,14 +197,15 @@ export function readMood(text) {
 
 // True when the drums are exactly a starter beat as Tandem writes it (any groove, a whole number of bars, from any bar
 // line): those are Tandem's to replace. Fills, a kept beat or one moved hit make them the person's.
+// grooveHits stops at the longest a song can be, so a long slow beat ends inside a bar: the bars are counted up, and
+// the hits must still be exactly what grooveHits writes for them.
 // grooveHits rounds its times to the microsecond, so a starter beat read back matches to well under one; a hit moved
 // by even a millisecond is the person's.
 const STARTER_EPS = 5e-7;
 export function isStarterBeat(drums, { bpm, from = 0 }) {
   if (!Array.isArray(drums) || !drums.length) return false;
   for (const g of GROOVES) {
-    const perBar = Object.values(g.bar).reduce((n, beats) => n + beats.length, 0), bars = drums.length / perBar;
-    if (!Number.isInteger(bars)) continue;
+    const perBar = Object.values(g.bar).reduce((n, beats) => n + beats.length, 0), bars = Math.ceil(drums.length / perBar);
     let hits;
     try { hits = grooveHits(g.id, { bpm, bars, from }); } catch { continue; }
     if (hits.length === drums.length && hits.every((h, i) => h.k === drums[i].k && Math.abs(h.t - drums[i].t) < STARTER_EPS)) return true;
@@ -228,8 +229,14 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape
   const m = shapeMood(listed, shape);
   const p = project ?? {}, changes = {}, report = [];
   // The chords: made again in the feeling's way over the tune, in the key menu's key.
+  // The beat first: only over no drums or Tandem's own starter beat. The chords are then made over the drums the
+  // song ends up with, so both are on one bar grid (a starter beat left at an old tempo marks no bars).
+  const drums = p.drums ?? [], ours = !drums.length || starter === true || isStarterBeat(drums, { bpm: p.bpm, from });
+  const g = m.groove ? grooveById(m.groove) : null;
+  if (ours && g) changes.drums = grooveHits(g.id, { bpm: p.bpm, bars, from });
+  else if (ours && drums.length) changes.drums = [];
   if ((p.notes?.length ?? 0) > 0) {
-    const h = generateHarmony(p, { style: "chords", key, feel: m.harmony });
+    const h = generateHarmony({ ...p, drums: changes.drums ?? drums }, { style: "chords", key, feel: m.harmony });
     changes.harmony = h.notes;
     changes.harmony_instrument = m.instruments.harmony;
     report.push({ part: "chords", text: "Chords in " + keyLabel(h.key) + ": " + lower(chordWords(m)) + ", on " + lower(label(m.instruments.harmony)) });
@@ -239,18 +246,13 @@ export function moodChanges(project, id, { key = null, bars = 4, from = 0, shape
   // The melody's instrument; its notes are never touched.
   if (p.instrument !== m.instruments.melody) changes.instrument = m.instruments.melody;
   report.push({ part: "melody", text: "Your tune on " + lower(label(m.instruments.melody)) + ", its notes as you sang them" });
-  // The beat: only over no drums or Tandem's own starter beat.
-  const drums = p.drums ?? [], ours = !drums.length || starter === true || isStarterBeat(drums, { bpm: p.bpm, from });
-  if (m.groove) {
-    const g = grooveById(m.groove);
+  if (g) {
     if (ours) {
-      changes.drums = grooveHits(g.id, { bpm: p.bpm, bars, from });
       report.push({ part: "beat", text: "A " + lower(g.name) + " beat" + (m.drums < -6 ? ", played softly" : m.drums > 0 ? ", played hard" : "") });
     } else {
       report.push({ part: "beat", text: "Your own beat stays as it is" });
     }
   } else if (ours) {
-    if (drums.length) changes.drums = [];
     report.push({ part: "beat", text: "No drums: this feeling sits better without a beat" });
   } else {
     report.push({ part: "beat", text: "Your own beat stays as it is; this feeling often goes without drums, which you can mute in Sound" });
