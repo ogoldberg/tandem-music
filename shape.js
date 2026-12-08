@@ -172,7 +172,8 @@ function arrange(base, parts, order, lengths) {
 
 // The proposals for `project`: [{id, name, why, blocks, seconds, added, left, project}]. `project` holds the fields
 // Keep it writes in one edit (the note parts, placed, sections, and grid when the idea was written with it); blocks are
-// the block names in order, seconds where the last block ends, added what the generators made ("chords", "a beat",
+// the block names in order, seconds where the song stops (the last block's end, or later when there is no ending and
+// something plays on after it), added what the generators made ("chords", "a beat",
 // "an intro", "a drum fill", "an ending", or "an ending on the last time round" when the last part is all ending) and left the pieces left out, each with its reason.
 // idea: the block of a song with no sections (ideaBlock), written first with the bar grid pinned. key: the key for the
 // chords and the ending (the melody's own when null). lengths: the recordings, by channel, as for Repeat. groove: the
@@ -209,11 +210,14 @@ export function proposeShapes(project, { idea = null, key = null, lengths = {}, 
   return unique;
 }
 
-// `p` stopping at `end`: every note and hit that starts at or after it goes (none is shortened), and each recording
-// plays to there and no further (its clips are cut; no audio is). The same fields as a section edit's.
+// `p` stopping at `end`: every note and hit that starts at or after it goes, a note held across it stops there, and
+// each recording plays to there and no further (its clips are cut; no audio is). The same fields as a section edit's.
 function cutAfter(p, end, lengths) {
   const out = { ...p };
-  for (const k of SECTION_PARTS) if ((p[k] || []).some(e => e.t >= end - EPS)) out[k] = p[k].filter(e => e.t < end - EPS);
+  const runsOn = e => e.t >= end - EPS || (isFinite(e.d) && e.t + e.d > end + EPS);
+  for (const k of SECTION_PARTS) if ((p[k] || []).some(runsOn)) {
+    out[k] = p[k].filter(e => e.t < end - EPS).map(e => (runsOn(e) ? { ...e, d: round3(end - e.t) } : e));
+  }
   let placed = cleanPlaced(p.placed);
   const keys = new Set([...Object.keys(placed || {}), ...Object.entries(lengths || {}).filter(([, s]) => s > 0).map(([k]) => k)]);
   for (const key of keys) {
@@ -221,6 +225,27 @@ function cutAfter(p, end, lengths) {
     if (stop > end + EPS) placed = withClips(placed, key, deleteClips(clipsOf(placed, key, seconds), { from: end, to: stop }, key), seconds);
   }
   return { ...out, placed };
+}
+
+// Where the recordings the person made (the voice and the recorded layers) stop inside `block`, else 0.
+function recordedEnd(p, block, lengths) {
+  const placed = cleanPlaced(p.placed);
+  let end = 0;
+  for (const [key, seconds] of Object.entries(lengths || {})) {
+    if (!(seconds > 0) || !(key === "voice" || key.startsWith("layer-"))) continue;
+    for (const c of clipsOf(placed, key, seconds)) {
+      const stop = c.at + c.to - c.from;
+      if (c.at < block.to - EPS && stop > block.from + EPS) end = Math.max(end, Math.min(stop, block.to));
+    }
+  }
+  return end;
+}
+
+// Where the last thing in `p` stops: the notes' ends, the last drum hit and every recording.
+function heardEnd(p, lengths) {
+  const placed = cleanPlaced(p.placed);
+  return Math.max(0, ...SECTION_PARTS.flatMap(k => (p[k] || []).map(e => e.t + (isFinite(e.d) ? e.d : 0))),
+    ...Object.entries(lengths || {}).map(([key, seconds]) => (seconds > 0 ? placedSeconds(placed, key, seconds) : 0)));
 }
 
 function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
@@ -240,7 +265,10 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
   if (!has("Outro")) {
     try {
       if (!key) throw Error("choose a key in the Chords view first.");
-      const r = addEnding(p, { key, lengths }), lastPart = cleanSections(p.sections).filter(s => !ENDS.includes(s.name)).pop();
+      // The ending is the bar of the tune's last note, and runs on while the person's own recording does in the last
+      // part, so nothing they recorded there is cut: it is heard out over the held chord.
+      const lastPart = cleanSections(p.sections).filter(s => !ENDS.includes(s.name)).pop();
+      const r = addEnding(p, { key, lengths, through: recordedEnd(p, lastPart, lengths) });
       if (r.sections[r.index].from < lastPart.from - EPS) throw Error("the last part has no tune to end on.");
       p = take(p, r);
       // What was left of the last part after the ending's bar (a beat running on past the tune) goes, so the song stops there.
@@ -250,11 +278,18 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
       // A part of one bar is its own ending: its last time round is the Outro, tune and all.
       made.push(r.sections[r.index].from <= lastPart.from + EPS ? "an ending on the last time round" : "an ending");
     } catch (e) { not.push("No ending: " + e.message); }
+  } else {
+    // The song has its ending: when it is the last block, what plays after it in no block goes too, and that is said.
+    const last = cleanSections(p.sections).pop();
+    if (last.name === "Outro") {
+      const cut = cutAfter(p, last.to, lengths), same = k => JSON.stringify(cut[k] ?? null) === JSON.stringify(p[k] ?? null);
+      if (!EDIT_KEYS.every(same)) { p = cut; not.push("What played after the ending is left out"); }
+    }
   }
   const sections = cleanSections(p.sections);
   const result = Object.fromEntries(EDIT_KEYS.map(k => [k, p[k] ?? (k === "placed" ? null : [])]));
   if (grid) result.grid = grid;
-  return { id: t.id, name: t.name, why: t.why, blocks: sections.map(s => s.name), seconds: sections[sections.length - 1].to, added: made, left: not, project: result };
+  return { id: t.id, name: t.name, why: t.why, blocks: sections.map(s => s.name), seconds: round3(Math.max(sections[sections.length - 1].to, heardEnd(p, lengths))), added: made, left: not, project: result };
 }
 
 // What a proposal did, in one sentence for the trial: "Added chords, a beat and an ending. No intro: ...".

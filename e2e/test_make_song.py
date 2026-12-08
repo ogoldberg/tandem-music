@@ -223,3 +223,59 @@ def test_a_keyboard_take_being_recorded_is_kept_by_make_it_a_song_and_by_keep_it
     assert [m for m, _ in melody(page)].count(86) == 1 and [m for m, _ in melody(page)].count(84) == 1
     expect(page.locator("#undo")).to_have_attribute("title", "Undo: Record from MIDI keyboard")
     assert not problems, "Browser reported errors:\n" + "\n".join(problems)
+
+
+# The playhead's time is there only while something plays (no attribute on a fresh page, empty after Stop).
+PLAYING = "() => !!document.getElementById('timeline').dataset.t"
+
+
+def test_a_blank_studio_has_nothing_to_make_a_song_of(browser, server_url):
+    # The idea is measured from what the song holds, not from the Timeline's eight-second minimum.
+    with guided_page(browser, server_url) as page:
+        start = page.evaluate(RAW_DRAFT)
+        page.evaluate("document.getElementById('makesong').click()")
+        expect(page.locator("#gstatus")).to_have_text("Sing or add something first: the song has nothing to shape yet.")
+        expect(page.locator("#shapetrial")).to_be_hidden()
+        assert page.evaluate("document.getElementById('shapeblocks').dataset.shape") == ""
+        assert not page.evaluate(PLAYING)
+        assert page.evaluate(RAW_DRAFT) == start
+
+
+def test_an_edit_undo_or_redo_that_ends_the_trial_stops_its_sound(browser, server_url):
+    with guided_page(browser, server_url) as page:
+        page.click("#gdemo")
+        expect(page.locator("#gstatus")).to_have_text(re.compile("Example loaded"))
+        # An edit before the trial, so there is something to undo.
+        open_view(page, "chords")
+        page.click("#gchords")
+        expect(page.locator("#gharmstate")).to_have_text("Chords added")
+        page.click("#gviewdone")
+        open_view(page, "sections")
+
+        def audition():
+            page.click("#makesong")
+            expect(page.locator("#shapetrial")).to_be_visible()
+            wait_until(page, PLAYING, "the trial plays")
+
+        def silent():
+            expect(page.locator("#shapetrial")).to_be_hidden()
+            assert not page.evaluate(PLAYING), "the trial's sound goes on after the trial ended"
+            page.wait_for_timeout(300)
+            assert not page.evaluate(PLAYING)
+
+        # Undo ends the trial and its sound.
+        audition()
+        page.click("#gundo")
+        expect(page.locator("#gharmstate")).to_have_text("Not added")
+        silent()
+        # Redo as well.
+        audition()
+        page.click("#gredo")
+        expect(page.locator("#gharmstate")).to_have_text("Chords added")
+        silent()
+        # And an edit: the song's own block played again.
+        audition()
+        page.click('#sections .secblock[data-section="0"]')
+        page.click("#sectionrepeat")
+        expect(page.locator("#sections .secblock")).to_have_count(2)
+        silent()

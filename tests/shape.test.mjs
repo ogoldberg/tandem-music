@@ -258,3 +258,67 @@ test("the parts of a song in plain words, and what to do next", () => {
   assert.match(shapeHint([{ name: "Verse", from: 0, to: 2 }, { name: "Verse", from: 2, to: 4 }, { name: "Outro", from: 4, to: 5 }]), /chorus/);
   assert.match(shapeHint([{ name: "Verse", from: 0, to: 2 }, { name: "Chorus", from: 2, to: 4 }]), /Listen through from the start/);
 });
+
+// One bar of tune at 120 bpm (a bar is 2 s) over a four-bar starter beat.
+const oneBar = (extra = {}) => ({ bpm: 120, notes: [{ m: 60, t: 0, d: 0.4 }, { m: 64, t: 0.5, d: 0.4 }, { m: 67, t: 1.5, d: 0.4 }], harmony: [], voice2: [],
+  drums: grooveHits("straight", { bpm: 120, bars: 4 }), ...extra });
+
+test("nothing sounds after the time a shape says it ends: a held note stops at the ending's end", () => {
+  const p = oneBar({ voice2: [{ m: 55, t: 1.5, d: 3 }] });
+  for (const x of proposeShapes(p, { idea: ideaBlock(p, { end: 8, tune: 1.9, asSung: true }), key: KEY })) {
+    assert.equal(x.blocks.at(-1), "Outro");
+    assert.equal(x.seconds, x.project.sections.at(-1).to);
+    for (const part of ["notes", "harmony", "voice2"]) assert.ok(x.project[part].every(n => n.t + n.d <= x.seconds + 1e-3), x.id + ": " + part + " rings past the end");
+    // The held note is in every round, and only the ones that reach the end are shortened.
+    const held = x.project.voice2;
+    assert.equal(held.length, x.blocks.filter(b => b === IDEA_NAME).length + 1);
+    assert.ok(held.every(n => Math.abs(n.d - Math.min(3, x.seconds - n.t)) < 1e-3));
+  }
+});
+
+test("a song that has its ending already: what played after it in no block is left out, and that is said", () => {
+  const p = oneBar({ sections: [{ name: "Verse", from: 0, to: 2 }, { name: "Outro", from: 2, to: 4 }] });
+  const x = proposeShapes(p, { key: KEY, lengths: { band: 8 } }).find(s => s.id === "short");
+  assert.deepEqual(x.blocks, ["Verse", "Verse", "Outro"]);
+  assert.equal(x.seconds, 6);
+  assert.ok(x.project.drums.every(h => h.t < 6 - 1e-3));
+  assert.ok(x.project.placed.band.every(c => c.at + c.to - c.from <= 6 + 1e-3));
+  assert.ok(x.left.includes("What played after the ending is left out"));
+  assert.match(shapeReport(x), /What played after the ending is left out\.$/);
+  // The Outro's own bar is the person's, as it was.
+  const was = p.drums.filter(h => h.t >= 2 && h.t < 4).map(h => ({ ...h, t: h.t - 2 }));
+  assert.deepEqual(rel(x.project.drums, x.project.sections.at(-1)), was);
+  // With nothing after the ending, nothing is cut and nothing is said.
+  const q = oneBar({ drums: p.drums.filter(h => h.t < 4), sections: p.sections });
+  assert.deepEqual(proposeShapes(q, { key: KEY }).find(s => s.id === "short").left, []);
+});
+
+test("with no ending, a shape's length is where its last sound stops", () => {
+  const p = oneBar({ notes: [], sections: [{ name: "Verse", from: 0, to: 2 }] });
+  const x = proposeShapes(p).find(s => s.id === "short");
+  assert.ok(x.left.some(t => t.startsWith("No ending: ")));
+  assert.equal(x.blocks.at(-1), "Verse");
+  assert.ok(x.seconds > x.project.sections.at(-1).to);
+  assert.equal(x.seconds, Math.max(...x.project.drums.map(h => h.t)));
+});
+
+test("the person's recording in the last part is never cut by the ending: it is heard out over the held chord", () => {
+  // A two-bar Verse whose take runs through both bars, with the tune as read only in the first.
+  const p = oneBar({ sections: [{ name: "Verse", from: 0, to: 4 }] });
+  const x = proposeShapes(p, { key: KEY, lengths: { voice: 4 } }).find(s => s.id === "short");
+  assert.deepEqual(x.blocks, ["Verse", "Outro"]);
+  assert.deepEqual(x.project.sections.at(-1), { name: "Outro", from: 4, to: 8 });
+  assert.deepEqual(x.project.placed.voice, [{ from: 0, to: 4, at: 0 }, { from: 0, to: 4, at: 4 }]);
+  assert.equal(x.added.at(-1), "an ending on the last time round");
+  assert.equal(x.seconds, 8);
+  // The chord is held to the end of the ending, and the drums stop on its first beat.
+  const chord = x.project.harmony.filter(n => n.t >= 4 - 1e-3);
+  assert.ok(chord.length >= 3 && chord.every(n => n.t === 4 && n.d === 4));
+  assert.deepEqual(rel(x.project.drums, x.project.sections.at(-1)), [{ k: "kick", t: 0 }, { k: "snare", t: 0 }]);
+  // A recorded layer counts as the voice does; a generated band does not hold the ending open and stops with it.
+  const y = proposeShapes(p, { key: KEY, lengths: { "layer-a": 3.5, band: 4 } }).find(s => s.id === "short");
+  assert.deepEqual(y.project.sections.at(-1), { name: "Outro", from: 4, to: 8 });
+  const z = proposeShapes(p, { key: KEY, lengths: { band: 4 } }).find(s => s.id === "short");
+  assert.deepEqual(z.project.sections.at(-1), { name: "Outro", from: 4, to: 6 });
+  assert.ok(z.project.placed.band.every(c => c.at + c.to - c.from <= 6 + 1e-3));
+});

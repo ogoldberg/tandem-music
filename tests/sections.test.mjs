@@ -298,3 +298,17 @@ test("SONG.3: Add ending changes only its own bar: the chords, drums, harmony vo
   const again = addEnding({ ...solo, ...r }, { key: C });
   for (const k of ["notes", "harmony", "voice2", "drums", "sections"]) assert.deepEqual(again[k], r[k], k);
 });
+
+test("GROW.7: Add ending with `through` runs on to the bar line at or after it, the chord held to there", () => {
+  const p = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.4 }, { m: 67, t: 1.5, d: 0.4 }], harmony: [], voice2: [], drums: [{ k: "kick", t: 0 }, { k: "hat", t: 2.5 }, { k: "hat", t: 4.5 }] };
+  const key = { tonic: 0, mode: "major" };
+  const plain = addEnding(p, { key });
+  assert.deepEqual(plain.sections, [{ name: "Outro", from: 0, to: 2 }]);
+  // A time inside the note's own bar changes nothing.
+  assert.deepEqual(addEnding(p, { key, through: 1.2 }), plain);
+  const r = addEnding(p, { key, through: 3.1 });
+  assert.deepEqual(r.sections, [{ name: "Outro", from: 0, to: 4 }]);
+  assert.ok(r.harmony.length >= 3 && r.harmony.every(n => n.t === 0 && n.d === 4));
+  assert.deepEqual(r.drums, [{ k: "kick", t: 0 }, { k: "snare", t: 0 }, { k: "hat", t: 4.5 }]);
+  assert.deepEqual(r.notes, p.notes);
+});
