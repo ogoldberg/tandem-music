@@ -85,15 +85,16 @@ export function barOrigin(project) {
 // before zero, so the first note is written on the first beat of bar 1. The studio's own grid (barOrigin: the chords,
 // the starter beat, Song shape, Add intro) has no bar line before zero and keeps the first later note on the beat.
 export function scoreOrigin(project) {
-  const read = readOrigin(project);
-  return typeof read === "number" ? read : read.early < 0 ? round6(read.early) : wrapped(read.early, read.bar);
+  return scoreLine(readOrigin(project));
 }
+const scoreLine = read => (typeof read === "number" ? read : read.early < 0 ? round6(read.early) : wrapped(read.early, read.bar));
 
 const wrapped = (anchor, bar) => round6(((anchor % bar) + bar) % bar);
 
 // The guess behind barOrigin and scoreOrigin: a number when the grid is pinned, empty or from zero; else {onBeat, early,
-// bar}: `onBeat` the earliest onset on the beat the onsets agree on, and `early` the bar line HUM.2 reads, which is the
-// beat nearest the first note when that note is within a thirty-second note of it (it may be just before zero).
+// bar, first}: `onBeat` the earliest onset on the beat the onsets agree on, and `early` the bar line HUM.2 reads, which
+// is the beat nearest the first note when that note is within a thirty-second note of it (it may be just before zero);
+// `first` is then {t, beat}, the first note's time and that beat, else null.
 function readOrigin(project) {
   const bpm = tempo(project?.bpm, "Set a tempo first.");
   const beat = 60 / bpm, bar = beat * BEATS_PER_BAR;
@@ -113,15 +114,15 @@ function readOrigin(project) {
   // HUM.2: a first note read a little off the beat (within a thirty-second note of it, so it is written on it) is on
   // that beat: bar 1 starts there, not at the first later note that is exactly on the beat.
   const nearest = origin + Math.round((sorted[0] - origin) / beat) * beat;
-  const early = Math.abs(sorted[0] - nearest) <= beat / 8 + EPS ? Math.min(onBeat, nearest) : onBeat;
-  return { onBeat, early, bar };
+  const near = Math.abs(sorted[0] - nearest) <= beat / 8 + EPS;
+  return { onBeat, early: near ? Math.min(onBeat, nearest) : onBeat, bar, first: near ? { t: sorted[0], beat: nearest } : null };
 }
 
 // The project's bar grid: {origin, bar, beat} in seconds, and `pinned` when it comes from the project's `grid`.
 export function barGrid(project) {
-  const bar = barSeconds(project?.bpm);
-  return { origin: barOrigin(project), bar: round6(bar), beat: round6(bar / BEATS_PER_BAR), pinned: project?.grid != null };
+  return { origin: barOrigin(project), ...barLengths(project), pinned: project?.grid != null };
 }
+const barLengths = project => { const bar = barSeconds(project?.bpm); return { bar: round6(bar), beat: round6(bar / BEATS_PER_BAR) }; };
 
 // The bar line nearest `t` on `grid` ({origin, bar}); never before the first bar line (origin), since the time before
 // it is a lead-in, not a bar.
@@ -155,15 +156,26 @@ export function pickup(project) {
 // HUM.2: the song as a score reads it, with a bar line at zero seconds: {project, offset}, every note part and the drums
 // `offset` seconds earlier (offset is the bar origin), or, when something starts before the first bar line (a pickup,
 // a lead-in), a whole bar less than that, so the pickup is in a bar of its own and nothing starts before zero. A song
-// whose bars are counted from zero is returned as it is. A pinned grid moves with the notes.
+// whose bars are counted from zero is returned as it is. A pinned grid moves with the notes. A first note read up to a
+// thirty-second note after the beat it is on (the beat the bar line was read from) is put on that beat, ending where it
+// ended, with everything struck with it: exactly a thirty-second late it would otherwise be written a sixteenth late.
+// The onsets are read once (readOrigin compares every pair), so a long song's export does not do it twice.
 export const SCORE_PARTS = Object.freeze(["notes", "harmony", "voice2", "drums"]);
 export function fromBarLine(project) {
-  const { bar, beat } = barGrid(project), origin = scoreOrigin(project);
+  const { bar, beat } = barLengths(project), read = readOrigin(project), origin = scoreLine(read);
   if (Math.abs(origin) < EPS) return { project, offset: 0 };
   const early = SCORE_PARTS.some(k => (project[k] || []).some(e => Number(e.t) < origin - beat / 8));
   const offset = round6(early ? origin - bar : origin);
+  const late = read.first && read.first.t > read.first.beat ? read.first : null;
+  const place = e => {
+    const t = Number(e.t);
+    if (!late || Math.abs(t - late.t) > EPS) return { ...e, t: Math.max(0, round6(t - offset)) };
+    const on = { ...e, t: Math.max(0, round6(late.beat - offset)) };
+    if (typeof e.d === "number") on.d = round6(e.d + t - late.beat);
+    return on;
+  };
   const moved = { ...project };
-  for (const k of SCORE_PARTS) if (Array.isArray(project[k])) moved[k] = project[k].map(e => ({ ...e, t: Math.max(0, round6(Number(e.t) - offset)) }));
+  for (const k of SCORE_PARTS) if (Array.isArray(project[k])) moved[k] = project[k].map(place);
   if (project.grid != null) moved.grid = { origin: 0 };
   return { project: moved, offset };
 }
