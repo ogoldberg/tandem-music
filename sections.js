@@ -235,14 +235,17 @@ export function addIntro(project, { bars = 2, lengths = {} } = {}) {
 // they are. A section running into the ending stops at its start and one inside it gives way to the Outro. Adding it
 // again changes nothing. `lengths` are the recordings to count, by channel (as for Repeat): one that plays past the
 // ending counts in `later`. Returns {notes, harmony, voice2, drums, placed, sections, index, later}: index is the
-// Outro's, later the time the last thing after the ending stops, else null.
-export function addEnding(project, { key, lengths = {} } = {}) {
+// Outro's, later the time the last thing after the ending stops, else null. `through` (seconds) makes the ending run
+// on to the bar line at or after it, when that is later: the chord is held to there (GROW.7: a recording that goes on
+// after the last note is heard out over it).
+export function addEnding(project, { key, lengths = {}, through = 0 } = {}) {
   const tune = (Array.isArray(project.notes) ? project.notes : []).filter(n => isTime(n.t) && isTime(n.d));
   if (!tune.length) throw Error("Add ending needs a tune: sing or write the melody first.");
   const last = tune.reduce((a, n) => (n.t > a.t + EPS || (Math.abs(n.t - a.t) <= EPS && n.t + n.d > a.t + a.d) ? n : a));
   const { origin, bar } = barGrid(project);
   const from = round3(Math.max(0, origin + Math.floor((last.t - origin) / bar + 1e-6) * bar));
-  const to = round3(Math.max(from + bar, origin + Math.ceil((last.t + last.d - origin) / bar - 1e-6) * bar));
+  const stop = Math.max(last.t + last.d, isTime(through) ? through : 0);
+  const to = round3(Math.max(from + bar, origin + Math.ceil((stop - origin) / bar - 1e-6) * bar));
   if (to > MAX_TIME + EPS) throw Error(`The song would go past ${MAX_TIME} seconds.`);
   // Only the ending's own bar changes: a section across its edges keeps its parts outside it, and the chords,
   // drums, harmony voice and sections after it stay where they are (`later` says how far they run).
