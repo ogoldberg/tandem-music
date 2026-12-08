@@ -218,3 +218,10 @@ test("a starter beat cut off at the longest song is still Tandem's own, and one 
   // A whole beat with its last hit taken away is not a cut-off beat.
   assert.ok(!isStarterBeat(grooveHits("straight", { bpm: 100, bars: 4 }).slice(0, -1), { bpm: 100 }));
 });
+
+test("a word listed for one feeling is that feeling's, though a shorter word of another starts it", () => {
+  assert.equal(readMood("bright").mood.id, "joyful");
+  assert.equal(readMood("brighter").mood.id, "hopeful");
+  assert.equal(readMood("make it brighter").mood.id, "hopeful");
+  assert.equal(readMood("brightly").mood.id, "joyful");
+});
