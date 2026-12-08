@@ -8,7 +8,7 @@ import re
 
 from playwright.sync_api import expect
 
-from test_guided import (DRAWN_LINE, LINE_TRIAL, MAC_APP, MIDI_PORTS, PRACTICE_BAR, RANGE_BOX, SECTION_TOOLS, TAKES,
+from test_guided import (DRAWN_LINE, LINE_TRIAL, MAC_APP, MIDI_PORTS, PRACTICE_BAR, RANGE_BOX, SECTION_TOOLS, SHAPE_TRIAL, TAKES,
                          VERSION_FULL, guided_page, open_view, record_take, use_server_transcriber)
 from test_playhead import drag_loop
 
@@ -19,7 +19,7 @@ TABLE = """async () => { const g = await import('/guide.js');
 # line trial (after Create harmony), a drawn line's Keep and Cancel, the comp controls (two takes), a chosen section's tools,
 # the practice bar and range, the version limit's question, the sung harmony's
 # own controls (once it is sung), the Mac app's folder buttons and RESUME.1's Welcome back card (only on reopening).
-STATE = set(MAC_APP + MIDI_PORTS + LINE_TRIAL + DRAWN_LINE + TAKES + SECTION_TOOLS + PRACTICE_BAR + RANGE_BOX + VERSION_FULL
+STATE = set(MAC_APP + MIDI_PORTS + LINE_TRIAL + DRAWN_LINE + SHAPE_TRIAL + TAKES + SECTION_TOOLS + PRACTICE_BAR + RANGE_BOX + VERSION_FULL
             + ["gvoice2next", "gvoice2keep", "gvoice2cancel", "gopenfolder", "gsavefolder",
                "playvoice2sung", "voice2sungmute", "removevoice2sung", "gsharevoice", "gideafit",
                "gresumekeep", "gresumenew"])
