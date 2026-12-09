@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cleanSections, markSection, unmarkSection, repeatSection, deleteSection, moveSection, sectionAt, snapToBeat,
-  SECTION_NAMES, SECTION_PARTS, MAX_SECTIONS, MIN_SECTION_SECONDS, addIntro, addEnding,
+  SECTION_NAMES, SECTION_PARTS, MAX_SECTIONS, MIN_SECTION_SECONDS, addIntro, addEnding, matchSections, MAX_EVENTS,
 } from "../sections.js";
 import { projectFromState } from "../versions.js";
 import { timelineEnd } from "../playhead.js";
@@ -332,4 +332,59 @@ test("GROW.7: Add ending counts its bars from the block the last note is in, whe
   const beat = { ...p, notes: [{ m: 69, t: 1, d: 0.1 }], sections: [{ name: "Verse", from: 0.667, to: 6 }] };
   const outro = x => addEnding(x, { key }).sections.find(s => s.name === "Outro");
   assert.deepEqual(outro(beat), outro({ ...beat, sections: [] }));
+});
+
+// GROW.5: Verse 0-4, Chorus 4-8, Verse 8-12 (a note changed in it), Verse 12-14 (shorter).
+const verses = () => ({
+  bpm: 120,
+  notes: [{ m: 60, t: 0, d: 1 }, { m: 62, t: 2, d: 3 }, { m: 64, t: 4, d: 1 }, { m: 60, t: 8, d: 1 }, { m: 63, t: 10, d: 1 }, { m: 60, t: 12, d: 1 }],
+  harmony: [{ m: 48, t: 0, d: 4 }, { m: 53, t: 4, d: 4 }, { m: 48, t: 8, d: 4 }],
+  voice2: [{ m: 64, t: 9, d: 1 }],
+  drums: [{ k: "kick", t: 0 }, { k: "snare", t: 5 }, { k: "kick", t: 8 }, { k: "hat", t: 8.5 }],
+  sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 8 }, { name: "Verse", from: 8, to: 12 }, { name: "Verse", from: 12, to: 14 }],
+});
+
+test("GROW.5: Make every Verse like this one copies the chosen block over each other block of its name and length", () => {
+  const p = verses(), r = matchSections(p, 2);
+  // The first Verse now holds the second's notes, chords, harmony voice and drums; the Chorus and the short Verse are as they were.
+  assert.deepEqual(byTime(r.notes), [
+    { m: 60, t: 0, d: 1 }, { m: 63, t: 2, d: 1 }, { m: 64, t: 4, d: 1 }, { m: 60, t: 8, d: 1 }, { m: 63, t: 10, d: 1 }, { m: 60, t: 12, d: 1 },
+  ]);
+  assert.deepEqual(byTime(r.harmony), [{ m: 48, t: 0, d: 4 }, { m: 53, t: 4, d: 4 }, { m: 48, t: 8, d: 4 }]);
+  assert.deepEqual(byTime(r.voice2), [{ m: 64, t: 1, d: 1 }, { m: 64, t: 9, d: 1 }]);
+  assert.deepEqual(byTime(r.drums), [{ k: "kick", t: 0 }, { k: "hat", t: 0.5 }, { k: "snare", t: 5 }, { k: "kick", t: 8 }, { k: "hat", t: 8.5 }]);
+  assert.deepEqual(r.sections, p.sections);
+  assert.equal(r.index, 2);
+  assert.deepEqual(r.changed, [0]);
+  assert.deepEqual(r.same, []);
+  // The 2 s Verse is another length: left alone and named.
+  assert.deepEqual(r.skipped, [3]);
+  assert.equal(r.placed, null);
+  assert.deepEqual(p, verses());
+  // Made alike, they are alike: nothing more to change, and the parts are the project's own.
+  const again = matchSections({ ...p, ...r }, 0);
+  assert.deepEqual(again.changed, []);
+  assert.deepEqual(again.same, [2]);
+  assert.equal(again.notes, r.notes);
+});
+
+test("GROW.5: a note held into a matched block from before it stays, and a copied note keeps its length past the block's end", () => {
+  const p = verses();
+  p.notes.push({ m: 55, t: 7, d: 2 }, { m: 67, t: 3, d: 3 });
+  const r = matchSections(p, 0);
+  // The note from 7 s held into the second Verse is kept; the first Verse's note held past its end is copied as it is.
+  assert.ok(r.notes.some(n => n.m === 55 && n.t === 7 && n.d === 2));
+  assert.ok(r.notes.some(n => n.m === 67 && n.t === 11 && n.d === 3));
+  assert.deepEqual(r.changed, [2]);
+});
+
+test("GROW.5: matching needs another block of the name and the length, and keeps to the limits", () => {
+  const p = verses();
+  assert.throws(() => matchSections(p, 1), /No other block is called Chorus/);
+  assert.throws(() => matchSections({ ...p, sections: p.sections.slice(1) }, 2), /Every other Verse is a different length/);
+  assert.throws(() => matchSections(p, 4), /Choose a section first/);
+  // Many notes in one Verse copied over two others go past the melody's limit.
+  const many = Array.from({ length: 1500 }, (_, n) => ({ m: 60, t: Math.round(n * 2.6) / 1000, d: 0.002 }));
+  const big = { bpm: 120, notes: many, sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Verse", from: 4, to: 8 }, { name: "Verse", from: 8, to: 12 }] };
+  assert.throws(() => matchSections(big, 0), new RegExp(`more than ${MAX_EVENTS} notes`));
 });

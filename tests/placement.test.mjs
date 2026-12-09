@@ -4,9 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cleanPlaced, cleanClips, clipsOf, withClips, withoutClips, placedSeconds, repeatClips, deleteClips, moveClips,
-  placeSamples, placeNotes, edgeGain, placeKey, isWhole, MAX_CLIPS, PLACE_FADE,
+  placeSamples, placeNotes, edgeGain, placeKey, isWhole, MAX_CLIPS, PLACE_FADE, matchClips, clipsWithin,
 } from "../placement.js";
-import { repeatSection, deleteSection, moveSection } from "../sections.js";
+import { repeatSection, deleteSection, moveSection, matchSections } from "../sections.js";
 
 const whole = s => [{ from: 0, to: s, at: 0 }];
 
@@ -132,4 +132,36 @@ test("a section edit changes the notes and the clips alike, and leaves no entry 
   const again = repeatSection({ ...project, placed: r.placed, sections: r.sections }, 1);
   assert.deepEqual(again.placed.voice, [{ from: 0, to: 4, at: 0 }, { from: 2, to: 4, at: 4 }, { from: 2, to: 6, at: 6 }]);
   assert.deepEqual(cleanClips(again.placed.voice), again.placed.voice);
+});
+
+test("GROW.5: match plays the chosen section's stretch over each target and moves nothing else", () => {
+  // A 12 s take; the section 0..4 played over 8..12 too: 0..8 at 0, then 0..4 at 8.
+  assert.deepEqual(matchClips(whole(12), { from: 0, to: 4 }, [{ from: 8, to: 12 }]), [{ from: 0, to: 8, at: 0 }, { from: 0, to: 4, at: 8 }]);
+  // A later section over an earlier one: 8..12 at 0, and the rest from 4 s as it was.
+  assert.deepEqual(matchClips(whole(12), { from: 8, to: 12 }, [{ from: 0, to: 4 }]), [{ from: 8, to: 12, at: 0 }, { from: 4, to: 12, at: 4 }]);
+  // Two targets, and a recording that ends inside the last of them: what it played there is gone.
+  assert.deepEqual(matchClips(whole(10), { from: 4, to: 6 }, [{ from: 0, to: 2 }, { from: 8, to: 10 }]),
+    [{ from: 4, to: 6, at: 0 }, { from: 2, to: 8, at: 2 }, { from: 4, to: 6, at: 8 }]);
+  // A section with nothing playing in it leaves its targets silent.
+  assert.deepEqual(matchClips(whole(4), { from: 6, to: 8 }, [{ from: 2, to: 4 }]), [{ from: 0, to: 2, at: 0 }]);
+  // What a block holds, in its own time.
+  assert.deepEqual(clipsWithin(whole(6), { from: 2, to: 4 }), [{ from: 2, to: 4, at: 0 }]);
+  assert.deepEqual(clipsWithin([{ from: 0, to: 2, at: 0 }, { from: 0, to: 2, at: 4 }], { from: 3, to: 6 }), [{ from: 0, to: 2, at: 1 }]);
+});
+
+test("GROW.5: Make every Verse like this one carries the recordings' clips with the notes", () => {
+  const p = { bpm: 120, notes: [{ m: 60, t: 0, d: 1 }, { m: 62, t: 8, d: 1 }], sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 8 }, { name: "Verse", from: 8, to: 12 }] };
+  const r = matchSections(p, 2, { lengths: { voice: 12, band: 6 } });
+  assert.deepEqual(r.placed, {
+    voice: [{ from: 8, to: 12, at: 0 }, { from: 4, to: 12, at: 4 }],
+    // The band ends at 6 s, so the second Verse has none of it, and now neither has the first.
+    band: [{ from: 4, to: 6, at: 4 }],
+  });
+  // Once alike, nothing is left to change, the recordings included.
+  const again = matchSections({ ...p, notes: r.notes, placed: r.placed }, 2, { lengths: { voice: 12, band: 6 } });
+  assert.deepEqual(again.changed, []);
+  assert.deepEqual(again.same, [0]);
+  // The notes alike but the recording not: the block is still changed.
+  const voiceOnly = matchSections({ ...p, notes: [{ m: 62, t: 0, d: 1 }, { m: 62, t: 8, d: 1 }] }, 2, { lengths: { voice: 12 } });
+  assert.deepEqual(voiceOnly.changed, [0]);
 });

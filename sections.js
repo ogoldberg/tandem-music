@@ -10,7 +10,7 @@
 
 import { barGrid, beatSeconds, songBars } from "./bars.js";
 import { tonicChord } from "./harmony.js";
-import { cleanPlaced, clipsOf, deleteClips, moveClips, placedSeconds, repeatClips, shiftClips, withClips } from "./placement.js";
+import { cleanPlaced, clipsOf, clipsWithin, deleteClips, matchClips, moveClips, placedSeconds, repeatClips, shiftClips, withClips } from "./placement.js";
 
 export const MAX_SECTIONS = 32;
 export const MAX_SECTION_NAME = 40;
@@ -129,14 +129,16 @@ const inside = (t, s) => t >= s.from - EPS && t < s.to - EPS;
 // GROW.3: every recording channel's clips after `op(clips, key)`. `lengths` gives each recording the song has
 // ({voice, band, timbre, voice2_sung, "layer-<id>"}: its length in seconds), so a channel with no entry (the
 // whole recording from zero) can be placed; a channel back at the whole recording from zero has no entry again.
-function rePlace(project, lengths, op) {
+function channels(project, lengths) {
   const placed = cleanPlaced(project.placed);
   const keys = new Set([...Object.keys(placed || {}), ...Object.entries(lengths || {}).filter(([, s]) => s > 0).map(([k]) => k)]);
+  return { placed, list: [...keys].map(key => ({ key, seconds: lengths?.[key] || 0, clips: clipsOf(placed, key, lengths?.[key] || 0) })) };
+}
+
+function rePlace(project, lengths, op) {
+  const { placed, list } = channels(project, lengths);
   let out = placed;
-  for (const key of keys) {
-    const seconds = lengths?.[key] || 0, clips = clipsOf(placed, key, seconds);
-    out = withClips(out, key, op(clips, key), seconds);
-  }
+  for (const { key, seconds, clips } of list) out = withClips(out, key, op(clips, key), seconds);
   return out;
 }
 
@@ -192,6 +194,53 @@ export function moveSection(project, i, dir, { lengths = {} } = {}) {
     return x;
   });
   return { ...parts, placed, sections: cleanSections(sections), index: dir === 1 ? b : a };
+}
+
+// GROW.5: what block r holds in one note part, in r's own time, in a fixed order, for comparing two blocks.
+function heldIn(project, part, r) {
+  const events = Array.isArray(project[part]) ? project[part] : [];
+  return events.filter(ev => inside(ev.t, r)).map(ev => ({ ...ev, t: ev.t - r.from }))
+    .sort((a, b) => a.t - b.t || (a.m ?? 0) - (b.m ?? 0) || String(a.k ?? "").localeCompare(String(b.k ?? "")) || (a.d ?? 0) - (b.d ?? 0));
+}
+
+// Two lists alike, numbers within the rounding of a copy (a copied time is rounded to the millisecond after the shift).
+function alike(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every((x, n) => {
+    const y = b[n], keys = Object.keys(x);
+    if (keys.length !== Object.keys(y).length) return false;
+    return keys.every(k => (typeof x[k] === "number" && typeof y[k] === "number" ? Math.abs(x[k] - y[k]) < 2 * EPS : x[k] === y[k]));
+  });
+}
+
+// GROW.5: blocks with the same name and the same length are the same part of the song. Section i's notes, hits and
+// recordings' clips are copied over every other block of its name and length, in every note part, replacing what
+// starts in it; nothing else moves (a note held into one from before stays as it is). Blocks of its name and
+// another length are left alone and listed. Returns {notes, harmony, voice2, drums, placed, sections, index,
+// changed, same, skipped}: changed holds the indexes of the blocks made alike, same those that already were,
+// skipped those of another length. When nothing changes the parts and placed are the project's own.
+export function matchSections(project, i, { lengths = {} } = {}) {
+  const list = cleanSections(project.sections);
+  checkIndex(list, i);
+  const s = list[i], len = s.to - s.from;
+  const others = list.map((_, k) => k).filter(k => k !== i && list[k].name === s.name);
+  if (!others.length) throw Error(`No other block is called ${s.name}.`);
+  const fits = others.filter(k => Math.abs(list[k].to - list[k].from - len) < EPS);
+  const skipped = others.filter(k => !fits.includes(k));
+  if (!fits.length) throw Error(`Every other ${s.name} is a different length, so none can be made like this one.`);
+  const { list: chans } = channels(project, lengths);
+  const holds = r => [...SECTION_PARTS.map(part => heldIn(project, part, r)), ...chans.map(c => clipsWithin(c.clips, r, c.key))];
+  const mine = holds(s);
+  const changed = fits.filter(k => !holds(list[k]).every((h, n) => alike(h, mine[n])));
+  const same = fits.filter(k => !changed.includes(k));
+  if (!changed.length) {
+    const parts = Object.fromEntries(SECTION_PARTS.map(part => [part, Array.isArray(project[part]) ? project[part] : []]));
+    return { ...parts, placed: cleanPlaced(project.placed), sections: list, index: i, changed, same, skipped };
+  }
+  const targets = changed.map(k => list[k]);
+  const parts = rework(project, t => (targets.some(x => inside(t, x)) ? null : inside(t, s) ? [0, ...targets.map(x => x.from - s.from)] : 0));
+  const placed = rePlace(project, lengths, (clips, key) => matchClips(clips, s, targets, key));
+  return { ...parts, placed, sections: list, index: i, changed, same, skipped };
 }
 
 // SONG.3: an intro and an ending, each one edit that marks an Intro or Outro section.
