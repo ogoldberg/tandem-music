@@ -6,6 +6,7 @@
 // SHEET.1: it also writes notation-chords.json and notation-chords.musicxml, a short song whose chords part has a flat root,
 // sevenths and a chord struck halfway through a held melody note, for the chord symbols (<harmony>) over the melody.
 // GROW.8: notation-sections.musicxml is the chords song with sections as rehearsal marks.
+// DYN.1: notation-levels.musicxml is the chords song with note levels as each note's dynamics.
 // The notation project is kept as it was made (other fixtures and spikes read it): only with --project is it made again.
 // Run from the repository root: node tests/fixtures/make_notation_fixture.mjs [--project]
 import { readFile, writeFile } from "node:fs/promises";
@@ -52,4 +53,13 @@ await writeFile(new URL("./notation-chords.musicxml", import.meta.url), musicXml
 // tests/notation.test.mjs holds the same list.
 const SECTIONS = [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 7 }, { name: "Outro", from: 7, to: 8 }, { name: "Ending", from: 8.5, to: 10 }];
 await writeFile(new URL("./notation-sections.musicxml", import.meta.url), musicXml({ ...chords.project, sections: SECTIONS }, { key: chords.key, title: "Sections fixture" }));
-console.log("wrote notation.musicxml, notation-chords.musicxml and notation-sections.musicxml");
+// DYN.1: the chords song with levels, as each note's dynamics: the melody's second, fourth and last notes softer and
+// the second chord at 0.6. tests/notation.test.mjs holds the same levels.
+const MELODY_LEVELS = [1, 0.5, 1, 0.75, 1, 0.3], CHORD_LEVEL = 0.6;
+const levelled = {
+  ...chords.project,
+  notes: chords.project.notes.map((n, i) => (MELODY_LEVELS[i] < 1 ? { ...n, v: MELODY_LEVELS[i] } : n)),
+  harmony: chords.project.harmony.map(n => (n.t === bar ? { ...n, v: CHORD_LEVEL } : n)),
+};
+await writeFile(new URL("./notation-levels.musicxml", import.meta.url), musicXml(levelled, { key: chords.key, title: "Levels fixture" }));
+console.log("wrote notation.musicxml, notation-chords.musicxml, notation-sections.musicxml and notation-levels.musicxml");

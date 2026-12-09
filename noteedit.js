@@ -155,7 +155,8 @@ export function duplicateToVoice(source, indices, voice, interval, key = null) {
   const from = indices.length ? checked(source, indices) : allIndices(source);
   const steps = interval?.steps, semis = interval?.semitones;
   if ((steps == null) === (semis == null) || !Number.isInteger(steps ?? semis)) throw Error("Unknown interval.");
-  let copies = from.map(i => ({ m: source[i].m, t: source[i].t, d: source[i].d })).sort((a, b) => a.t - b.t || a.m - b.m);
+  // DYN.1: a copy keeps its note's level.
+  let copies = from.map(i => { const { m, t, d, v } = source[i]; return v === undefined ? { m, t, d } : { m, t, d, v }; }).sort((a, b) => a.t - b.t || a.m - b.m);
   const all = allIndices(copies);
   copies = steps != null ? shiftInKey(copies, all, key, steps) : semis ? shiftSemitones(copies, all, semis) : copies;
   const held = new Set(voice.map(x => x.m + "@" + x.t));

@@ -254,3 +254,16 @@ test("GROW.8: a song sung in free time puts its rehearsal marks from the same ba
   const bar = musicXml(project).split(/<measure number=/)[1];
   assert.match(bar, /<rehearsal>Verse<\/rehearsal><\/direction-type><\/direction>/);
 });
+
+test("DYN.1: the levels fixture writes exactly the checked-in score the schema test validates", async () => {
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/notation-chords.json", import.meta.url), "utf8"));
+  // As tests/fixtures/make_notation_fixture.mjs writes them (that script writes files when imported, so it is not imported).
+  const MELODY_LEVELS = [1, 0.5, 1, 0.75, 1, 0.3], CHORD_LEVEL = 0.6;
+  const levelled = {
+    ...fixture.project,
+    notes: fixture.project.notes.map((n, i) => (MELODY_LEVELS[i] < 1 ? { ...n, v: MELODY_LEVELS[i] } : n)),
+    harmony: fixture.project.harmony.map(n => (n.t === 2 ? { ...n, v: CHORD_LEVEL } : n)),
+  };
+  assert.equal(musicXml(levelled, { key: fixture.key, title: "Levels fixture" }),
+    await readFile(new URL("./fixtures/notation-levels.musicxml", import.meta.url), "utf8"));
+});

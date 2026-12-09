@@ -13,18 +13,19 @@ import { arrangementSeconds, DRUM_NOTES, DRUM_SECONDS, sectionMarks, STEM_FILES 
 import { keyLabel } from "./harmony.js";
 import { isLayerKey, layerIdOf, layerKey, layerStemFile } from "./layers.js";
 import { placeKey, placeSamples } from "./placement.js";
+import { velocity } from "./levels.js";
 
 export const DAWPROJECT_FILES = Object.freeze({ project: "project.xml", metadata: "metadata.xml" });
 export const DAWPROJECT_TYPE = "application/zip";
 export const FORMAT_VERSION = "1.0";
-// Note parts: name, MIDI channel (0-based, as in the MIDI file) and velocity (0..1, the MIDI file's
-// 90 and 70 of 127).
+// Note parts: name, MIDI channel (0-based, as in the MIDI file) and the MIDI file's velocity of 127; a note's
+// `vel` (0..1) is the velocity the MIDI file gives it (DYN.1: its level, levels.js velocity) over 127.
 const NOTE_TRACKS = [
-  { key: "notes", name: "Melody", channel: 0, vel: 90 / 127, color: "#3b82f6" },
-  { key: "harmony", name: "Harmony", channel: 1, vel: 70 / 127, color: "#a855f7" },
-  { key: "voice2", name: "Harmony voice", channel: 2, vel: 80 / 127, color: "#14b8a6" },
+  { key: "notes", name: "Melody", channel: 0, vel: 90, color: "#3b82f6" },
+  { key: "harmony", name: "Harmony", channel: 1, vel: 70, color: "#a855f7" },
+  { key: "voice2", name: "Harmony voice", channel: 2, vel: 80, color: "#14b8a6" },
 ];
-const DRUMS = { name: "Drums", channel: 9, vel: 90 / 127, color: "#f97316" };
+const DRUMS = { name: "Drums", channel: 9, vel: 90, color: "#f97316" };
 // Audio tracks in the order they are listed, with their names in the DAW.
 export const AUDIO_TRACKS = Object.freeze([
   { slot: "band", name: "Band", color: "#22c55e" },
@@ -85,10 +86,10 @@ export function projectXml(project, { audio = {}, rate, application = "alpha" } 
     `<Note time="${num(beats(time))}" duration="${num(Math.max(beats(duration), 1e-6))}" channel="${channelNo}" key="${key}" vel="${num(vel)}" rel="${num(vel)}"/>`;
   for (const part of NOTE_TRACKS) {
     const notes = (project[part.key] || []).filter(n => n && finite(n.m) && finite(n.t) && finite(n.d) && n.d > 0);
-    if (notes.length) noteTrack(part.name, part.color, notes.map(n => note(Math.max(0, n.t), n.d, part.channel, Math.min(127, Math.max(0, Math.round(n.m))), part.vel)));
+    if (notes.length) noteTrack(part.name, part.color, notes.map(n => note(Math.max(0, n.t), n.d, part.channel, Math.min(127, Math.max(0, Math.round(n.m))), velocity(part.vel, n) / 127)));
   }
   const hits = (project.drums || []).filter(h => h && finite(h.t) && DRUM_NOTES[h.k] != null);
-  if (hits.length) noteTrack(DRUMS.name, DRUMS.color, hits.map(h => note(Math.max(0, h.t), DRUM_SECONDS, DRUMS.channel, DRUM_NOTES[h.k], DRUMS.vel)));
+  if (hits.length) noteTrack(DRUMS.name, DRUMS.color, hits.map(h => note(Math.max(0, h.t), DRUM_SECONDS, DRUMS.channel, DRUM_NOTES[h.k], velocity(DRUMS.vel, h) / 127)));
   for (const { slot, name, color } of audioTracks(project)) {
     const a = audio[slot];
     if (!a) continue;

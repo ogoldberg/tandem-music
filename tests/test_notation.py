@@ -178,3 +178,21 @@ def test_the_sections_fixture_is_valid_and_its_rehearsal_marks_read_back_where_t
     assert [len(p.getElementsByClass(music21.stream.Measure)) for p in written.parts] == [5, 5]
     chords = music21.converter.parse(str(CHORDS), format="musicxml").stripTies().parts
     assert sounding(melody.stripTies()) == sounding(chords[0]) and sounding(harmony.stripTies()) == sounding(chords[1])
+
+
+# DYN.1: the chords song with note levels as each note's dynamics (make_notation_fixture.mjs).
+LEVELS = FIXTURES / "notation-levels.musicxml"
+
+
+def test_the_levels_fixture_is_valid_and_its_dynamics_read_back_as_velocities():
+    xsd = schema()
+    assert xsd.validate(etree.parse(str(LEVELS))), xsd.error_log.filter_from_errors()
+    written = music21.converter.parse(str(LEVELS), format="musicxml")
+    played = lambda part: [n for n in part.recurse().notes if not isinstance(n, music21.harmony.ChordSymbol)]
+    melody, harmony = (played(p) for p in written.parts)
+    # A note's dynamics is a percentage of forte (velocity 90); a note without one has no velocity of its own.
+    assert [n.volume.velocity for n in melody] == [None, 45, None, 68, None, 27]
+    assert [n.volume.velocity for n in harmony] == [None, 54, None, None, None]
+    # The notes are those of the chords fixture.
+    chords = music21.converter.parse(str(CHORDS), format="musicxml").stripTies().parts
+    assert sounding(written.parts[0].stripTies()) == sounding(chords[0]) and sounding(written.parts[1].stripTies()) == sounding(chords[1])

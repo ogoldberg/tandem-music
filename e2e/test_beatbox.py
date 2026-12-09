@@ -32,6 +32,8 @@ def test_the_device_reads_a_beat_as_the_server_does_without_sending_it(studio):
     server = draft(page)["drums"]
     # The browser decodes the take at its own rate, so the names may differ from the fixture's; the count does not.
     assert len(server) == 16
+    # DYN.1: the second bar's hats are ghosted, so the hits carry levels.
+    assert any(h.get("v", 1) < 0.6 for h in server if h["k"] == "hat")
     assert len(seen) == 1
 
     # On the device: the same hits, and nothing sent.

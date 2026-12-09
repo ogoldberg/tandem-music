@@ -10,6 +10,7 @@ import { keySignature, PROGRAMS, sectionMarks } from "./daw.js";
 import { assignLyrics, sixteenth, GRID } from "./lyrics.js";
 import { readChords } from "./harmony.js";
 import { fromBarLine } from "./bars.js";
+import { levelOf, dynamicsPercent } from "./levels.js";
 
 // Divisions per quarter note: the grid is a sixteenth note, and a 4/4 measure is 16 of them.
 export const DIVISIONS = GRID;
@@ -66,7 +67,7 @@ function pieces(at, length, rest) {
   return out;
 }
 
-// A part as measures of written events: {rest, pitches, at, length, value, tieStart, tieStop}, with
+// A part as measures of written events: {rest, pitches, levels, at, length, value, tieStart, tieStop}, with
 // `at` and `length` in sixteenths within the measure, and `onset` (the sixteenth the note starts on)
 // on the first piece of a note, for its lyric (LYR.1). Every measure adds up to MEASURE.
 export function partMeasures(notes, bpm) {
@@ -76,9 +77,10 @@ export function partMeasures(notes, bpm) {
     if (!n || !finite(n.m) || !finite(n.t) || !finite(n.d) || n.d <= 0) continue;
     const start = grid(n.t), end = Math.max(start + 1, grid(n.t + n.d));
     const m = Math.min(127, Math.max(0, Math.round(n.m)));
-    const at = onsets.get(start) || { start, end, pitches: new Set() };
+    const at = onsets.get(start) || { start, end, pitches: new Map() };
     at.end = Math.max(at.end, end);
-    at.pitches.add(m);
+    // DYN.1: a pitch struck twice on one sixteenth is one note at the louder level.
+    at.pitches.set(m, Math.max(at.pitches.get(m) ?? 0, levelOf(n)));
     onsets.set(start, at);
   }
   const chords = [...onsets.values()].sort((a, b) => a.start - b.start);
@@ -98,7 +100,8 @@ export function partMeasures(notes, bpm) {
   let cursor = 0;
   for (const c of chords) {
     if (c.start > cursor) spans.push({ start: cursor, end: c.start, pitches: null });
-    spans.push({ start: c.start, end: c.end, pitches: [...c.pitches].sort((a, b) => a - b) });
+    const pitches = [...c.pitches.keys()].sort((a, b) => a - b);
+    spans.push({ start: c.start, end: c.end, pitches, levels: pitches.map(m => c.pitches.get(m)) });
     cursor = c.end;
   }
   if (cursor < total) spans.push({ start: cursor, end: total, pitches: null });
@@ -110,7 +113,7 @@ export function partMeasures(notes, bpm) {
       for (const p of pieces(from - bar * MEASURE, to - from, !span.pitches)) written.push({ bar, ...p });
     }
     written.forEach((w, i) => measures[w.bar].push({
-      rest: !span.pitches, pitches: span.pitches || [], at: w.at, length: w.value.length, value: w.value,
+      rest: !span.pitches, pitches: span.pitches || [], levels: span.levels || [], at: w.at, length: w.value.length, value: w.value,
       tieStart: !!span.pitches && i < written.length - 1, tieStop: !!span.pitches && i > 0,
       onset: span.pitches && i === 0 ? span.start : null,
     }));
@@ -171,7 +174,9 @@ function noteXml(e, sf, lyric = null) {
   const tied = (e.tieStop ? ['<tied type="stop"/>'] : []).concat(e.tieStart ? ['<tied type="start"/>'] : []);
   return e.pitches.map((m, i) => {
     const { step, alter, octave } = spell(m, sf);
-    return "<note>" + (i ? "<chord/>" : "")
+    // DYN.1: a note softer than its part's usual level says how soft where it is struck.
+    const dyn = e.tieStop ? null : dynamicsPercent({ v: e.levels?.[i] });
+    return (dyn === null ? "<note>" : `<note dynamics="${dyn}">`) + (i ? "<chord/>" : "")
       + `<pitch><step>${step}</step>${alter ? `<alter>${alter}</alter>` : ""}<octave>${octave}</octave></pitch>`
       + `<duration>${e.length}</duration>${ties.join("")}<voice>1</voice><type>${e.value.type}</type>${e.value.dot ? "<dot/>" : ""}`
       + (tied.length ? `<notations>${tied.join("")}</notations>` : "") + (i ? "" : lyricXml(lyric)) + "</note>";

@@ -116,11 +116,12 @@ export function planNote(instrument, m, t, d, sampleRate) {
 
 const RAMP = { set: "setValueAtTime", linear: "linearRampToValueAtTime", exp: "exponentialRampToValueAtTime" };
 
-// Build and schedule the Web Audio nodes for one note. Returns the plan for inspection.
-export function playNote(ac, instrument, m, t, d, destination = ac.destination) {
+// Build and schedule the Web Audio nodes for one note. Returns the plan for inspection. DYN.1: `level` (levels.js
+// levelOf, 0.05..1) scales the note's whole envelope.
+export function playNote(ac, instrument, m, t, d, destination = ac.destination, level = 1) {
   const plan = planNote(instrument, m, t, d, ac.sampleRate);
   const amp = ac.createGain();
-  for (const e of plan.gain) amp.gain[RAMP[e.kind]](e.value, e.time);
+  for (const e of plan.gain) amp.gain[RAMP[e.kind]](e.value * level, e.time);
   amp.connect(destination);
   let input = amp;
   if (plan.filter) {
@@ -160,12 +161,13 @@ export function playNote(ac, instrument, m, t, d, destination = ac.destination) 
 
 // A drum hit on oscillators (kick, snare or hat), for when the drum samples are missing or still loading; the studio
 // and the capture page's starter beat (REC.3) both use it.
-export function synthDrum(ac, k, t, destination = ac.destination) {
+// DYN.1: `level` scales the hit.
+export function synthDrum(ac, k, t, destination = ac.destination, level = 1) {
   const o = ac.createOscillator(), g = ac.createGain();
   o.type = k === "hat" ? "square" : "sine";
   o.frequency.setValueAtTime(k === "kick" ? 140 : k === "snare" ? 210 : 1200, t);
   o.frequency.exponentialRampToValueAtTime(k === "kick" ? 52 : k === "snare" ? 100 : 700, t + 0.12);
-  g.gain.setValueAtTime(k === "hat" ? 0.025 : 0.14, t);
+  g.gain.setValueAtTime((k === "hat" ? 0.025 : 0.14) * level, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + (k === "kick" ? 0.22 : 0.10));
   o.connect(g); g.connect(destination); o.start(t); o.stop(t + 0.24);
 }

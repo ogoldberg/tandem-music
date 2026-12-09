@@ -60,6 +60,7 @@ import {songSheet} from './sheet.js';
 import {dawProject} from './dawproject.js';
 import {tuneInChunks,sectionLimits,harmonyTargets,keepSpans,harmonyFingerprint,HARMONY_LOWEST,HARMONY_HIGHEST} from './tuning.js';
 import {STEPS,HELPERS,PITCH_AMOUNTS,BEAT_STYLES,normalizeSettings,readSettings,writeSettings,afterTake,stepSummaries,speedText,pitchAmountName,nextStep,previousStep,isChords,planSentence,layerSentence,takeReport,VIEWS,VIEW_GROUPS,viewById,nextView,previousView,playsText,beforeText,viewSummaries,suggestNext,songLines,MOVES,studioPart,guidedPlace,resumeCard,intoLine} from './guide.js';
+import {levelOf,noteLevels} from './levels.js';
 import {midiSupported,listPorts,partChannels,readMessage,createKeyRecorder,addTake,songEvents,silence,createSender,COUNT_IN_BEATS} from './midi.js';
 import {estimateTempo,quantizeProject,barOrigin} from './groove.js';
 import {createTapper,tapText,TAP_MIN,TAP_RESET} from './tap.js';
@@ -697,8 +698,9 @@ function sampleParts(src=state){const p=[];if(src.notes.length&&INSTRUMENTS.incl
 // Preload what the project uses; a part that failed to load is retried only by Play or Export.
 function loadSamples(){samples.load(sampleParts().filter(n=>!samples.error(n)))}
 function sampleNote(parts){const missing=parts.filter(n=>!samples.ready(n));if(!missing.length)return'';const err=missing.map(n=>samples.error(n)).find(Boolean);return' with synthesized '+missing.map(n=>n==='drums'?'drums':VOICES[n].label).join(', ')+(err?' (samples failed to load: '+err.message+')':' (samples still loading)')}
-function synth(ac,m,t,d,instrument,destination=ac.destination){if(!playSample(ac,samples,instrument,m,t,d,destination))playNote(ac,instrument,m,t,d,destination)}
-function drum(ac,k,t,destination=ac.destination){if(!playDrumSample(ac,samples,k,t,destination))synthDrum(ac,k,t,destination)}
+// DYN.1: level is the note's (levels.js levelOf), so Play and the exports sound each note as loud as it was read in.
+function synth(ac,m,t,d,instrument,destination=ac.destination,level=1){if(!playSample(ac,samples,instrument,m,t,d,destination,level))playNote(ac,instrument,m,t,d,destination,level)}
+function drum(ac,k,t,destination=ac.destination,level=1){if(!playDrumSample(ac,samples,k,t,destination,level))synthDrum(ac,k,t,destination,level)}
 // The harmony plays a little under the melody (a triad is three voices at once).
 const HARMONY_GAIN=.6,VOICE2_GAIN=.8;function harmonyBus(ac,gain=HARMONY_GAIN){const g=ac.createGain();g.gain.value=gain;g.connect(ac.destination);return g}
 // GEN.2: the generated band plays from the project's zero, a little under the melody, unless it is muted.
@@ -755,7 +757,7 @@ function placedBuffer(buf,clips){if(clips==null)return buf;const sig=JSON.string
 async function songParts({voice=false,midi=false,src=state}={}){const parts=midi?[]:sampleParts(src),heard=[],hear=(buf,key)=>{const b=placedBuffer(buf,src.placed?.[key]??null);if(b)heard.push([b,key])};for(const k of GEN_KEYS){const b=src[k]&&!(k==='voice2_sung'&&src===state&&lineTry)?partBlob(k,src):null;if(b)hear(await bandBuffer(b),k)}for(const l of src.layers||[]){const b=layerBlob(l.id);if(b)hear(await bandBuffer(b),layerKey(l.id))}if(bestTake())hear(await bandBuffer(bestTake()),'voice');await loadWithin(samples,parts,3000);const v2=voice2Heard(src);return{parts,heard,voice,gains:liveGains(voice,src,presentParts(src)),p:structuredClone({notes:src.notes,harmony:src.harmony,voice2:v2.notes,drums:src.drums,instrument:src.instrument,harmony_instrument:src.harmony_instrument,voice2_instrument:v2.instrument})}}
 // Schedules the song's segment seg ({from,to,at}: song times from..to played at now+at) in ac: the recorded parts, and the
 // notes and drums unless notes is false (a MIDI output plays them). Returns the project clipped to the segment.
-function scheduleSong(ac,now,{p,heard,gains},seg,{notes=true,buses=null}={}){const c=clipProject(p,seg.from,seg.to),at=now+seg.at;buses??=makeBuses(ac,gains);for(const [buf,part] of heard){if(seg.from>=buf.duration)continue;const src=ac.createBufferSource();src.buffer=buf;src.connect(buses[part]);src.start(at,seg.from,Math.min(seg.to,buf.duration)-seg.from)}if(notes){c.notes.forEach(n=>synth(ac,n.m,at+n.t,n.d,p.instrument,buses.melody));c.harmony.forEach(n=>synth(ac,n.m,at+n.t,n.d,p.harmony_instrument,buses.harmony));c.voice2.forEach(n=>synth(ac,n.m,at+n.t,n.d,p.voice2_instrument,buses.voice2));c.drums.forEach(n=>drum(ac,n.k,at+n.t,buses.drums))}return c}
+function scheduleSong(ac,now,{p,heard,gains},seg,{notes=true,buses=null}={}){const c=clipProject(p,seg.from,seg.to),at=now+seg.at;buses??=makeBuses(ac,gains);for(const [buf,part] of heard){if(seg.from>=buf.duration)continue;const src=ac.createBufferSource();src.buffer=buf;src.connect(buses[part]);src.start(at,seg.from,Math.min(seg.to,buf.duration)-seg.from)}if(notes){c.notes.forEach(n=>synth(ac,n.m,at+n.t,n.d,p.instrument,buses.melody,levelOf(n)));c.harmony.forEach(n=>synth(ac,n.m,at+n.t,n.d,p.harmony_instrument,buses.harmony,levelOf(n)));c.voice2.forEach(n=>synth(ac,n.m,at+n.t,n.d,p.voice2_instrument,buses.voice2,levelOf(n)));c.drums.forEach(n=>drum(ac,n.k,at+n.t,buses.drums,levelOf(n)))}return c}
 async function playback({lead=0,click=false,voice=false,from=0,loop=null,src=state}={}){const trial=src===state&&!!shapeTry;if(trial)src=shapeTrial();stop();trialPlay=trial||(src===state&&!!lineTry);const ac=context();await ac.resume();const out=midiOutput();status('Loading instruments');const music=await songParts({voice,midi:!!out,src}),parts=music.parts;if(ctx!==ac)return null;
  from=Math.max(0,from||0);if(loop&&from>=loop.end)loop=null;const now=ac.currentTime+.06+lead,events=[],channel=out?Number($('midichannel').value):0,song=out?createSender(events):null,buses=makeBuses(ac,music.gains,voiceRoom(src));
  const schedule=seg=>{const c=scheduleSong(ac,now,music,seg,{notes:!out,buses});if(out){const g=playing?.ac===ac?playing.gains:music.gains;for(const e of songEvents({...c,notes:g.melody?c.notes:[],harmony:g.harmony?c.harmony:[],voice2:g.voice2?c.voice2:[],drums:g.drums?c.drums:[]},channel))events.push({...e,t:e.t+seg.at})}};
@@ -916,7 +918,7 @@ function wavBlob(samples,sr){const b=new ArrayBuffer(44+samples.length*2),v=new 
 const EXPORT_WAIT_MS=15000;
 // EXP.1: each part renders on its own, from zero, at STEM_RATE; Export WAV is their sum, so the stems line up with it sample for sample.
 // The exports work on a copy of the project taken when they start, so an edit made while they render cannot mix two versions (#62 review).
-async function renderPart(p,part,frames){const ac=new OfflineAudioContext(1,frames,STEM_RATE);if(part==='melody')p.notes.forEach(n=>synth(ac,n.m,n.t,n.d,p.instrument));else if(part==='harmony'){const hb=harmonyBus(ac);p.harmony.forEach(n=>synth(ac,n.m,n.t,n.d,p.harmony_instrument,hb))}else if(part==='voice2'){const vb=harmonyBus(ac,VOICE2_GAIN);p.voice2.forEach(n=>synth(ac,n.m,n.t,n.d,p.voice2_instrument,vb))}else p.drums.forEach(n=>drum(ac,n.k,n.t));return (await ac.startRendering()).getChannelData(0)}
+async function renderPart(p,part,frames){const ac=new OfflineAudioContext(1,frames,STEM_RATE);if(part==='melody')p.notes.forEach(n=>synth(ac,n.m,n.t,n.d,p.instrument,ac.destination,levelOf(n)));else if(part==='harmony'){const hb=harmonyBus(ac);p.harmony.forEach(n=>synth(ac,n.m,n.t,n.d,p.harmony_instrument,hb,levelOf(n)))}else if(part==='voice2'){const vb=harmonyBus(ac,VOICE2_GAIN);p.voice2.forEach(n=>synth(ac,n.m,n.t,n.d,p.voice2_instrument,vb,levelOf(n)))}else p.drums.forEach(n=>drum(ac,n.k,n.t,ac.destination,levelOf(n)));return (await ac.startRendering()).getChannelData(0)}
 // MIX.1: each part at its mixer level; a part the mixer silences has no stem. With voice, the most finished take is a part
 // when unmuted in the mixer (the voice.wav stem), and the song is at least as long as it.
 const fitted=(x,frames,gain)=>{const out=new Float32Array(frames);for(let i=0;i<Math.min(frames,x.length);i++)out[i]=x[i]*gain;return out};
@@ -1309,7 +1311,8 @@ $('analyze').onclick=async()=>{transcribed={state:'failed',note:'',times:[]};try
  }else{
    obj=await(await audioRequest('/api/analyze',mode,buffer)).json();
  }
- const found=mode==='melody'?obj.notes||[]:obj.drums||[];
+ // DYN.1: each sung note's level is how loud it was sung (levels.js noteLevels, against the loudest note).
+ const found=mode==='melody'?noteLevels(obj.notes||[],buffer.getChannelData(0),buffer.sampleRate):obj.drums||[];
  // A long take is read for its first minute only, so a take heard only after it is told to start sooner, not to sing closer.
  if(!found.length){transcribed={state:'empty',note:'',times:[]};status(mode==='rhythm'?'No drum hits were heard in the take, so your drums are as they were. Beatbox closer to the microphone and record again.':note?'Nothing was heard in the first '+TRANSCRIBE_SECONDS+' seconds of the '+Math.round(whole.duration)+'-second take, so your notes are as they were. Start singing sooner, or record a shorter take.':'Nothing was heard in the take, so your notes are as they were. Sing closer to the microphone and record again.');return}
  // GROW.3: the notes are read in the take's own time and carried to every place the voice plays in the song.
@@ -1556,6 +1559,7 @@ async function readLayer(blob,into,name){let notes=[],drums=[];
  if(into!=='drums'&&$('transcriber').value==='basic-pitch'){status('Loading Basic Pitch on this device…');const {transcribeWithBasicPitch,slowBackendNote}=await import('./transcription.js');notes=await transcribeWithBasicPitch(await decoded(blob),(p,b)=>status('Transcribing '+name+' on device: '+p+'%'+slowBackendNote(b,{server:true})))}
  else if(into==='drums'&&$('transcriber').value==='basic-pitch'){status('Reading the beat in '+name+' on this device…');drums=beatsOnDevice(await decoded(blob))}
  else{const form=new FormData();const buf=await decoded(blob);form.append('file',monoWav(into==='drums'?buf:await atRate(buf,ANALYZE_RATE)),'layer.wav');const obj=await(await request('/api/analyze?mode='+(into==='drums'?'rhythm':'melody'),{method:'POST',body:form})).json();notes=obj.notes||[];drums=obj.drums||[]}
+ if(notes.length){const mono=monoBuffer(await decoded(blob));notes=noteLevels(notes,mono.getChannelData(0),mono.sampleRate)}
  return {notes,drums}}
 async function transcribeLayer(id,into){const l=state.layers.find(x=>x.id===id),blob=layerBlob(id);if(!l||!blob)throw Error("that layer's recording is not on this device");if(!LAYER_TARGETS.includes(into))throw Error('unknown part');status('Transcribing '+l.name+'…');const read=await readLayer(blob,into,l.name),clips=state.placed?.[layerKey(id)]??null,notes=placeNotes(clips,read.notes),drums=placeNotes(clips,read.drums);
  edit('Transcribe '+l.name+' into the '+INTO_NAMES[into],()=>{if(into==='drums')state.drums=drums;else if(into==='harmony')state.harmony=notes;else state.notes=notes;state.layers=setInto(state.layers,id,into)});

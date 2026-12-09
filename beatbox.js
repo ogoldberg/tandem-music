@@ -123,7 +123,7 @@ export function rfftMagnitudes(x) {
   return out;
 }
 
-// The drum hits [{t, k}] in a mono take: analyze_drums(x, sr).
+// The drum hits [{t, k, v?}] in a mono take: analyze_drums(x, sr).
 export function readBeats(x, sr) {
   const hop = Math.max(128, Math.floor(sr * .01)), env = [];
   for (let i = 0; i < x.length; i += hop) {
@@ -144,7 +144,24 @@ export function readBeats(x, sr) {
     let weighted = 0, total = 0;
     for (let k = 0; k < spectrum.length; k++) { weighted += k * bin * spectrum[k]; total += spectrum[k]; }
     const centroid = weighted / (total + 1e-9);
-    hits.push({ t: Number((p * hop / sr).toFixed(3)), k: centroid < 700 ? "kick" : centroid < 2300 ? "snare" : "hat" });
+    let peak = 0;
+    for (let i = 0; i < seg.length; i++) peak = Math.max(peak, Math.abs(seg[i]));
+    hits.push({ t: Number((p * hop / sr).toFixed(3)), k: centroid < 700 ? "kick" : centroid < 2300 ? "snare" : "hat", peak });
   }
-  return hits;
+  return drumLevels(hits);
+}
+
+// DYN.1: drum_levels(hits): each hit's level `v` is its peak over the loudest peak of its own kind, to two decimals
+// (rounded half up), at least .05, and left out when it is 1, so an even beat reads as before.
+export function drumLevels(hits) {
+  const top = {};
+  for (const h of hits) top[h.k] = Math.max(top[h.k] ?? 0, h.peak);
+  return hits.map(h => {
+    const hit = { t: h.t, k: h.k };
+    if (top[h.k] > 0) {
+      const v = Math.max(.05, Math.floor(h.peak / top[h.k] * 100 + .5) / 100);
+      if (v < 1) hit.v = v;
+    }
+    return hit;
+  });
 }
