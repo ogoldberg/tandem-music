@@ -6,7 +6,7 @@
 // still sounding when the next one starts is cut there, so each part reads as one voice.
 // DOM-free so Node tests import it directly.
 
-import { keySignature, PROGRAMS } from "./daw.js";
+import { keySignature, PROGRAMS, sectionMarks } from "./daw.js";
 import { assignLyrics, sixteenth, GRID } from "./lyrics.js";
 import { readChords } from "./harmony.js";
 import { fromBarLine } from "./bars.js";
@@ -156,6 +156,12 @@ function harmonyXml(c, sf, offset) {
     + (offset ? `<offset>${offset}</offset>` : "") + "</harmony>";
 }
 
+// GROW.8: a section's name as a rehearsal mark over the first part, offset to where in the note or rest it starts.
+function rehearsalXml(name, offset) {
+  return `<direction placement="above"><direction-type><rehearsal>${escape(name)}</rehearsal></direction-type>`
+    + (offset ? `<offset>${offset}</offset>` : "") + "</direction>";
+}
+
 function noteXml(e, sf, lyric = null) {
   if (e.rest) {
     if (e.whole) return `<note><rest measure="yes"/><duration>${MEASURE}</duration><voice>1</voice></note>`;
@@ -178,7 +184,7 @@ function noteXml(e, sf, lyric = null) {
 export function musicXml(song, { key = null, title = "Tandem" } = {}) {
   const bpm = finite(song.bpm) && song.bpm > 0 ? song.bpm : 100;
   // HUM.2: the bars are counted from the song's own first bar line (a take sung in free time does not start at zero).
-  const { project } = fromBarLine({ ...song, bpm });
+  const { project, offset } = fromBarLine({ ...song, bpm });
   const parts = PARTS.map(p => ({ ...p, notes: (Array.isArray(project[p.key]) ? project[p.key] : []).filter(n => n && finite(n.m) && finite(n.t) && finite(n.d) && n.d > 0) }))
     .filter(p => p.notes.length);
   if (!parts.length) throw Error("Nothing to write as notation yet: add melody or harmony notes first.");
@@ -191,7 +197,9 @@ export function musicXml(song, { key = null, title = "Tandem" } = {}) {
   const written = parts.map(p => partMeasures(p.notes, bpm));
   // LYR.1: the lyrics go on the melody, by the sixteenth each syllable's note starts on.
   const lyrics = parts.map(p => (p.key === "notes" && typeof project.lyrics === "string" ? assignLyrics(p.notes, project.lyrics, bpm).byOnset : null));
-  const bars = Math.max(...written.map(w => w.length));
+  // GROW.8: the sections, from the same bar line as the notes, as rehearsal marks; the score runs to the last one's bar.
+  const marks = sectionMarks(song).map(m => ({ name: m.name, at: sixteenth(Math.max(0, m.t - offset), bpm) }));
+  const bars = Math.max(...written.map(w => w.length), ...marks.map(m => Math.floor(m.at / MEASURE) + 1));
   // SHEET.1: the chord symbols go over the first part, the melody when there is one, as on a lead sheet.
   const symbols = chordSymbols(project, { key });
   const lines = [
@@ -224,7 +232,12 @@ export function musicXml(song, { key = null, title = "Tandem" } = {}) {
         if (i === 0) lines.push(`      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${round2(bpm)}</per-minute></metronome></direction-type><sound tempo="${round2(bpm)}"/></direction>`);
       }
       const here = i === 0 ? symbols.filter(c => c.at >= n * MEASURE && c.at < (n + 1) * MEASURE) : [];
+      const rehearsals = i === 0 ? marks.filter(m => m.at >= n * MEASURE && m.at < (n + 1) * MEASURE) : [];
       for (const e of bar) {
+        for (const m of rehearsals) {
+          const pos = m.at - n * MEASURE;
+          if (pos >= e.at && pos < e.at + e.length) lines.push("      " + rehearsalXml(m.name, pos - e.at));
+        }
         // Each chord before the note or rest it starts under, offset to where in it the chord starts.
         for (const c of here) {
           const pos = c.at - n * MEASURE;

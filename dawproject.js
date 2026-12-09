@@ -6,10 +6,10 @@
 // and the voice played as an instrument, and each recorded layer, TRACK.1) is an audio clip on its own track, from zero, so it lines up
 // with the notes as the stems do; GROW.3: a placed recording is laid out where it plays in the song (placement.js
 // placeSamples), the take's slots by the voice's clips, so a repeated verse has its voice twice. The tempo is the project tempo in 4/4; the key has no place in the format and goes in
-// the metadata comment. DOM-free so Node tests import it directly.
+// the metadata comment. GROW.8: each section is a marker in the arrangement. DOM-free so Node tests import it directly.
 
 import { encodeWav, zipFiles } from "./bundle.js";
-import { arrangementSeconds, DRUM_NOTES, DRUM_SECONDS, STEM_FILES } from "./daw.js";
+import { arrangementSeconds, DRUM_NOTES, DRUM_SECONDS, sectionMarks, STEM_FILES } from "./daw.js";
 import { keyLabel } from "./harmony.js";
 import { isLayerKey, layerIdOf, layerKey, layerStemFile } from "./layers.js";
 import { placeKey, placeSamples } from "./placement.js";
@@ -103,12 +103,16 @@ export function projectXml(project, { audio = {}, rate, application = "alpha" } 
   if (!tracks.length) throw Error("Nothing to export yet: add notes or drums, or record a take.");
   tracks.push(`<Track contentType="audio notes" loaded="true" id="${masterTrack}" name="Master">${channel("master")}</Track>`);
   lanes.push(`<Lanes track="${masterTrack}" id="${id()}"><Clips id="${id()}"/></Lanes>`);
+  const arrangement = id(), arrangementLanes = id();
+  // GROW.8: a marker in the arrangement where each section starts; none without sections.
+  const marks = sectionMarks(project);
+  const markers = marks.length ? `<Markers timeUnit="beats" id="${id()}">${marks.map(m => `<Marker time="${num(beats(m.t))}" name="${escape(m.name)}"/>`).join("")}</Markers>` : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`
     + `<Project version="${FORMAT_VERSION}"><Application name="Tandem" version="${escape(application)}"/>`
     + `<Transport><Tempo max="999" min="20" unit="bpm" value="${num(bpm)}" id="${tempoId}" name="Tempo"/>`
     + `<TimeSignature denominator="4" numerator="4" id="${signatureId}"/></Transport>`
     + `<Structure>${tracks.join("")}</Structure>`
-    + `<Arrangement id="${id()}"><Lanes timeUnit="beats" id="${id()}">${lanes.join("")}</Lanes></Arrangement>`
+    + `<Arrangement id="${arrangement}"><Lanes timeUnit="beats" id="${arrangementLanes}">${lanes.join("")}</Lanes>${markers}</Arrangement>`
     + `<Scenes/></Project>\n`;
 }
 

@@ -5,6 +5,7 @@
 // schema and reads it back with music21; tests/notation.test.mjs checks musicXml still writes it.
 // SHEET.1: it also writes notation-chords.json and notation-chords.musicxml, a short song whose chords part has a flat root,
 // sevenths and a chord struck halfway through a held melody note, for the chord symbols (<harmony>) over the melody.
+// GROW.8: notation-sections.musicxml is the chords song with sections as rehearsal marks.
 // The notation project is kept as it was made (other fixtures and spikes read it): only with --project is it made again.
 // Run from the repository root: node tests/fixtures/make_notation_fixture.mjs [--project]
 import { readFile, writeFile } from "node:fs/promises";
@@ -46,4 +47,9 @@ const chords = {
 };
 await writeFile(new URL("./notation-chords.json", import.meta.url), JSON.stringify(chords, null, 2) + "\n");
 await writeFile(new URL("./notation-chords.musicxml", import.meta.url), musicXml(chords.project, { key: chords.key, title: chords.title }));
-console.log("wrote notation.musicxml and notation-chords.musicxml");
+// GROW.8: the chords song with sections, as rehearsal marks: a Verse and a Chorus on bar lines, an Outro inside the held
+// whole note of bar 4 (written with an offset) and an Ending in a fifth bar the notes do not reach (the score runs to it).
+// tests/notation.test.mjs holds the same list.
+const SECTIONS = [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 7 }, { name: "Outro", from: 7, to: 8 }, { name: "Ending", from: 8.5, to: 10 }];
+await writeFile(new URL("./notation-sections.musicxml", import.meta.url), musicXml({ ...chords.project, sections: SECTIONS }, { key: chords.key, title: "Sections fixture" }));
+console.log("wrote notation.musicxml, notation-chords.musicxml and notation-sections.musicxml");

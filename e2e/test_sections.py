@@ -458,3 +458,36 @@ def test_grow5_the_status_names_how_many_other_blocks_were_made_alike(studio):
     page.click('.secblock[data-section="0"]')
     page.click("#sectionmatch")
     expect(page.locator("#status")).to_contain_text("Made 2 other Verse blocks like Verse 1.")
+
+
+def test_grow8_the_sections_are_markers_in_the_midi_file_the_score_and_the_dawproject(studio, tmp_path):
+    """GROW.8: Verse, Verse, Chorus marked on the example; Export MIDI has a marker at each block's start on the
+    conductor track, Export MusicXML a rehearsal mark over the melody, Export DAWproject a marker in the arrangement."""
+    import mido
+    import music21
+
+    page = studio
+    page.click("#demo")
+    mark(page, "Verse", 0, 1.2)
+    page.click("#sectionrepeat")
+    mark(page, "Chorus", 2.4, 3.6)
+    blocks = sections(page)
+    assert [s["name"] for s in blocks] == ["Verse", "Verse", "Chorus"]
+    bpm = float(page.locator("#bpm").input_value())
+
+    mid = mido.MidiFile(file=io.BytesIO(download(page, "#exportmidi", tmp_path).read_bytes()))
+    tick, markers = 0, []
+    for msg in mid.tracks[0]:
+        tick += msg.time
+        if msg.type == "marker":
+            markers.append((msg.text, tick))
+    assert markers == [(s["name"], round(s["from"] * bpm / 60 * mid.ticks_per_beat)) for s in blocks]
+
+    score = music21.converter.parse(str(download(page, "#exportmusicxml", tmp_path)), format="musicxml")
+    melody = score.parts[0]
+    assert [m.content for m in melody.recurse().getElementsByClass(music21.expressions.RehearsalMark)] == ["Verse", "Verse", "Chorus"]
+
+    with zipfile.ZipFile(download(page, "#exportdawproject", tmp_path)) as z:
+        project = z.read("project.xml").decode("utf-8")
+    found = re.findall(r'<Marker time="([^"]+)" name="([^"]+)"/>', project)
+    assert [(n, float(t)) for t, n in found] == [(s["name"], round(s["from"] * bpm / 60, 6)) for s in blocks]

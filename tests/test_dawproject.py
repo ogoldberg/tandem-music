@@ -106,3 +106,17 @@ def test_the_recordings_are_audio_tracks_from_zero(project):
         assert (audio.find("File").get("path"), float(audio.get("duration")), audio.get("sampleRate"), audio.get("channels")) == (path, seconds, "44100", "1")
         warps = [(float(w.get("time")), float(w.get("contentTime"))) for w in clip.find("Warps").iter("Warp")]
         assert warps == [(0, 0), (pytest.approx(seconds * bpm / 60), seconds)]
+
+
+def test_the_sections_are_markers_in_the_arrangement():
+    """GROW.8: the fixture song with a Verse and a Chorus: valid, a marker at each section's start in beats, and the
+    same tracks as the fixture without sections."""
+    doc = etree.parse(str(FIXTURES / "dawproject-sections-project.xml"))
+    assert_valid(schema("Project.xsd"), doc)
+    bpm = SONG["project"]["bpm"]
+    markers = doc.find("Arrangement/Markers")
+    assert markers.get("timeUnit") == "beats"
+    assert [(m.get("name"), float(m.get("time"))) for m in markers.iter("Marker")] == [("Verse", 0), ("Chorus & end", pytest.approx(5 * bpm / 60))]
+    plain = etree.parse(str(PROJECT))
+    assert [t.get("name") for t in doc.find("Structure").iter("Track")] == [t.get("name") for t in plain.find("Structure").iter("Track")]
+    assert plain.find("Arrangement/Markers") is None

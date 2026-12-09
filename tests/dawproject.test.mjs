@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { dawProject, projectXml, metadataXml, audibleVocal, audioPath, AUDIO_TRACKS, DAWPROJECT_FILES } from "../dawproject.js";
 import { unzipFiles, isWav } from "../bundle.js";
 import { STEM_FILES, arrangementSeconds } from "../daw.js";
-import { fixtureSong } from "./fixtures/make_dawproject_fixture.mjs";
+import { fixtureSong, FIXTURE_SECTIONS } from "./fixtures/make_dawproject_fixture.mjs";
 
 const attrs = s => Object.fromEntries([...s.matchAll(/(\w+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
 // A small reader for what projectXml writes: each track with its channel and its clip.
@@ -152,4 +152,16 @@ test("a placed recording is laid out where it plays, the take's slots by the voi
   assert.ok(!files.has("audio/band.wav"));
   const p = readProject(new TextDecoder().decode(files.get(DAWPROJECT_FILES.project)));
   assert.equal(p.lanes[p.byName("Vocal (tuned)").id].audio.duration, "3");
+});
+
+test("GROW.8: each section is a marker in the arrangement in beats; the fixture with sections is the checked-in file, the rest unchanged", async () => {
+  const { project, audio } = await fixtureSong();
+  const marked = projectXml({ ...project, sections: FIXTURE_SECTIONS }, { audio, rate: 44100 });
+  assert.equal(marked, await readFile(new URL("./fixtures/dawproject-sections-project.xml", import.meta.url), "utf8"));
+  const markers = [...marked.matchAll(/<Marker ([^>]*)\/>/g)].map(([, a]) => attrs(a));
+  assert.deepEqual(markers.map(m => [m.name, Number(m.time)]), [["Verse", 0], ["Chorus &amp; end", 5 * project.bpm / 60]]);
+  assert.match(marked, /<\/Lanes><Markers timeUnit="beats" id="\w+">.*<\/Markers><\/Arrangement>/);
+  // Without sections nothing is added: the fixture tests/test_dawproject.py validates.
+  assert.equal(projectXml({ ...project, sections: [] }, { audio, rate: 44100 }), await readFile(new URL("./fixtures/dawproject-project.xml", import.meta.url), "utf8"));
+  assert.deepEqual(readProject(marked).tracks, readProject(projectXml(project, { audio, rate: 44100 })).tracks);
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   midiFile, keySignature, exportKey, arrangementSeconds, sumStems, monoOf, stemsZip, peakOf, exportGain, levelExport, levelLine, EXPORT_PEAK_DB, MAX_EXPORT_RAISE_DB,
-  PROGRAMS, DRUM_NOTES, TICKS_PER_BEAT, STEM_RATE, STEM_FILES,
+  PROGRAMS, DRUM_NOTES, TICKS_PER_BEAT, STEM_RATE, STEM_FILES, sectionMarks,
 } from "../daw.js";
 import { INSTRUMENTS } from "../voices.js";
 import { unzipFiles } from "../bundle.js";
@@ -315,4 +315,28 @@ test("the file names", () => {
     original: "vocal-original.wav", polished: "vocal-polished.wav", tuned: "vocal-tuned.wav",
     vocal: "vocal-separated.wav", accompaniment: "accompaniment.wav", midi: "tandem.mid",
   });
+});
+
+test("GROW.8: each section is a marker on the conductor track where it starts, in time order; none without sections", () => {
+  const plain = midiFile(song());
+  const project = { ...song(), sections: [{ name: "Chorus", from: 1, to: 2 }, { name: "Verse", from: 0, to: 1 }] };
+  const marked = midiFile(project);
+  const { tracks, name } = readMidi(marked);
+  const markers = tracks[0].filter(e => e.meta === 6).map(e => [e.tick, String.fromCharCode(...e.data)]);
+  assert.deepEqual(markers, [[0, "Verse"], [2 * TICKS_PER_BEAT, "Chorus"]]);
+  assert.equal(name(tracks[0]), "Tandem");
+  // The parts' tracks are as they were.
+  assert.deepEqual(readMidi(marked).tracks.slice(1), readMidi(plain).tracks.slice(1));
+  // A song without sections, or with an empty list, writes the same bytes as before.
+  assert.deepEqual(midiFile({ ...song(), sections: [] }), plain);
+  assert.equal(readMidi(plain).tracks[0].filter(e => e.meta === 6).length, 0);
+});
+
+test("GROW.8: a section name is written as UTF-8, and a malformed section is left out", () => {
+  const { tracks } = readMidi(midiFile({ ...song(), sections: [{ name: "Pré-refrain", from: 0.5, to: 1 }, { name: "", from: 1, to: 2 }, { name: "X", from: -1, to: 0 }, null] }));
+  const markers = tracks[0].filter(e => e.meta === 6);
+  assert.equal(markers.length, 1);
+  assert.equal(new TextDecoder().decode(Uint8Array.from(markers[0].data)), "Pré-refrain");
+  assert.equal(markers[0].tick, TICKS_PER_BEAT);
+  assert.deepEqual(sectionMarks({}), []);
 });

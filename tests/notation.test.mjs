@@ -222,3 +222,35 @@ test("a song sung in free time is written from its own first bar line, not from 
   assert.ok(!first.includes("<rest"), "no rest before the first note");
   assert.ok(!xml.includes("<tie "), "no note is tied over a beat or a bar line");
 });
+
+test("GROW.8: the sections fixture writes exactly the checked-in score the schema test validates, and without sections the chords score", async () => {
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/notation-chords.json", import.meta.url), "utf8"));
+  // As tests/fixtures/make_notation_fixture.mjs writes them (that script writes files when imported, so it is not imported).
+  const SECTIONS = [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 7 }, { name: "Outro", from: 7, to: 8 }, { name: "Ending", from: 8.5, to: 10 }];
+  const expected = await readFile(new URL("./fixtures/notation-sections.musicxml", import.meta.url), "utf8");
+  assert.equal(musicXml({ ...fixture.project, sections: SECTIONS }, { key: fixture.key, title: "Sections fixture" }), expected);
+  assert.equal(musicXml({ ...fixture.project, sections: [] }, { key: fixture.key, title: fixture.title }),
+    await readFile(new URL("./fixtures/notation-chords.musicxml", import.meta.url), "utf8"));
+});
+
+test("GROW.8: a section is a rehearsal mark over the first part in its bar, offset inside a note, and the score reaches the last one", () => {
+  const project = { bpm: 120, notes: [{ m: 60, t: 0, d: 2 }], harmony: [{ m: 48, t: 0, d: 2 }], sections: [{ name: "Verse", from: 0, to: 1 }, { name: "Bridge <2>", from: 1.5, to: 2 }, { name: "Coda", from: 4, to: 5 }] };
+  const xml = musicXml(project);
+  const [melody, harmony] = xml.split('<part id="P2">');
+  assert.ok(!harmony.includes("<rehearsal>"), "only over the first part");
+  const bars = melody.split(/<measure number=/).slice(1);
+  assert.equal(bars.length, 3, "a third bar for the Coda the notes do not reach");
+  assert.match(bars[0], /<rehearsal>Verse<\/rehearsal><\/direction-type><\/direction>/);
+  // 1.5 s is the fourth beat of the whole note that fills bar 1: twelve sixteenths in.
+  assert.match(bars[0], /<rehearsal>Bridge &lt;2&gt;<\/rehearsal><\/direction-type><offset>12<\/offset><\/direction>/);
+  assert.ok(!bars[1].includes("<rehearsal>"));
+  assert.match(bars[2], /<rehearsal>Coda<\/rehearsal><\/direction-type><\/direction>/);
+  assert.equal((harmony.match(/<measure number=/g) || []).length, 3, "every part runs to the same bar");
+});
+
+test("GROW.8: a song sung in free time puts its rehearsal marks from the same bar line as its notes", () => {
+  // A pinned grid half a second in: the first bar line is at 0.5 s, so a section from there is on bar 1's downbeat.
+  const project = { bpm: 120, grid: { origin: 0.5 }, notes: [{ m: 60, t: 0.5, d: 2 }], sections: [{ name: "Verse", from: 0.5, to: 2.5 }] };
+  const bar = musicXml(project).split(/<measure number=/)[1];
+  assert.match(bar, /<rehearsal>Verse<\/rehearsal><\/direction-type><\/direction>/);
+});

@@ -159,3 +159,22 @@ def test_the_held_syllable_draws_its_extend_line_to_the_note_it_is_held_over():
     held_from, held_to = lyrics[5], lyrics[6]
     assert held_from.findtext("text") == "it" and held_from.find("extend").get("type") == "start"
     assert held_to.find("text") is None and held_to.find("extend").get("type") == "stop"
+
+
+# GROW.8: the chords song with sections as rehearsal marks (make_notation_fixture.mjs).
+SECTIONS = FIXTURES / "notation-sections.musicxml"
+
+
+def test_the_sections_fixture_is_valid_and_its_rehearsal_marks_read_back_where_the_sections_start():
+    xsd = schema()
+    assert xsd.validate(etree.parse(str(SECTIONS))), xsd.error_log.filter_from_errors()
+    written = music21.converter.parse(str(SECTIONS), format="musicxml")
+    melody, harmony = written.parts
+    marks = [(m.content, Fraction(m.getOffsetInHierarchy(melody))) for m in melody.recurse().getElementsByClass(music21.expressions.RehearsalMark)]
+    # Verse at 0 s, Chorus at 4 s, Outro at 7 s (inside the held last note), Ending at 8.5 s; 120 bpm, so two quarters a second.
+    assert marks == [("Verse", 0), ("Chorus", 8), ("Outro", 14), ("Ending", 17)]
+    assert not list(harmony.recurse().getElementsByClass(music21.expressions.RehearsalMark))
+    # The score runs to a fifth bar for the Ending, every part alike, and the notes are those of the chords fixture.
+    assert [len(p.getElementsByClass(music21.stream.Measure)) for p in written.parts] == [5, 5]
+    chords = music21.converter.parse(str(CHORDS), format="musicxml").stripTies().parts
+    assert sounding(melody.stripTies()) == sounding(chords[0]) and sounding(harmony.stripTies()) == sounding(chords[1])
