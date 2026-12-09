@@ -442,3 +442,19 @@ def test_grow5_a_note_changed_in_one_verse_is_made_in_every_verse_and_undone_in_
     # The Chorus has no other block of its name.
     page.click('.secblock[data-section="2"]')
     expect(page.locator("#sectionmatch")).to_be_hidden()
+
+
+def test_grow5_the_status_names_how_many_other_blocks_were_made_alike(studio):
+    """GROW.5: with three Verses, the status counts the other two as "2 other Verse blocks", never "Verses" by a bare s
+    (which made "Choruss")."""
+    page = studio
+    page.click("#demo")
+    mark(page, "Verse", 0, 1.2)
+    page.click("#sectionrepeat")
+    page.click("#sectionrepeat")
+    assert [s["name"] for s in sections(page)] == ["Verse", "Verse", "Verse"]
+    page.locator('#melodyroll .note[title$=" at 0.45s"]').click()
+    page.click("#melodysemiup")
+    page.click('.secblock[data-section="0"]')
+    page.click("#sectionmatch")
+    expect(page.locator("#status")).to_contain_text("Made 2 other Verse blocks like Verse 1.")
