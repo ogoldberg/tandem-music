@@ -70,6 +70,14 @@ export function exportKey(project, choice) {
   return found && { tonic: found.tonic, mode: found.mode };
 }
 
+// GROW.8: the song's sections as {name, t} in time order, for the markers the MIDI file, MusicXML and DAWproject carry;
+// [] for a song without sections, so its files are byte for byte as before.
+export function sectionMarks(project) {
+  const list = Array.isArray(project?.sections) ? project.sections : [];
+  return list.filter(s => s && typeof s.name === "string" && s.name && finite(s.from) && s.from >= 0)
+    .map(s => ({ name: s.name, t: s.from })).sort((a, b) => a.t - b.t);
+}
+
 // One track from [tick, order, bytes] events: note-offs (order 0) before note-ons (order 1) at the same tick.
 function track(head, events) {
   events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -84,7 +92,7 @@ function track(head, events) {
   return [..."MTrk"].map(c => c.charCodeAt(0)).concat(be(data.length, 4), data);
 }
 
-// The project as a type-1 MIDI file: a conductor track (tempo, 4/4, the key when known) and one
+// The project as a type-1 MIDI file: a conductor track (tempo, 4/4, the key when known, GROW.8: a marker where each section starts) and one
 // named track per part that has notes: Melody on channel 1, Harmony on channel 2 and the Harmony voice
 // on channel 3 with their General MIDI programs, Drums on channel 10.
 export function midiFile(project, { key = null } = {}) {
@@ -96,7 +104,7 @@ export function midiFile(project, { key = null } = {}) {
     const { sf, mi } = keySignature(key);
     conductor.push(meta(0x59, [sf & 255, mi]));
   }
-  const tracks = [track(conductor, [])];
+  const tracks = [track(conductor, sectionMarks(project).map(m => [ticks(m.t), 0, meta(0x06, [...encoder.encode(m.name)])]))];
   for (const part of PARTS) {
     const notes = (project[part.key] || []).filter(n => n && finite(n.m) && finite(n.t) && finite(n.d) && n.d > 0);
     if (!notes.length) continue;

@@ -17,6 +17,8 @@ export const FIXTURE_AUDIO = {
 };
 // As dawProject sets them: the tuned take plays, the original is muted.
 export const FIXTURE_PLACED = { voice: [{ from: 0, to: 10.5, at: 0 }, { from: 4, to: 10.5, at: 10.5 }] };
+// GROW.8: dawproject-sections-project.xml is the same song with a Verse and a Chorus, markers in the arrangement.
+export const FIXTURE_SECTIONS = [{ name: "Verse", from: 0, to: 5 }, { name: "Chorus & end", from: 5, to: 10 }];
 export const FIXTURE_MUTED = { original: true, tuned: false, accompaniment: false, band: true };
 
 export async function fixtureSong() {
@@ -32,5 +34,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const { title, key, project, audio } = await fixtureSong();
   await writeFile(new URL("./dawproject-project.xml", import.meta.url), projectXml(project, { audio, rate: 44100 }));
   await writeFile(new URL("./dawproject-metadata.xml", import.meta.url), metadataXml({ title, key }));
-  console.log("wrote dawproject-project.xml and dawproject-metadata.xml");
+  await writeFile(new URL("./dawproject-sections-project.xml", import.meta.url), projectXml({ ...project, sections: FIXTURE_SECTIONS }, { audio, rate: 44100 }));
+  console.log("wrote dawproject-project.xml, dawproject-metadata.xml and dawproject-sections-project.xml");
 }
