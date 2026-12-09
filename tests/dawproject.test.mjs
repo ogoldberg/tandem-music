@@ -165,3 +165,11 @@ test("GROW.8: each section is a marker in the arrangement in beats; the fixture 
   assert.equal(projectXml({ ...project, sections: [] }, { audio, rate: 44100 }), await readFile(new URL("./fixtures/dawproject-project.xml", import.meta.url), "utf8"));
   assert.deepEqual(readProject(marked).tracks, readProject(projectXml(project, { audio, rate: 44100 })).tracks);
 });
+
+test("GROW.8: sections stored out of order still give the markers in time order", async () => {
+  const { project, audio } = await fixtureSong();
+  const reversed = projectXml({ ...project, sections: [...FIXTURE_SECTIONS].reverse() }, { audio, rate: 44100 });
+  const markers = [...reversed.matchAll(/<Marker ([^>]*)\/>/g)].map(([, a]) => attrs(a));
+  assert.deepEqual(markers.map(m => [m.name, Number(m.time)]), [["Verse", 0], ["Chorus &amp; end", 5 * project.bpm / 60]]);
+  assert.equal(reversed, await readFile(new URL("./fixtures/dawproject-sections-project.xml", import.meta.url), "utf8"));
+});
