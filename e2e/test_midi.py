@@ -6,8 +6,10 @@ Like a real output it delivers a timed message at its timestamp, and clear() dro
 queued; window.__midiSounding() replays what has been delivered and lists the notes still sounding.
 Setting window.__midiNoClear first gives an output without clear(), as some browsers have.
 """
+import io
 import time
 
+import mido
 import pytest
 from playwright.sync_api import expect
 from conftest import show_part
@@ -122,7 +124,8 @@ def test_a_take_from_the_keyboard_is_added_to_the_melody_as_one_undoable_edit(mi
     page.evaluate("window.__midiKey([0x90, 72, 100])")
     time.sleep(0.4)
     page.evaluate("window.__midiKey([0x90, 72, 0])")  # note off as a note on with velocity 0
-    page.evaluate("window.__midiKey([0x91, 76, 80])")  # another channel: still the keyboard
+    # Another channel: still the keyboard. Struck at half the melody's usual velocity (90), so DYN.1 keeps it at 0.5.
+    page.evaluate("window.__midiKey([0x91, 76, 45])")
     time.sleep(0.3)
     page.click("#midirecord")
     expect(page.locator("#status")).to_have_text("Recorded 2 notes from the MIDI keyboard into the melody")
@@ -134,6 +137,16 @@ def test_a_take_from_the_keyboard_is_added_to_the_melody_as_one_undoable_edit(mi
     # Played half a second after the count-in, give or take the browser's timer and audio latency.
     assert 0.25 < added[0][1] < 0.9, added
     assert 0.3 < added[1][1] - added[0][1] < 0.6, added
+    # DYN.1: the hard key (100, past the melody's 90) is at full level and has no `v`; the soft one keeps 0.5,
+    # in the draft and as its velocity in Export MIDI.
+    saved = page.evaluate(DRAFT)
+    assert [n.get("v") for n in saved["notes"] if n["m"] in (72, 76)] == [None, 0.5]
+    with page.expect_download() as info:
+        page.evaluate("document.getElementById('exportmidi').click()")
+    exported = mido.MidiFile(file=io.BytesIO(open(info.value.path(), "rb").read()))
+    struck = {msg.note: msg.velocity for track in exported.tracks for msg in track
+              if msg.type == "note_on" and msg.velocity > 0 and msg.note in (72, 76)}
+    assert struck == {72: 90, 76: 45}
     expect(page.locator("#undo")).to_have_attribute("title", "Undo: Record from MIDI keyboard")
     page.click("#undo")
     assert melody(page) == before
