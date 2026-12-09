@@ -31,7 +31,8 @@ export const VIEWS = Object.freeze([
   Object.freeze({ id: "feel", name: "Feel", group: "add", plays: "song", roll: false }),
   Object.freeze({ id: "chords", name: "Chords", group: "add", plays: "song", roll: false }),
   Object.freeze({ id: "voice2", name: "Second voice", group: "add", plays: "song", roll: false }),
-  Object.freeze({ id: "beat", name: "Beat", group: "add", plays: "song", roll: false }),
+  // SEQ.1: Play in Beat plays the bar of the step grid round and round.
+  Object.freeze({ id: "beat", name: "Beat", group: "add", plays: "bar", roll: false }),
   Object.freeze({ id: "sound", name: "Sound", group: "add", plays: "song", roll: false }),
   // GROW.4: the song as a row of blocks (UX.7's Sections view, its Timeline now the view's More fold).
   Object.freeze({ id: "sections", name: "Song shape", group: "add", plays: "song", roll: false }),
@@ -74,6 +75,7 @@ export const previousView = id => { const i = viewIndex(id); return i > 0 ? VIEW
 export function playsText(plays, recorded) {
   if (plays === "voice") return recorded ? "Plays your voice" : "Record yourself first to hear your voice";
   if (plays === "both") return recorded ? "Plays your voice with the notes" : "Plays the song";
+  if (plays === "bar") return "Plays the bar of steps round and round";
   return "Plays the song";
 }
 
@@ -322,8 +324,8 @@ export const MOVES = Object.freeze([
   // Second voice: the sung harmony's own controls in view, the copy and its notes under More.
   ["#playvoice2sung", "slot-voice2sung"], ["#voice2sungmutebox", "slot-voice2sung"], ["#removevoice2sung", "slot-voice2sung"],
   ["#voice2copygroup", "slot-voice2-more"], ["#voice2roll", "slot-voice2-more"], ["#voice2editgroup", "slot-voice2-more"],
-  // Beat: the drum roll in view, how long, keep and single hits under More.
-  ["#drumroll", "slot-beat"], ["#grooveopts", "slot-beat-more"], ["#hitsgroup", "slot-beat-more"],
+  // Beat: the step grid (SEQ.1) and the drum roll in view, how long, keep and single hits under More.
+  ["#stepgrid", "slot-steps"], ["#drumroll", "slot-beat"], ["#grooveopts", "slot-beat-more"], ["#hitsgroup", "slot-beat-more"],
   // Sound: a mixer strip a part, the Mac app's band and voice as instrument, MIDI out under More.
   ...["voice", "melody", "harmony", "voice2", "voice2_sung", "drums"].map(part => ['.mixstrip[data-mix="' + part + '"]', "slot-mix-" + part]),
   // FX.1: the voice's Room amount under its strip.
@@ -362,7 +364,7 @@ const PLACE_IDS = {
   "sing:options": "grecopts countin recclick recsong reclayer calibrate pitchguide",
   take: "gtakeplay gvoice gnotes gboth gstopnotes gtakekeep gtakeagain gtakeshare",
   song: "gplay gstop gkey gspeed gvoicein play=#gplay stop=#gstop",
-  frame: "gviewback gviewjump gviewplay gviewstop gbefore gafter gputback",
+  frame: "gviewback gviewjump gviewplay gviewstop gbefore gafter gputback stepplay=#gviewplay",
   "view:voice": "gpitch gvibrato gfix gmore-voice polishstyle polish polished downloadvocal tunestrength=#gpitch vibrato=#gvibrato tune=#gfix",
   "view:voice:more": "original playtuned downloadtuned tunekey tunescale detectvocal snapvocal resetvocal separate playvocal playband downloadband usefull",
   "view:notes": "gmoretools melodydraw melodyline linekeep linecancel melodyall melodydelete melodysemidown melodysemiup",
@@ -379,7 +381,7 @@ const PLACE_IDS = {
     "removevoice2sung voice2create=#gvoice2create voice2next=#gvoice2next voice2keep=#gvoice2keep voice2cancel=#gvoice2cancel singvoice2=#gsingvoice2",
   "view:voice2:more": "voice2interval voice2dup clearvoice2 voice2draw voice2all voice2delete voice2octdown voice2octup voice2keydown voice2keyup " +
     "voice2semidown voice2semiup",
-  "view:beat": "gbeat ggroove ggrooveadd gfill gfilladd gnodrums gmore-beat groove=#ggroove addgroove=#ggrooveadd fill=#gfill addfills=#gfilladd",
+  "view:beat": "gbeat ggroove ggrooveadd gfill gfilladd gnodrums gmore-beat stepprev stepnext stepscope groove=#ggroove addgroove=#ggrooveadd fill=#gfill addfills=#gfilladd",
   "view:beat:more": "groovebars groovekeep drum addhit clearhits",
   "view:sound": "ggenre ginstrument gharminst gvoice2inst gmore-sound bandstyle bandfollows banddrums genband playbandtrack bandmute removeband " +
     "room-voice timbreinstrument gentimbre playtimbretrack timbremute removetimbre genre=#ggenre instrument=#ginstrument harmonyinstrument=#gharminst " +

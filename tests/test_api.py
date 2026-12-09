@@ -728,6 +728,14 @@ def test_tap_module_is_served_and_precached(client):
     assert "from './tap.js'" in run(client("GET","/capture")).text
     assert "'./tap.js'" in run(client("GET","/sw.js")).text
 
+def test_steps_module_is_served_and_precached(client):
+    # SEQ.1: the studio imports steps.js statically.
+    js=run(client("GET","/steps.js"))
+    assert js.status_code==200 and "javascript" in js.headers["content-type"]
+    assert "export function barPattern" in js.text
+    assert "from './steps.js'" in run(client("GET","/")).text
+    assert "'./steps.js'" in run(client("GET","/sw.js")).text
+
 def test_levels_module_is_served_and_precached(client):
     # DYN.1: the studio imports levels.js statically (and through midi.js, daw.js, notation.js and dawproject.js).
     js=run(client("GET","/levels.js"))

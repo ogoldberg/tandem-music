@@ -31,7 +31,7 @@ test("4/4 and the bar and beat lengths", () => {
 
 test("every module's bar length comes from bars.js", () => {
   // The one declaration of the beats in a bar is bars.js's; the modules that export it re-export bars.js's.
-  for (const f of ["groove.js", "beats.js", "harmony.js", "phrases.js", "exercises.js", "take.js", "sections.js", "actions.js", "index.html"]) {
+  for (const f of ["groove.js", "beats.js", "harmony.js", "phrases.js", "exercises.js", "take.js", "sections.js", "steps.js", "actions.js", "index.html"]) {
     const src = read(f);
     assert.doesNotMatch(src, /(const|let|var)\s+BEATS_PER_BAR\s*=/, `${f} declares its own bar`);
     assert.doesNotMatch(src, /\bfunction\s+(barOrigin|beatOrigin)\b/, `${f} works out the bar grid itself`);
@@ -40,7 +40,7 @@ test("every module's bar length comes from bars.js", () => {
   for (const m of [beats, harmony, phrases, exercises, take]) assert.equal(m.BEATS_PER_BAR, bars.BEATS_PER_BAR);
   assert.equal(groove.barOrigin, bars.barOrigin);
   assert.equal(groove.ZERO_GRID_SHARE, bars.ZERO_GRID_SHARE);
-  for (const f of ["groove.js", "beats.js", "harmony.js", "phrases.js", "exercises.js", "take.js", "sections.js", "actions.js"]) {
+  for (const f of ["groove.js", "beats.js", "harmony.js", "phrases.js", "exercises.js", "take.js", "sections.js", "steps.js", "actions.js"]) {
     assert.match(read(f), /from "\.\/bars\.js"/, `${f} does not use bars.js`);
   }
   // The lengths they give are bars.js's.

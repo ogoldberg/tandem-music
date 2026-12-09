@@ -40,7 +40,7 @@ test("UX.5, UX.7, MOOD.1: the thirteen change views, grouped, in the order Prev 
   const groups = VIEWS.map(v => v.group);
   // GROW.4: Song shape is in Add to it, after Sound.
   assert.deepEqual(groups, ["fix", "fix", "fix", "fix", "add", "add", "add", "add", "add", "add", "more", "more", "ask"]);
-  assert.ok(VIEWS.every(v => ["voice", "both", "song"].includes(v.plays)));
+  assert.ok(VIEWS.every(v => ["voice", "both", "song", "bar"].includes(v.plays)));
   assert.deepEqual(VIEWS.filter(v => v.roll).map(v => v.id), ["notes", "timing", "words", "practise"]);
   assert.equal(VIEWS[0].plays, "voice");
   assert.ok(Object.isFrozen(VIEWS) && VIEWS.every(Object.isFrozen));
@@ -70,6 +70,9 @@ test("UX.5: what a view's Play plays, said plainly with and without a take", () 
   assert.equal(playsText("both", false), "Plays the song");
   assert.equal(playsText("song", true), "Plays the song");
   assert.equal(playsText("song", false), "Plays the song");
+  // SEQ.1: the Beat view plays the bar of the step grid.
+  assert.equal(playsText("bar", true), "Plays the bar of steps round and round");
+  assert.equal(viewById("beat").plays, "bar");
 });
 
 test("UX.5: viewSummaries says each kind's state in plain words", () => {
