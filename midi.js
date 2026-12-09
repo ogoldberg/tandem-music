@@ -3,6 +3,7 @@
 // messages into project notes and the project into timed MIDI messages, so Node tests import it.
 
 import { PROGRAMS, DRUM_NOTES, DRUM_SECONDS } from "./daw.js";
+import { velocity, keyLevel } from "./levels.js";
 
 export const DRUM_CHANNEL = 9;
 // The same velocities the MIDI file uses (daw.js): the harmony a little under the melody.
@@ -53,8 +54,9 @@ export function readMessage(data) {
 
 // Collects the notes of a take. Times are seconds from the take's zero (the end of the count-in):
 // a note held across zero starts at zero, a note that ended before it is dropped. With the sustain
-// pedal down a released key holds until the pedal comes up, as it sounds.
-export function createKeyRecorder() {
+// pedal down a released key holds until the pedal comes up, as it sounds. DYN.1: a key struck softer than the
+// melody's usual velocity keeps how soft as its level `v` (levels.js keyLevel); a harder one plays at 1.
+export function createKeyRecorder({ base = VELOCITY.melody } = {}) {
   const open = new Map(), held = new Map(), notes = [];
   let pedal = false;
   function close(m, t) {
@@ -62,8 +64,11 @@ export function createKeyRecorder() {
     open.delete(m);
     held.delete(m);
     if (start == null) return;
-    const s = Math.max(0, start), d = t - s;
-    if (t > 0 && d >= MIN_NOTE_SECONDS) notes.push({ m, t: round3(s), d: round3(d) });
+    const s = Math.max(0, start.t), d = t - s;
+    if (t > 0 && d >= MIN_NOTE_SECONDS) {
+      const v = keyLevel(start.v, base);
+      notes.push(v === undefined ? { m, t: round3(s), d: round3(d) } : { m, t: round3(s), d: round3(d), v });
+    }
   }
   return {
     message(data, t) {
@@ -71,7 +76,7 @@ export function createKeyRecorder() {
       if (!e || !finite(t)) return e;
       if (e.type === "on") {
         if (open.has(e.m)) close(e.m, t);
-        open.set(e.m, t);
+        open.set(e.m, { t, v: e.v });
       } else if (e.type === "off") {
         if (pedal && open.has(e.m)) held.set(e.m, true);
         else close(e.m, t);
@@ -106,14 +111,14 @@ export function songEvents(project, channel) {
     if (program != null) add(0, 0, [0xc0 | c, program]);
     for (const n of notes) {
       const m = Math.min(127, Math.max(0, Math.round(n.m))), t = Math.max(0, n.t);
-      add(t, 2, [0x90 | c, m, VELOCITY[part]]);
+      add(t, 2, [0x90 | c, m, velocity(VELOCITY[part], n)]);
       add(t + n.d, 1, [0x80 | c, m, 0]);
     }
   }
   for (const h of project.drums || []) {
     if (!h || !finite(h.t) || DRUM_NOTES[h.k] == null) continue;
     const t = Math.max(0, h.t), note = DRUM_NOTES[h.k];
-    add(t, 2, [0x90 | DRUM_CHANNEL, note, VELOCITY.drums]);
+    add(t, 2, [0x90 | DRUM_CHANNEL, note, velocity(VELOCITY.drums, h)]);
     add(t + DRUM_SECONDS, 1, [0x80 | DRUM_CHANNEL, note, 0]);
   }
   return events

@@ -23,7 +23,8 @@ SR = 22050  # hop 220 samples, so hit times are not whole hundredths
 
 
 def beat():
-    """Two bars of a beatboxed groove at 120 bpm: kick, hat, snare, hat on the eighths, and a quiet floor."""
+    """Two bars of a beatboxed groove at 120 bpm: kick, hat, snare, hat on the eighths, and a quiet floor. DYN.1: the
+    second bar's hats are ghosted (half as loud) and its last kick is soft, so the hits' levels differ."""
     rng = np.random.default_rng(7)
     x = rng.normal(0, 0.002, int(SR * 4.2))
     pattern = ["kick", "hat", "snare", "hat", "kick", "kick", "snare", "hat"] * 2
@@ -31,14 +32,15 @@ def beat():
         start = int((0.1 + i * 0.25) * SR)
         n = int(0.18 * SR)
         t = np.arange(n) / SR
+        soft = 0.5 if i >= 8 and kind == "hat" else 0.6 if i == 13 else 1.0
         if kind == "kick":
-            hit = 0.7 * np.sin(2 * np.pi * (90 * t - 60 * t * t)) * np.exp(-t * 25)
+            hit = soft * 0.7 * np.sin(2 * np.pi * (90 * t - 60 * t * t)) * np.exp(-t * 25)
         elif kind == "snare":
             noise = signal.sosfilt(signal.butter(4, [900, 2200], "bandpass", fs=SR, output="sos"), rng.normal(0, 1, n))
             hit = (0.5 * noise + 0.2 * np.sin(2 * np.pi * 220 * t)) * np.exp(-t * 30)
         else:
             noise = signal.sosfilt(signal.butter(4, 6000, "highpass", fs=SR, output="sos"), rng.normal(0, 1, n))
-            hit = 0.4 * noise * np.exp(-t * 60)
+            hit = soft * 0.4 * noise * np.exp(-t * 60)
         x[start:start + n] += hit
     return np.clip(x, -1, 1)
 

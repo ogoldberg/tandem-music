@@ -9,6 +9,7 @@ import { detectKey, MODES } from "./harmony.js";
 import { monoSamples } from "./recordings.js";
 import { isLayerKey, layerSeconds } from "./layers.js";
 import { placedSeconds } from "./placement.js";
+import { velocity } from "./levels.js";
 
 // 960 ticks per quarter note, the same resolution the single-track export used for its timing.
 export const TICKS_PER_BEAT = 960;
@@ -114,7 +115,7 @@ export function midiFile(project, { key = null } = {}) {
     const events = [];
     for (const n of notes) {
       const m = Math.min(127, Math.max(0, Math.round(n.m))), on = ticks(n.t);
-      events.push([on, 1, [0x90 | part.channel, m, part.velocity]], [Math.max(on + 1, ticks(n.t + n.d)), 0, [0x80 | part.channel, m, 0]]);
+      events.push([on, 1, [0x90 | part.channel, m, velocity(part.velocity, n)]], [Math.max(on + 1, ticks(n.t + n.d)), 0, [0x80 | part.channel, m, 0]]);
     }
     tracks.push(track(head, events));
   }
@@ -123,7 +124,7 @@ export function midiFile(project, { key = null } = {}) {
     const events = [];
     for (const h of hits) {
       const on = ticks(h.t), note = DRUM_NOTES[h.k];
-      events.push([on, 1, [0x90 | DRUM_CHANNEL, note, 90]], [Math.max(on + 1, ticks(h.t + DRUM_SECONDS)), 0, [0x80 | DRUM_CHANNEL, note, 0]]);
+      events.push([on, 1, [0x90 | DRUM_CHANNEL, note, velocity(90, h)]], [Math.max(on + 1, ticks(h.t + DRUM_SECONDS)), 0, [0x80 | DRUM_CHANNEL, note, 0]]);
     }
     tracks.push(track([nameEvent("Drums")], events));
   }

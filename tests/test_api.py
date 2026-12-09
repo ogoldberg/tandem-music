@@ -6,6 +6,7 @@ import wave
 import httpx
 import numpy as np
 import pytest
+from pydantic import ValidationError
 import tandem_backend as server
 import request_guards as guards
 
@@ -239,6 +240,20 @@ def test_the_chat_disclosure_matches_what_chat_sends():
     assert "but no recordings" in panel
     security=open("docs/SECURITY.md",encoding="utf-8").read()
     assert "sends the whole project" in security and "the last 10 chat turns" in security
+
+def test_note_levels_are_accepted_and_sent_only_where_set():
+    # DYN.1: a note's or hit's level `v` (0.05..1) is part of the project; a note without one is sent as before.
+    req=server.ChatRequest(message="hi",project={"notes":[{"m":60,"t":0,"d":.5},{"m":62,"t":.5,"d":.5,"v":.4}],
+        "drums":[{"k":"hat","t":0,"v":.3},{"k":"kick","t":.5}],"harmony":[{"m":48,"t":0,"d":1,"v":.25}],"voice2":[{"m":64,"t":0,"d":.5}]})
+    project=json.loads(server.chat_messages(req)[-1]["content"].split("Current project: ",1)[1].split("\n",1)[0])
+    assert project["notes"]==[{"m":60,"t":0.0,"d":0.5},{"m":62,"t":0.5,"d":0.5,"v":0.4}]
+    assert project["drums"]==[{"k":"hat","t":0.0,"v":0.3},{"k":"kick","t":0.5}]
+    assert project["harmony"]==[{"m":48,"t":0.0,"d":1.0,"v":0.25}] and project["voice2"]==[{"m":64,"t":0.0,"d":0.5}]
+    plain=server.ChatRequest(message="hi",project={"notes":[{"m":60,"t":0,"d":.5}]})
+    assert '"v"' not in server.chat_messages(plain)[-1]["content"]
+    for bad in (0,.01,1.5,float("nan"),"loud"):
+        with pytest.raises(ValidationError): server.ChatProject(notes=[{"m":60,"t":0,"d":.5,"v":bad}])
+        with pytest.raises(ValidationError): server.ChatProject(drums=[{"k":"kick","t":0,"v":bad}])
 
 def test_chat_bad_model_reply(client,monkeypatch):
     async def fake(messages, config=None): return "Not JSON"
@@ -712,6 +727,14 @@ def test_tap_module_is_served_and_precached(client):
     assert "from './tap.js'" in run(client("GET","/")).text
     assert "from './tap.js'" in run(client("GET","/capture")).text
     assert "'./tap.js'" in run(client("GET","/sw.js")).text
+
+def test_levels_module_is_served_and_precached(client):
+    # DYN.1: the studio imports levels.js statically (and through midi.js, daw.js, notation.js and dawproject.js).
+    js=run(client("GET","/levels.js"))
+    assert js.status_code==200 and "javascript" in js.headers["content-type"]
+    assert "export function levelOf" in js.text
+    assert "from './levels.js'" in run(client("GET","/")).text
+    assert "'./levels.js'" in run(client("GET","/sw.js")).text
 
 def test_shape_module_is_served_and_precached(client):
     # GROW.4: the studio and guide.js import shape.js statically.

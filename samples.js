@@ -136,8 +136,9 @@ export function loadWithin(bank, names, ms) {
     .finally(() => clearTimeout(timer));
 }
 
-// Schedule one sampled note. Returns the plan, or null if the instrument is not loaded.
-export function playSample(ac, bank, instrument, m, t, d, destination = ac.destination) {
+// Schedule one sampled note. Returns the plan, or null if the instrument is not loaded. DYN.1: `level` (levels.js
+// levelOf, 0.05..1) scales the note's whole envelope.
+export function playSample(ac, bank, instrument, m, t, d, destination = ac.destination, level = 1) {
   const inst = bank.get(instrument);
   if (!inst) return null;
   const root = nearestRoot(inst.roots, m), s = inst.samples.get(root);
@@ -146,7 +147,7 @@ export function playSample(ac, bank, instrument, m, t, d, destination = ac.desti
   src.buffer = s.buffer;
   src.playbackRate.value = plan.rate;
   if (plan.loop) { src.loop = true; src.loopStart = plan.loop[0]; src.loopEnd = plan.loop[1]; }
-  for (const e of plan.gain) amp.gain[RAMP[e.kind]](e.value, e.time);
+  for (const e of plan.gain) amp.gain[RAMP[e.kind]](e.value * level, e.time);
   src.connect(amp);
   amp.connect(destination);
   src.start(plan.start);
@@ -154,13 +155,13 @@ export function playSample(ac, bank, instrument, m, t, d, destination = ac.desti
   return plan;
 }
 
-// Schedule one sampled drum hit. Returns false if the kit is not loaded.
-export function playDrumSample(ac, bank, kind, t, destination = ac.destination) {
+// Schedule one sampled drum hit. Returns false if the kit is not loaded. DYN.1: `level` scales the hit.
+export function playDrumSample(ac, bank, kind, t, destination = ac.destination, level = 1) {
   const kit = bank.get("drums");
   if (!kit || !kit[kind]) return false;
   const src = ac.createBufferSource(), amp = ac.createGain();
   src.buffer = kit[kind];
-  amp.gain.value = DRUM_LEVELS[kind];
+  amp.gain.value = DRUM_LEVELS[kind] * level;
   src.connect(amp);
   amp.connect(destination);
   src.start(t);

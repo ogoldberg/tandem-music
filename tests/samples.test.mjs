@@ -216,8 +216,8 @@ test("playSample and playDrumSample do nothing until their samples are loaded", 
 
 test("index.html falls back to the oscillator voice only when an instrument's samples are not loaded", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  assert.match(html, /if\(!playSample\(ac,samples,instrument,m,t,d,destination\)\)playNote\(ac,instrument,m,t,d,destination\)/);
-  assert.match(html, /if\(!playDrumSample\(ac,samples,k,t,destination\)\)synthDrum\(ac,k,t,destination\)/);
+  assert.match(html, /if\(!playSample\(ac,samples,instrument,m,t,d,destination,level\)\)playNote\(ac,instrument,m,t,d,destination,level\)/);
+  assert.match(html, /if\(!playDrumSample\(ac,samples,k,t,destination,level\)\)synthDrum\(ac,k,t,destination,level\)/);
 });
 
 test("parts loading together share one manifest request, and a failed manifest is fetched again", async () => {

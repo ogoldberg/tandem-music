@@ -288,6 +288,9 @@ def mood_js():
     return FileResponse(Path(__file__).resolve().parent / "mood.js", media_type="text/javascript")
 
 
+@app.get("/levels.js", include_in_schema=False)
+def levels_js():
+    return FileResponse(Path(__file__).resolve().parent / "levels.js", media_type="text/javascript")
 @app.get("/tap.js", include_in_schema=False)
 def tap_js():
     return FileResponse(Path(__file__).resolve().parent / "tap.js", media_type="text/javascript")
@@ -456,15 +459,19 @@ FEELING_IDS=tuple(FEELINGS)
 GROOVES=("straight","halftime","shuffle","four")
 # GROW.1: the optional features a project file may name in `uses`; must be versions.js KNOWN_USES (a Node test checks).
 KNOWN_USES=("grid","placed")
+# DYN.1: a note's or hit's level `v` (levels.js cleanLevel), written only when under 1; no AI action sets it.
+LEVEL_MIN=.05
 class ProjectNote(BaseModel):
     model_config=ConfigDict(extra="forbid")
     m: int = Field(ge=0,le=127)
     t: float = Field(ge=0,le=600,allow_inf_nan=False)
     d: float = Field(gt=0,le=600,allow_inf_nan=False)
+    v: float|None = Field(default=None,ge=LEVEL_MIN,le=1,allow_inf_nan=False)
 class ProjectHit(BaseModel):
     model_config=ConfigDict(extra="forbid")
     k: Literal["kick","snare","hat"]
     t: float = Field(ge=0,le=600,allow_inf_nan=False)
+    v: float|None = Field(default=None,ge=LEVEL_MIN,le=1,allow_inf_nan=False)
 class ProjectBand(BaseModel):
     """GEN.2: the backing band generated in the Mac app. Its audio is a recording kept beside the project
     (the band slot), never in it; this records what made it. No AI action edits it. MRT.1: model
@@ -977,6 +984,9 @@ def song_lines(song: SongSummary, project: ChatProject):
 def chat_messages(req: ChatRequest):
     """The messages /api/chat sends the model after the system prompt (also used by the AI.5 evaluation)."""
     project=req.project.model_dump()
+    # DYN.1: a note at its part's usual level is sent as before; a softer one keeps its `v`.
+    for key in ("notes","drums","harmony","voice2"):
+        project[key]=[{k:x for k,x in n.items() if not (k=="v" and x is None)} for n in project[key]]
     # GENRE.1: a project without a genre is sent to the model exactly as before.
     if project["genre"] is None: del project["genre"]
     # GROW.1: so is a project whose bar grid is not pinned.
@@ -1092,8 +1102,21 @@ def analyze_drums(x,sr):
         if len(seg)<64:continue
         freqs=np.fft.rfftfreq(len(seg),1/sr); spectrum=np.abs(np.fft.rfft(seg))
         centroid=np.sum(freqs*spectrum)/(np.sum(spectrum)+1e-9)
-        hits.append({"t":round(p*hop/sr,3),"k":"kick" if centroid<700 else "snare" if centroid<2300 else "hat"})
-    return hits
+        hits.append({"t":round(p*hop/sr,3),"k":"kick" if centroid<700 else "snare" if centroid<2300 else "hat","peak":float(np.max(np.abs(seg)))})
+    return drum_levels(hits)
+def drum_levels(hits):
+    """DYN.1: each hit's level `v` is its peak over the loudest peak of its own kind, to two decimals (rounded half
+    up, as beatbox.js does), at least .05, and left out when it is 1, so an even beat reads as before."""
+    top={}
+    for h in hits: top[h["k"]]=max(top.get(h["k"],0.),h["peak"])
+    out=[]
+    for h in hits:
+        hit={"t":h["t"],"k":h["k"]}
+        if top[h["k"]]>0:
+            v=max(.05,math.floor(h["peak"]/top[h["k"]]*100+.5)/100)
+            if v<1: hit["v"]=v
+        out.append(hit)
+    return out
 @app.post("/api/analyze")
 async def analyze(request:Request,file:UploadFile=File(...),mode:str="melody"):
     if mode not in ("melody","rhythm"):

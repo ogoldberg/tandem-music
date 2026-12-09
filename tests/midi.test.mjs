@@ -50,7 +50,8 @@ test("the recorder turns key presses into notes from the take's zero", () => {
   r.message([0x80, 60, 0], 1.25);
   r.message([0x90, 64, 0], 1.5);
   r.message([0x90, 67, 80], 2);
-  assert.deepEqual(r.finish(2.4), [{ m: 60, t: 0.5, d: 0.75 }, { m: 64, t: 1, d: 0.5 }, { m: 67, t: 2, d: 0.4 }]);
+  // DYN.1: a key struck under the melody's usual velocity (90) keeps how soft it was.
+  assert.deepEqual(r.finish(2.4), [{ m: 60, t: 0.5, d: 0.75 }, { m: 64, t: 1, d: 0.5 }, { m: 67, t: 2, d: 0.4, v: 0.89 }]);
 });
 
 test("a note held over the count-in starts at zero; one that ended in the count-in is dropped", () => {
