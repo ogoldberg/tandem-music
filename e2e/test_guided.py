@@ -33,7 +33,7 @@ SHAPE_TRIAL = ["shapenext", "shapekeep", "shapecancel"]
 # TAKE.1: the comp controls, shown once there are two takes.
 TAKES = ["compfrom", "compin", "comploop", "comptake", "compto"]
 # SONG.1: a section's tools are shown once a section is chosen in the Sections band.
-SECTION_TOOLS = ["sectionrepeat", "sectionearlier", "sectionlater", "sectiondelete", "sectionunmark", "sectionrename"]
+SECTION_TOOLS = ["sectionrepeat", "sectionmatch", "sectionearlier", "sectionlater", "sectiondelete", "sectionunmark", "sectionrename"]
 # PRACTICE.1: Stop and Keep pass as a take, shown while practising or with a pass's marks on the roll.
 PRACTICE_BAR = ["practiceask", "practicekeep", "practicestop"]
 # PRACTICE.2: Forget range and progress, shown once a range or a stretch's progress is kept on the device.

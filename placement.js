@@ -147,6 +147,26 @@ export function moveClips(clips, a, b, key = "voice") {
   ], key);
 }
 
+// GROW.5: section s's stretch played again over each of `targets` (blocks of s's length, not overlapping s or each
+// other): what played in a target is taken out and s's stretch plays there instead; nothing else moves.
+export function matchClips(clips, s, targets, key = "voice") {
+  const blocks = [{ ...s, shifts: [0, ...targets.map(x => x.from - s.from)] }, ...targets.map(x => ({ from: x.from, to: x.to, shifts: [] }))]
+    .sort((a, b) => a.from - b.from);
+  const regions = [...blocks];
+  let end = 0;
+  for (const b of blocks) {
+    if (b.from - end > EPS / 2) regions.push({ from: end, to: b.from, shifts: [0] });
+    end = Math.max(end, b.to);
+  }
+  regions.push({ from: end, to: Infinity, shifts: [0] });
+  return mapClips(clips, regions, key);
+}
+
+// The clips that play inside section r, in r's own time (r's start is zero): what a block holds of a channel.
+export function clipsWithin(clips, r, key = "voice") {
+  return mapClips(clips, [{ from: r.from, to: r.to, shifts: [-r.from] }], key);
+}
+
 // Equal-power gains at sample i for an edge at sample `edge`, over `half` samples either side: sin rising, cos
 // falling, so a rise and a fall at the same edge sum to unit power.
 export function edgeGain(i, edge, half, rising) {

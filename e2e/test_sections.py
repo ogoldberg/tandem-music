@@ -390,3 +390,55 @@ def test_the_guided_sections_view_adds_an_intro_and_an_ending(browser, server_ur
         assert page.evaluate("document.scrollingElement.scrollWidth") <= 390
         page.locator("#addending").scroll_into_view_if_needed()
         page.screenshot(path=str(SHOTS / "guided-intro-ending.png"))
+
+
+def _verse_notes(page, block):
+    from test_guided import RAW_DRAFT
+    notes = json.loads(page.evaluate(RAW_DRAFT))["notes"]
+    return sorted((round(n["t"] - block["from"], 3), n["m"]) for n in notes if block["from"] - 1e-3 <= n["t"] < block["to"] - 1e-3)
+
+
+def test_grow5_a_note_changed_in_one_verse_is_made_in_every_verse_and_undone_in_one_step(studio):
+    """GROW.5: Verse, Verse, Chorus. A note raised in the second Verse; Make every Verse like this one puts it in the
+    first too, as one edit that one Undo takes back. The Chorus is not offered the button: no other block shares its name."""
+    page = studio
+    page.click("#demo")
+    mark(page, "Verse", 0, 1.2)
+    page.click("#sectionrepeat")
+    mark(page, "Chorus", 2.4, 3.6)
+    assert [s["name"] for s in sections(page)] == ["Verse", "Verse", "Chorus"]
+    expect(page.locator("#sectionmatch")).to_be_hidden()
+    first, second = sections(page)[0], sections(page)[1]
+    before = _verse_notes(page, first)
+    assert before == _verse_notes(page, second) and len(before) == 3
+
+    # Raise the second Verse's middle note (the copy of 0.45 s, at 1.65 s) a semitone.
+    page.locator('#melodyroll .note[title$=" at 1.65s"]').click()
+    page.click("#melodysemiup")
+    changed = _verse_notes(page, second)
+    assert changed[1] == (before[1][0], before[1][1] + 1)
+    assert _verse_notes(page, first) == before
+
+    notes, hits = page.locator("#notecount").text_content(), page.locator("#hitcount").text_content()
+    page.click('.secblock[data-section="1"]')
+    expect(page.locator("#sectionmatch")).to_be_visible()
+    expect(page.locator("#sectionmatch")).to_have_text("Make every Verse like this one")
+    page.click("#sectionmatch")
+    expect(page.locator("#status")).to_contain_text("Made Verse 1 like Verse 2.")
+    page.locator("#sectionmatch").scroll_into_view_if_needed()
+    page.screenshot(path=str(SHOTS / "grow5-match.png"))
+    assert _verse_notes(page, first) == changed
+    assert _verse_notes(page, second) == changed
+    expect(page.locator("#notecount")).to_have_text(notes)
+    expect(page.locator("#hitcount")).to_have_text(hits)
+    # Pressed again, there is nothing left to change, and no edit is made.
+    page.click("#sectionmatch")
+    expect(page.locator("#status")).to_contain_text("Every Verse of this length is already like this one.")
+
+    page.click("#undo")
+    assert _verse_notes(page, first) == before
+    assert _verse_notes(page, second) == changed
+
+    # The Chorus has no other block of its name.
+    page.click('.secblock[data-section="2"]')
+    expect(page.locator("#sectionmatch")).to_be_hidden()

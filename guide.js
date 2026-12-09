@@ -385,7 +385,7 @@ const PLACE_IDS = {
     "room-voice timbreinstrument gentimbre playtimbretrack timbremute removetimbre genre=#ggenre instrument=#ginstrument harmonyinstrument=#gharminst " +
     "voice2instrument=#gvoice2inst",
   "view:sound:more": "midioutput midichannel",
-  "view:sections": "gtimeline gideafit sectionrepeat sectionearlier sectionlater sectiondelete sectionrename introbars addintro addending " +
+  "view:sections": "gtimeline gideafit sectionrepeat sectionmatch sectionearlier sectionlater sectiondelete sectionrename introbars addintro addending " +
     "makesong shapenext shapekeep shapecancel gpartshelp",
   "view:sections:more": "loop clearloop evolution sectionname marksection sectionunmark",
   "view:takes": "grecordlayer comptake compfrom compto compin comploop",
