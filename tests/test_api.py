@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import re
 import wave
 import httpx
 import numpy as np
@@ -1178,6 +1179,23 @@ def test_capture_page_and_ideas_module_are_served_and_precached(client):
     sw=run(client("GET","/sw.js"))
     for asset in ("./capture","./ideas.js","./capture.webmanifest","./storage.js","./recordings.js"):
         assert "'"+asset+"'" in sw.text
+
+def test_landing_page_is_served_with_the_policy_and_leaves_the_studio_at_the_root(client):
+    # LAND.1: /welcome is the landing page; / stays the studio. The page has no script at all, so its
+    # policy carries no inline hash, and it is not part of the service worker's shell.
+    page=run(client("GET","/welcome"))
+    assert page.status_code==200 and "text/html" in page.headers["content-type"]
+    policy=page.headers["content-security-policy"]
+    assert "default-src 'self'" in policy and "script-src 'self' blob: 'wasm-unsafe-eval';" in policy
+    assert "sha256-" not in policy and "<script" not in page.text.lower()
+    assert "object-src 'none'" in policy and "frame-ancestors 'none'" in policy
+    assert not re.search(r"""\son[a-z]+\s*=|javascript:|(?:src|href)\s*=\s*["']?(?:https?:)?//""",page.text,re.I)
+    assert 'id="open-studio" href="/"' in page.text and 'id="open-capture" href="/capture"' in page.text
+    assert "Experimental alpha" in page.text and 'id="built"' in page.text and 'id="coming"' in page.text
+    assert run(client("GET","/welcome",headers={"if-none-match":page.headers["etag"]})).status_code==304
+    home=run(client("GET","/"))
+    assert home.status_code==200 and 'id="notecount"' in home.text and home.text!=page.text
+    assert "'./welcome'" not in run(client("GET","/sw.js")).text
 
 def test_bundle_module_is_served_and_precached(client):
     # MOB.3: the capture page (Share) and the studio (Open project) import bundle.js at start-up, so it is
