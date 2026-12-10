@@ -93,7 +93,7 @@ test("only the most finished vocal take plays", () => {
 test("the file is a zip of project.xml, metadata.xml and one WAV per recording", async () => {
   const rate = 44100, samples = n => Float32Array.from({ length: n }, (_, i) => Math.sin(i / 10) / 2);
   const zip = dawProject({
-    project: { bpm: 100, notes: [{ m: 60, t: 0, d: 1 }], drums: [] }, rate, key: { tonic: 9, mode: "minor" }, title: "Song & <draft>",
+    project: { bpm: 100, notes: [{ m: 60, t: 0, d: 1 }], drums: [], band: { id: "b1", style: "lofi", follows: "melody", seconds: 3, model: "musicgen-melody" } }, rate, key: { tonic: 9, mode: "minor" }, title: "Song & <draft>",
     audio: { original: { samples: samples(rate * 2) }, polished: { samples: samples(rate) }, accompaniment: { samples: samples(rate * 2) },
       band: { samples: samples(rate * 3), gain: 0.8, muted: false }, timbre: { samples: new Float32Array(0) } },
   });
@@ -108,6 +108,8 @@ test("the file is a zip of project.xml, metadata.xml and one WAV per recording",
   const meta = new TextDecoder().decode(files.get(DAWPROJECT_FILES.metadata));
   assert.match(meta, /<Title>Song &amp; &lt;draft&gt;<\/Title>/);
   assert.match(meta, /<Comment>Key: A minor<\/Comment>/);
+  // PROV.1: the band is credited in made.txt.
+  assert.match(new TextDecoder().decode(files.get("made.txt")), /MusicGen-Melody/);
 });
 
 test("the sung harmony is an audio track after the voice as instrument, muted when the part is (HARM.3)", async () => {
