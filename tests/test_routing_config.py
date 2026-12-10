@@ -77,6 +77,11 @@ def stubbed(dispatch, tmp_path):
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
     shutil.copy(CONFIG, repo / ".agent-workflow.yml")
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    # No hook from the person's own git config runs here (a global commit-msg hook can refuse the commit).
+    # The linked worktree below shares this repository's config, so it runs none either.
+    hooks = tmp_path / "no-hooks"
+    hooks.mkdir()
+    subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", str(hooks)], check=True)
     subprocess.run(git + ["-C", str(repo), "add", "-A"], check=True)
     subprocess.run(git + ["-C", str(repo), "commit", "-qm", "config"], check=True)
     worktree = tmp_path / "wt"
