@@ -329,6 +329,10 @@ def lyrics_js():
 def tension_js():
     return FileResponse(Path(__file__).resolve().parent / "tension.js", media_type="text/javascript")
 
+@app.get("/heard.js", include_in_schema=False)
+def heard_js():
+    return FileResponse(Path(__file__).resolve().parent / "heard.js", media_type="text/javascript")
+
 @app.get("/drawline.js", include_in_schema=False)
 def drawline_js():
     return FileResponse(Path(__file__).resolve().parent / "drawline.js", media_type="text/javascript")

@@ -1,0 +1,170 @@
+// TRANS.3: compare the written melody with Basic Pitch's take-relative sung line, in song time.
+import { frameTime, median, noteName } from "./contour.js";
+
+// Ignore the first attack seconds of a written note. A settled pitch needs settle seconds within
+// settleSpan semitones, with at most settleDrift semitones of travel between its outer thirds.
+// Report a difference over pitchCents (or "well above/below" over largeCents).
+// Outside all written notes, a hold needs hold seconds within holdSpan semitones. An unsung
+// note has voice over less than voicedShare of its duration, including its attack.
+// A slide bridges notes no more than join seconds apart, with no settled first pitch. Its
+// endpoints must come within slideEnd semitones of the notes, steps cannot exceed slideStep,
+// and it may turn back by at most slideBack semitones from its farthest point along the slide.
+// A frame normally lasts until the next (~11.6 ms). Never bridge silence or a gap over frameGap.
+export const HEARD_OPTIONS = Object.freeze({
+  attack: 0.08, settle: 0.10, settleSpan: 1, settleDrift: 0.25, pitchCents: 50, largeCents: 100,
+  hold: 0.25, holdSpan: 1, voicedShare: 0.30,
+  join: 0.06, slideEnd: 0.75, slideStep: 0.65, slideBack: 0.75, frameGap: 0.03,
+});
+const FRAME = frameTime(1);
+const EPS = 1e-8;
+
+function voicedRuns({ t, m }, frameGap) {
+  const runs = [];
+  let run = [];
+  for (let i = 0; i < t.length; i++) {
+    if (!Number.isFinite(m[i])) { run = []; continue; }
+    if (!run.length || t[i] - run.at(-1).from > frameGap) { run = []; runs.push(run); }
+    const hop = t[i + 1] - t[i];
+    run.push({ from: t[i], to: t[i] + (hop >= 0 && hop <= frameGap ? hop : FRAME), m: m[i] });
+  }
+  return runs;
+}
+
+// Each array is one polyline of [seconds, fractional MIDI] points.
+export function heardSegments(line) {
+  return voicedRuns(line, HEARD_OPTIONS.frameGap).map(run => run.map(f => [f.from, f.m]));
+}
+
+// Give the line the same song times as the notes carried by placeNotes. Break at clip joins,
+// including adjacent clips from different places in the take.
+export function placeHeardLine(line, clips) {
+  if (clips == null) return line;
+  const t = [], m = [];
+  for (const clip of clips) {
+    for (let i = 0; i < line.t.length && line.t[i] < clip.to; i++) {
+      if (line.t[i] < clip.from) continue;
+      t.push(clip.at + (line.t[i] - clip.from));
+      m.push(line.m[i]);
+    }
+    t.push(clip.at + (clip.to - clip.from));
+    m.push(NaN);
+  }
+  return { t, m };
+}
+
+function within(runs, from, to) {
+  const out = [];
+  for (const run of runs) {
+    if (run[0].from >= to) break;
+    if (run.at(-1).to <= from) continue;
+    let lo = 0, hi = run.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (run[mid].to <= from) lo = mid + 1; else hi = mid;
+    }
+    const frames = [];
+    for (let i = lo; i < run.length && run[i].from < to; i++) {
+      const f = run[i];
+      frames.push({ from: Math.max(f.from, from), to: Math.min(f.to, to), m: f.m });
+    }
+    if (frames.length) out.push(frames);
+  }
+  return out;
+}
+
+function centre(frames) {
+  return median(frames.map(f => f.m));
+}
+
+// Maximal consecutive pieces inside one pitch band, leaving a silence or a pitch change as a break.
+function* holds(runs, duration, span) {
+  for (const run of runs) {
+    let a = 0;
+    while (a < run.length) {
+      let b = a + 1, lo = run[a].m, hi = lo;
+      while (b < run.length) {
+        const pitch = run[b].m;
+        if (Math.max(hi, pitch) - Math.min(lo, pitch) > span) break;
+        lo = Math.min(lo, pitch);
+        hi = Math.max(hi, pitch);
+        b++;
+      }
+      if (run[b - 1].to - run[a].from >= duration - EPS) yield run.slice(a, b);
+      a = b;
+    }
+  }
+}
+
+function settled(runs, o) {
+  let last = null;
+  for (const run of holds(runs, o.settle, o.settleSpan)) {
+    const third = Math.max(1, Math.floor(run.length / 3));
+    if (Math.abs(centre(run.slice(0, third)) - centre(run.slice(-third))) <= o.settleDrift) last = run;
+  }
+  return last;
+}
+
+function slid(a, b, runs, o) {
+  const gap = b.t - a.end, direction = Math.sign(b.m - a.m);
+  if (!direction || Math.abs(gap) > o.join || settled(within(runs, a.t, a.end), o)) return false;
+  const run = within(runs, a.t, b.end)[0];
+  if (!run || run[0].from > a.t + o.frameGap || Math.abs(run[0].m - a.m) > o.slideEnd) return false;
+  let farthest = direction * run[0].m;
+  for (let i = 1; i < run.length; i++) {
+    const f = run[i], pitch = direction * f.m;
+    if (Math.abs(f.m - run[i - 1].m) > o.slideStep || pitch < farthest - o.slideBack) return false;
+    if (f.to >= b.t && Math.abs(f.m - b.m) <= o.slideEnd) return true;
+    farthest = Math.max(farthest, pitch);
+  }
+  return false;
+}
+
+// Mark times are seconds. note and notes refer to indices in the caller's original melody.
+export function heardMarks(notes, line, options = {}) {
+  const o = { ...HEARD_OPTIONS, ...options };
+  const runs = voicedRuns(line, o.frameGap);
+  const written = notes.map((n, i) => ({ ...n, i, end: n.t + n.d })).sort((a, b) => a.t - b.t);
+  const marks = [], sliding = new Set();
+  for (let i = 1; i < written.length; i++) {
+    const a = written[i - 1], b = written[i];
+    if (!slid(a, b, runs, o)) continue;
+    sliding.add(a.i);
+    marks.push({ kind: "slide", from: a.t, to: b.end, notes: [a.i, b.i],
+      words: `You slid from ${noteName(a.m)} to ${noteName(b.m)} in one breath; it was written as two notes.` });
+  }
+  for (const n of written) {
+    const range = { from: n.t, to: n.end, note: n.i }, name = noteName(n.m);
+    const inside = within(runs, n.t, n.end);
+    const voiced = inside.flat().reduce((sum, f) => sum + f.to - f.from, 0);
+    if (voiced + EPS < n.d * o.voicedShare) {
+      marks.push({ kind: "unsung", ...range, words: `No voice was heard under this note (${name}).` });
+      continue;
+    }
+    if (sliding.has(n.i)) continue;
+    const steady = settled(within(inside, n.t + o.attack, n.end), o);
+    if (!steady) continue;
+    const difference = (centre(steady) - n.m) * 100;
+    if (Math.abs(difference) <= o.pitchCents + EPS) continue;
+    const cents = Math.round(difference), kind = difference > 0 ? "sharp" : "flat";
+    const signed = cents > 0 ? `+${cents}` : cents;
+    const words = Math.abs(difference) > o.largeCents
+      ? `You held this well ${difference > 0 ? "above" : "below"} ${name} (${signed} cents).`
+      : `You held this a little ${kind} (${signed} cents); it was written as ${name}.`;
+    marks.push({ kind, ...range, cents, words });
+  }
+  const unwritten = (from, to) => {
+    if (to - from < o.hold - EPS) return;
+    for (const run of holds(within(runs, from, to), o.hold, o.holdSpan)) {
+      const midi = Math.round(centre(run));
+      marks.push({ kind: "unwritten", from: run[0].from, to: run.at(-1).to, midi,
+        words: `You held about ${noteName(midi)} here; no note was written for it.` });
+    }
+  };
+  let end = 0;
+  for (const n of written) {
+    unwritten(end, n.t);
+    end = Math.max(end, n.end);
+  }
+  unwritten(end, Infinity);
+  return marks.sort((a, b) => a.from - b.from || a.to - b.to);
+}

@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { heardMarks, heardSegments, placeHeardLine } from "../heard.js";
+
+const note = (m, t = 0, d = 0.6) => ({ m, t, d });
+function line(end, pitch) {
+  const t = Array.from({ length: Math.round(end / 0.01) }, (_, i) => i * 0.01);
+  return { t, m: t.map(pitch) };
+}
+
+test("reports a sustained sharp pitch after the approach to it", () => {
+  const [mark] = heardMarks([note(60)], line(0.6, t => t < 0.3 ? 57 + 3.62 * t / 0.3 : 60.62));
+  assert.deepEqual(mark, {
+    kind: "sharp", from: 0, to: 0.6, note: 0, cents: 62,
+    words: "You held this a little sharp (+62 cents); it was written as C4.",
+  });
+});
+
+test("a sharp hold can have vibrato", () => {
+  const pitch = line(1, t => 60.72 + 0.4 * Math.sin(2 * Math.PI * 5 * t));
+  const [mark] = heardMarks([note(60, 0, 1)], pitch);
+  assert.equal(mark.kind, "sharp");
+  assert.ok(Math.abs(mark.cents - 72) < 10);
+});
+
+test("calls a large flat discrepancy well below the written note", () => {
+  const [mark] = heardMarks([note(60)], line(0.6, () => 58.8));
+  assert.equal(mark.kind, "flat");
+  assert.equal(mark.cents, -120);
+  assert.equal(mark.words, "You held this well below C4 (-120 cents).");
+});
+
+test("finds a held pitch wholly outside notes, with indices in the original order", () => {
+  const marks = heardMarks([note(67, 1), note(60, 0, 0.2)], line(1.6, t => t < 0.2 ? 60 : t < 0.7 ? 64 : NaN));
+  assert.deepEqual(marks.map(m => m.kind), ["unwritten", "unsung"]);
+  assert.equal(marks[0].from, 0.2);
+  assert.ok(Math.abs(marks[0].to - 0.7) < 1e-8);
+  assert.equal(marks[0].midi, 64);
+  assert.equal(marks[0].words, "You held about E4 here; no note was written for it.");
+  assert.equal(marks[1].note, 0);
+});
+
+test("reports an unsung note even with a little voice during its attack", () => {
+  const [mark] = heardMarks([note(60)], line(0.6, t => t < 0.1 ? 60 : NaN));
+  assert.equal(mark.kind, "unsung");
+  assert.equal(mark.note, 0);
+  assert.equal(mark.words, "No voice was heard under this note (C4).");
+});
+
+test("recognizes a continuous slide across consecutive notes", () => {
+  const marks = heardMarks([note(60, 0, 0.24), note(64, 0.25, 0.55)], line(0.8, t => Math.min(64, 60 + t * 10)));
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].kind, "slide");
+  assert.deepEqual(marks[0].notes, [0, 1]);
+  assert.equal(marks[0].words, "You slid from C4 to E4 in one breath; it was written as two notes.");
+});
+
+test("a held note and a glide into the next settled pitch match", () => {
+  const notes = [note(60, 0, 0.4), note(64, 0.4, 0.6)];
+  assert.deepEqual(heardMarks(notes, line(1, t => t < 0.4 ? 60 : Math.min(64, 60 + (t - 0.4) * 20))), []);
+});
+
+test("unvoiced gaps split the drawing and cannot count towards a hold or a slide", () => {
+  const pitch = line(0.4, t => t < 0.18 ? 64 : t < 0.22 ? NaN : 64);
+  assert.deepEqual(heardMarks([], pitch), []);
+  const runs = heardSegments(pitch);
+  assert.deepEqual(runs.map(r => [r[0], r.at(-1)]), [[[0, 64], [0.17, 64]], [[0.22, 64], [0.39, 64]]]);
+  assert.deepEqual(heardMarks([note(60, 0, 0.2), note(64, 0.2, 0.2)],
+    line(0.4, t => t < 0.18 ? 60 + t * 10 : t < 0.22 ? NaN : 64)), []);
+});
+
+test("placed and repeated clips carry pitch to song time and break at clip joins", () => {
+  const pitch = line(1, t => t < 0.5 ? 60 : 64);
+  const placed = placeHeardLine(pitch, [
+    { from: 0.5, to: 1, at: 2 },
+    { from: 0, to: 0.5, at: 2.5 },
+    { from: 0.5, to: 1, at: 4 },
+  ]);
+  assert.deepEqual(heardSegments(placed).map(run => run[0]), [[2, 64], [2.5, 60], [4, 64]]);
+  assert.deepEqual(heardMarks([note(64, 2, 0.5), note(60, 2.5, 0.5)], placed)
+    .map(m => [m.kind, m.from, m.midi]), [["unwritten", 4, 64]]);
+});

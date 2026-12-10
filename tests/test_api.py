@@ -564,6 +564,13 @@ def test_tension_module_is_served_and_precached(client):
     assert "from './tension.js'" in run(client("GET","/")).text
     assert "'./tension.js'" in run(client("GET","/sw.js")).text
 
+def test_heard_module_is_served_and_precached(client):
+    js=run(client("GET","/heard.js"))
+    assert js.status_code==200 and "javascript" in js.headers["content-type"]
+    assert "export function heardMarks" in js.text
+    assert "from './heard.js'" in run(client("GET","/")).text
+    assert "'./heard.js'" in run(client("GET","/sw.js")).text
+
 def test_drawline_module_is_served_and_precached(client):
     # SILENT.2: the studio's module script imports drawline.js statically, so it cannot start offline without it.
     js=run(client("GET","/drawline.js"))

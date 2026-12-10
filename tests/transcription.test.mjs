@@ -211,6 +211,17 @@ test("a take sung flat, or sinking as it goes, is read against its own pitch (HU
     assert.notDeepEqual(melodyFromModel({contours,frames},seconds,{tuning:null}).map(n=>n.m),HUM_TUNE);
   }
 });
+test("requesting the tuned sung line keeps the same notes and clips the line",()=>{
+  const {contours,frames,seconds}=hummed(()=>-40);
+  const options={maxSeconds:2.5,maxNotes:3};
+  const {notes,line}=melodyFromModel({contours,frames},seconds,{...options,withLine:true});
+  assert.deepEqual(notes,melodyFromModel({contours,frames},seconds,options));
+  assert.deepEqual(notes.map(n=>n.m),HUM_TUNE.slice(0,3));
+  assert.equal(line.t.length,line.m.length);
+  assert.ok(line.t.at(-1)>2.48&&line.t.at(-1)<=2.5);
+  assert.ok(Math.abs(line.m[10]-60)<0.05);
+  assert.ok(line.m.some(Number.isNaN));
+});
 test("silence before a sinking take does not transpose it (HUM.3)",()=>{
   for(const pad of [0,7.3,20]){
     const {contours,frames,seconds}=hummed(t=>-70*t/15,pad);
