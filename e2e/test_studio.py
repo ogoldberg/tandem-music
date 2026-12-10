@@ -1461,7 +1461,7 @@ def test_stems_line_up_with_the_mix_and_the_midi_has_a_track_per_part(studio, tm
         re.compile(r"^Exported 5 stems \(melody, harmony, drums, original vocal, polished vocal\) and the MIDI file\. (It peaks|Turned (up|down) [0-9.]+ dB).*\.$"))
     stems = {}
     with zipfile.ZipFile(path) as z:
-        assert z.namelist() == STEMS + ["tandem.mid"]
+        assert z.namelist() == STEMS + ["tandem.mid", "made.txt"]  # PROV.1
         for name in STEMS:
             with wave.open(io.BytesIO(z.read(name))) as w:
                 assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 44100), name
@@ -1581,11 +1581,11 @@ def test_export_dawproject_writes_note_and_audio_tracks_a_daw_can_open(studio, t
     expect(page.locator("#status")).to_have_text("Exported the DAWproject file with 2 audio tracks")
 
     with zipfile.ZipFile(path) as z:
-        assert z.namelist() == ["project.xml", "metadata.xml", "audio/vocal-polished.wav", "audio/vocal-original.wav"]
+        assert z.namelist() == ["project.xml", "metadata.xml", "audio/vocal-polished.wav", "audio/vocal-original.wav", "made.txt"]  # PROV.1
         project = etree.fromstring(z.read("project.xml"))
         metadata = etree.fromstring(z.read("metadata.xml"))
         wavs = {}
-        for name in z.namelist()[2:]:
+        for name in z.namelist()[2:-1]:  # the recordings, not made.txt
             with wave.open(io.BytesIO(z.read(name))) as w:
                 assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 44100), name
                 wavs[name] = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(float)
@@ -1645,7 +1645,7 @@ def test_an_edit_during_the_stem_export_does_not_change_what_is_exported(studio,
     path = tmp_path / "stems.zip"
     info.value.save_as(path)
     with zipfile.ZipFile(path) as z:
-        assert z.namelist() == ["mix.wav", "melody.wav", "drums.wav", "tandem.mid"]
+        assert z.namelist() == ["mix.wav", "melody.wav", "drums.wav", "tandem.mid", "made.txt"]  # PROV.1
         for stem in ("melody.wav", "drums.wav"):
             with wave.open(io.BytesIO(z.read(stem))) as w:
                 assert np.abs(np.frombuffer(w.readframes(w.getnframes()), "<i2")).max() > 1000, stem

@@ -91,7 +91,9 @@ def test_share_an_idea_and_open_it_in_a_fresh_profile_with_its_audio(browser, br
     # A standard zip that any tool reads: the DESK.3 project folder.
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         assert z.testzip() is None
-        assert z.namelist() == ["tandem.json", "project.json", "original.wav"]
+        assert z.namelist() == ["tandem.json", "project.json", "made.txt", "original.wav"]
+        # PROV.1: the idea says its one recording is the person's own, as sung.
+        assert "Your voice as recorded: Your recording, as you sang it." in z.read("made.txt").decode()
         meta = json.loads(z.read("tandem.json"))
         project = json.loads(z.read("project.json"))
         original = z.read("original.wav")
@@ -300,7 +302,7 @@ def test_share_downloads_the_file_where_files_cannot_be_shared(browser, browser_
         info.value.save_as(target)
     assert target.name.startswith("Idea · ") and target.name.endswith(".tandem.zip") and ":" not in target.name
     with zipfile.ZipFile(target) as z:
-        assert z.namelist() == ["tandem.json", "project.json", "original.wav"]
+        assert z.namelist() == ["tandem.json", "project.json", "made.txt", "original.wav"]  # PROV.1: made.txt
         assert json.loads(z.read("tandem.json"))["name"] == ""
 
 
@@ -458,7 +460,7 @@ def test_a_saved_song_file_opens_again_with_its_recordings_and_name(studio, brow
     assert path.name == "Bus stop.tandem.zip"
     expect(page.locator("#status")).to_have_text("Saved Bus stop.tandem.zip with 1 recording.")
     with zipfile.ZipFile(path) as z:
-        assert z.namelist() == ["tandem.json", "project.json", "original.wav"]
+        assert z.namelist() == ["tandem.json", "project.json", "made.txt", "original.wav"]  # PROV.1: made.txt
         assert json.loads(z.read("tandem.json"))["name"] == "Bus stop"
         project = json.loads(z.read("project.json"))
         original = z.read("original.wav")
