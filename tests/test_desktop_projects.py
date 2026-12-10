@@ -511,3 +511,17 @@ def test_made_txt_is_written_beside_the_project_and_never_read_back(tmp_path):
     assert not (folder / "made.txt").exists()
     with pytest.raises(pj.ProjectError, match="made.txt is too large"):
         pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "made.txt": b"x" * (pj.MAX_MADE + 1)}))
+
+
+def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):
+    """PROV.1: a song whose parts have different makers comes back from Save to folder and Open folder with every maker
+    as it was: the record is project.json's own `made`, and made.txt is only written beside it."""
+    made = {"notes": ["person", "ai"], "harmony": ["tandem", "person"], "drums": ["tandem"]}
+    project = {**PROJECT, "made": made}
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "made.txt": b"Melody: Made by you.\n"},
+                                                        project=project)))
+    back = zip_names(pj.bundle_from_files(pj.read_folder(folder)))
+    assert json.loads(back["project.json"])["made"] == made
+    assert "made.txt" not in back
