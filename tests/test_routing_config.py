@@ -1,10 +1,15 @@
 """The loopkit routing in .agent-workflow.yml: Codex implements, and only Codex may take worker briefs.
 
 The YAML checks always run. The dispatcher checks run loopkit's own worker-dispatch code against
-this file when a loopkit checkout is present (LOOPKIT_SCRIPTS, else the usual path); CI has none.
+this file when a loopkit checkout is present (LOOPKIT_SCRIPTS, else the usual path). loopkit is a
+private repository, so GitHub's CI has none and skips them; TANDEM_REQUIRE_LOOPKIT=1 turns the skip
+into a failure for a run that must check them.
 """
 import importlib.util
 import os
+import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +32,8 @@ def test_codex_implements_and_is_the_only_worker_runner():
 def dispatch():
     module = SCRIPTS / "_worker_dispatch.py"
     if not module.is_file():
+        if os.environ.get("TANDEM_REQUIRE_LOOPKIT") == "1":
+            pytest.fail("TANDEM_REQUIRE_LOOPKIT=1 but no loopkit checkout at %s" % SCRIPTS)
         pytest.skip("no loopkit checkout at %s" % SCRIPTS)
     sys.path.insert(0, str(SCRIPTS))
     try:
@@ -49,3 +56,57 @@ def test_dispatcher_refuses_an_unlisted_runner(dispatch):
     assert how == "flag"
     with pytest.raises(dispatch.Refused):
         dispatch.check_allowed(runner, dispatch.load_policy(str(CONFIG)), str(CONFIG))
+
+
+WRAPPERS = ("codex-dispatch.sh", "agy-dispatch.sh", "vibe-dispatch.sh", "opencode-dispatch.sh")
+
+
+@pytest.fixture
+def stubbed(dispatch, tmp_path):
+    """loopkit's scripts copied with every runner wrapper replaced by a stub that only logs its
+    call, and a linked git worktree holding this repository's .agent-workflow.yml."""
+    scripts = tmp_path / "scripts"
+    shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    log = tmp_path / "wrappers.log"
+    for name in WRAPPERS:
+        stub = scripts / name
+        stub.write_text('#!/bin/bash\necho "%s $*" >> "%s"\nexit 1\n' % (name, log))
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    shutil.copy(CONFIG, repo / ".agent-workflow.yml")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(git + ["-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(git + ["-C", str(repo), "commit", "-qm", "config"], check=True)
+    worktree = tmp_path / "wt"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(worktree)],
+                   check=True)
+
+    def run(*runner):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LOOPKIT_")}
+        env["LOOPKIT_RUNNER_HEALTH_FILE"] = str(tmp_path / "health.json")
+        proc = subprocess.run(
+            ["bash", str(scripts / "worker-dispatch.sh"), "--worktree", str(worktree),
+             "--task-id", "ROUTE.1", "--run-dir", str(tmp_path / "run"), *runner, "--",
+             "--goal", "check the routing", "--spec", "docs/ROADMAP.md#route",
+             "--allow", "README.md", "--probe", "true"],
+            cwd=worktree, env=env, capture_output=True, text=True, timeout=120)
+        called = log.read_text().splitlines() if log.exists() else []
+        return proc, called
+
+    return run
+
+
+def test_entry_point_refuses_an_unlisted_runner_before_its_wrapper(stubbed):
+    proc, called = stubbed("--runner", "agy-cli")
+    assert proc.returncode == 5, proc.stdout + proc.stderr
+    assert "LOOPKIT_WORKER_REFUSED=" in proc.stdout
+    assert "allowed_runners" in proc.stdout + proc.stderr
+    assert called == []
+
+
+def test_entry_point_hands_codex_work_to_the_codex_wrapper(stubbed):
+    proc, called = stubbed()
+    assert "LOOPKIT_WORKER_REFUSED=" not in proc.stdout, proc.stdout + proc.stderr
+    assert [line.split()[0] for line in called] == ["codex-dispatch.sh"], proc.stdout + proc.stderr
