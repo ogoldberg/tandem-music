@@ -841,7 +841,7 @@ function renderShapeTry(){const x=shapeTry?shapeTry.list[shapeTry.i]:null;$('sha
 function showShape(){const x=shapeTry.list[shapeTry.i];renderScale();playback().then(t=>{if(t!=null&&shapeTry&&!midiOutput())status('Playing '+x.name+': not kept yet')}).catch(e=>status('Playback failed: '+e.message))}
 $('makesong').onclick=()=>{if(keyTake)stop();let list;try{const b=state.sections.length?null:ideaBlock(state,{end:contentSeconds(state,audio&&audioDuration>0?audioDuration:0),tune:tuneEnd(),asSung:ideaFit});const lengths=recordingLengths(),gains=mixGains(state,presentParts());list=proposeShapes(state,{idea:b,key:shownKey(),lengths,heard:Object.fromEntries(Object.entries(lengths).filter(([k])=>gains[k]>0)),groove:$('groove').value})}catch(e){status(e.message);return}stop();if(lineTry){lineTry=null;update()}selSection=-1;loopZone=null;loopOn=false;shapeTry={list,i:0};showShape()};
 $('shapenext').onclick=()=>{if(!shapeTry)return;shapeTry.i=(shapeTry.i+1)%shapeTry.list.length;showShape()};
-$('shapekeep').onclick=()=>{if(!shapeTry)return;stop();if(!shapeTry)return;const x=shapeTry.list[shapeTry.i],label='Make it a song: '+x.name.toLowerCase();selSection=-1;loopZone=null;loopOn=false;if(edit(label,()=>{madeBy(MADE_PARTS,'tandem');for(const k of SECTION_PARTS)state[k]=x.project[k];state.sections=x.project.sections;state.placed=x.project.placed;if(x.project.grid)state.grid=x.project.grid}))status([label+'.',shapeReport(x)].filter(Boolean).join(' '))};
+$('shapekeep').onclick=()=>{if(!shapeTry)return;stop();if(!shapeTry)return;const x=shapeTry.list[shapeTry.i],label='Make it a song: '+x.name.toLowerCase();selSection=-1;loopZone=null;loopOn=false;if(edit(label,()=>{for(const k of SECTION_PARTS)madeBy(k,(x.project[k]?.length??0)>(state[k]?.length??0)?['tandem','edit']:'keep');for(const k of SECTION_PARTS)state[k]=x.project[k];state.sections=x.project.sections;state.placed=x.project.placed;if(x.project.grid)state.grid=x.project.grid}))status([label+'.',shapeReport(x)].filter(Boolean).join(' '))};
 $('shapecancel').onclick=()=>{if(!shapeTry)return;stop();shapeTry=null;renderScale();status(SHAPE_LEFT)};
 $('gpartwords').replaceChildren(...Object.entries(PART_WORDS).flatMap(([name,words])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=words;return [dt,dd]}));
 function chooseSection(i){const x=blocks()[i];if(!x)return;selSection=selSection===i?-1:i;if(selSection>=0){loopZone={start:x.from,end:x.to};loopOn=true}else if(loopZone&&Math.abs(loopZone.start-x.from)<1e-3&&Math.abs(loopZone.end-x.to)<1e-3){loopZone=null;loopOn=false}renderTimeline();refreshCompare();if(selSection>=0)status(x.name+' chosen: Play loops it')}
@@ -1081,7 +1081,7 @@ function addLayerTake(samples,rate){const id=newLayerId(),blob=wavBlob(samples,r
 // layer itself muted as the drums now play it (its lane's M brings the beatbox back). If it cannot be read, or no hit is heard in it, the layer is kept alone and the drums stay.
 async function addBeatLayer(samples,rate){const id=newLayerId(),blob=wavBlob(samples,rate);generated.set(id,blob);$('reclayer').checked=false;let drums=null,why='';
  try{status('Reading your beat…');({drums}=await readLayer(blob,'drums','your recording'));if(!drums.length){drums=null;why='no drum hits were heard in it'}}catch(e){why=String(e.message).replace(/\.$/,'')}
- let name='';guidedTake=false;editIn(drums?'beat':'takes',drums?'Record a beat':'Record a layer',()=>{state.layers=addLayer(state.layers,{id,seconds:samples.length/rate});name=state.layers.at(-1).name;if(drums){state.drums=drums;state.layers=setInto(state.layers,id,'drums');state.mix=setChannel(state.mix,layerKey(id),{mute:true})}});
+ let name='';guidedTake=false;editIn(drums?'beat':'takes',drums?'Record a beat':'Record a layer',()=>{state.layers=addLayer(state.layers,{id,seconds:samples.length/rate});name=state.layers.at(-1).name;if(drums){madeBy('drums',['person','replace']);state.drums=drums;state.layers=setInto(state.layers,id,'drums');state.mix=setChannel(state.mix,layerKey(id),{mute:true})}});
  if(!$('guide').hidden)showStep('song',{view:drums?'beat':'takes'});
  status(drums?'Recorded your beat as '+name+' and read it into the drums: '+drums.length+(drums.length===1?' hit':' hits')+'. What the drums held before is kept in Undo.':'Recorded your beat as '+name+', but could not read it into the drums: '+why+'. Transcribe it into the drums from its lane under Takes.')}
 $('finish').onclick=()=>{held(finishTake()).catch(e=>status('Recording failed: '+e.message))};
@@ -1371,10 +1371,10 @@ $('analyze').onclick=async()=>{transcribed={state:'failed',note:'',times:[]};try
  // GROW.3: the notes are read in the take's own time and carried to every place the voice plays in the song.
  let placedNotes;try{placedNotes=placeNotes(state.placed?.voice??null,found)}catch(e){status(e.message);return}
  if(mode==='melody'){
-   edit('Transcribe melody',()=>{state.notes=placedNotes});
+   edit('Transcribe melody',()=>{madeBy('notes',['person','replace']);state.notes=placedNotes});
    message('Found '+state.notes.length+' notes. Your previous melody is kept in Undo history; check the pitch and timing.');
  }else{
-   edit('Transcribe drums',()=>{state.drums=placedNotes});
+   edit('Transcribe drums',()=>{madeBy('drums',['person','replace']);state.drums=placedNotes});
    message('Detected '+state.drums.length+' drum hits. Check the beatbox classification and timing.');
    readBeatAsGenre();
  }
@@ -1616,7 +1616,7 @@ async function readLayer(blob,into,name){let notes=[],drums=[];
  if(notes.length){const mono=monoBuffer(await decoded(blob));notes=noteLevels(notes,mono.getChannelData(0),mono.sampleRate)}
  return {notes,drums}}
 async function transcribeLayer(id,into){const l=state.layers.find(x=>x.id===id),blob=layerBlob(id);if(!l||!blob)throw Error("that layer's recording is not on this device");if(!LAYER_TARGETS.includes(into))throw Error('unknown part');status('Transcribing '+l.name+'…');const read=await readLayer(blob,into,l.name),clips=state.placed?.[layerKey(id)]??null,notes=placeNotes(clips,read.notes),drums=placeNotes(clips,read.drums);
- edit('Transcribe '+l.name+' into the '+INTO_NAMES[into],()=>{if(into==='drums')state.drums=drums;else if(into==='harmony')state.harmony=notes;else state.notes=notes;state.layers=setInto(state.layers,id,into)});
+ edit('Transcribe '+l.name+' into the '+INTO_NAMES[into],()=>{madeBy(into==='drums'?'drums':into==='harmony'?'harmony':'notes',['person','replace']);if(into==='drums')state.drums=drums;else if(into==='harmony')state.harmony=notes;else state.notes=notes;state.layers=setInto(state.layers,id,into)});
  const n=into==='drums'?state.drums.length:notes.length;status('Transcribed '+l.name+' into the '+INTO_NAMES[into]+': '+n+(into==='drums'?' drum hits':' notes')+'. What the part held before is kept in Undo.')}
 function renderBand(){
   const b=state.band,blob=bandBlob();

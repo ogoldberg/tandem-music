@@ -347,3 +347,15 @@ test("the DAWproject metadata comment carries the credits after the key (#198 ro
   const meta = new TextDecoder().decode(files.get("metadata.xml"));
   assert.match(meta, /<Comment>Key: C major\. Made with Tandem\. Who made each part: Melody: Written by the AI chat \(a language model\)\.<\/Comment>/);
 });
+
+test("an action the song cannot take names no maker: hand-written chords stay the person's (#198 round 5)", async () => {
+  const { applyActions } = await import("../actions.js");
+  // No melody, so generate_harmony is skipped and the chords are left as they were.
+  const p = { bpm: 100, notes: [], drums: [], harmony: [{ m: 48, t: 0, d: 1 }], made: { harmony: ["person"] } };
+  const problems = [], steps = [];
+  const ran = applyActions(p, [{ type: "generate_harmony", style: "chords" }], { problems, step: (a, b, w) => { steps.push(a.type); p.made = trackMade(b, p, chatMarks([a], w)); } });
+  assert.equal(ran, 0);
+  assert.equal(problems.length, 1);
+  assert.deepEqual(steps, []);
+  assert.deepEqual(p.made.harmony, ["person"]);
+});

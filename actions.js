@@ -92,7 +92,7 @@ export const HANDLERS = Object.freeze({
 // Runs the server's validated actions in order; an action this studio does not know is skipped, and one that
 // cannot run on this song (chords without a melody) is skipped with its reason pushed to `problems`, leaving the
 // project as the earlier actions left it. context.key is the key the studio's key menu chose (null: the melody's).
-// context.step, when given, is called after each action the studio knows, with the action, a copy of the project
+// context.step, when given, is called after each action the studio knows and ran (not one skipped), with the action, a copy of the project
 // as it was before it and the note parts a handler that writes parts only sometimes (set_feel) wrote anew (PROV.1
 // credits each action's own change). Returns how many ran.
 export function applyActions(project, actions, { key = null, problems = [], bars = null, reports = [], step = null } = {}) {
@@ -109,14 +109,16 @@ export function applyActions(project, actions, { key = null, problems = [], bars
     const run = a && Object.hasOwn(HANDLERS, a.type) ? HANDLERS[a.type] : null;
     if (!run) continue;
     const was = step ? structuredClone(project) : null;
-    let wrote = [];
+    let wrote = [], done = false;
     try {
       const out = run(project, a, { key, bars, reports, starter: starter !== null && JSON.stringify(project.drums) === starter });
       if (Array.isArray(out)) wrote = out;
       ran++;
+      done = true;
     }
     catch (e) { problems.push({ type: a.type, message: e.message }); }
-    if (step) step(a, was, wrote);
+    // PROV.1: an action the song could not take wrote nothing, so it names no maker.
+    if (step && done) step(a, was, wrote);
     starter = read() ?? starter;
   }
   return ran;

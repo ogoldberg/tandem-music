@@ -6,6 +6,7 @@ The example song is written by Tandem's own generator (EXAMPLE_SONG's `made`): a
 """
 import io
 import json
+import re
 import zipfile
 
 from playwright.sync_api import expect
@@ -259,3 +260,74 @@ def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio
     lines = z.read("made.txt").decode().splitlines()
     assert ("Sung harmony: Your recording, separated from the music behind it by an AI model (Demucs), then moved onto "
             "the harmony voice's notes by Tandem (the WORLD vocoder, no AI model).") in lines, lines
+
+
+def open_project(page, tmp_path, fields, name="song.json"):
+    path = tmp_path / name
+    path.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano",
+                                "melody_locked": True, **fields}))
+    page.set_input_files("#projectfile", str(path))
+    expect(page.locator("#status")).to_have_text("Project opened")
+
+
+# A four-note tune in C major, two bars at 120 bpm.
+FOUR = [{"m": 60, "t": 0, "d": 0.9}, {"m": 64, "t": 1, "d": 0.9}, {"m": 67, "t": 2, "d": 0.9}, {"m": 72, "t": 3, "d": 0.9}]
+
+
+def test_make_it_a_song_keeps_the_ais_melody_and_credits_tandem_for_what_it_adds(browser, server_url, tmp_path):
+    """#198 round 5: Make it a song moves and copies the AI's melody (an intro, three times round): the melody stays the
+    AI's with Tandem's copies after it, and the chords and beat it writes are Tandem's."""
+    from test_guided import RAW_DRAFT, guided_page, open_view
+    from test_studio import wait_until
+    with guided_page(browser, server_url) as page:
+        path = tmp_path / "ai-tune.json"
+        path.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano",
+                                    "melody_locked": True, "notes": FOUR, "drums": [], "made": {"notes": ["ai"]}}))
+        page.set_input_files("#projectfile", str(path))
+        expect(page.locator("#notecount")).to_have_text("4 notes")
+        open_view(page, "sections")
+        page.click("#makesong")
+        expect(page.locator("#shapetrial")).to_be_visible()
+        expect(page.locator("#shapename")).to_have_text(re.compile(r"^Shape 1 of 3: Three times round"))
+        page.click("#shapekeep")
+        expect(page.locator("#shapetrial")).to_be_hidden()
+        wait_until(page, f"async () => (JSON.parse(await ({RAW_DRAFT})()).sections || []).length > 1", "the shape in the draft")
+        p = json.loads(page.evaluate(RAW_DRAFT))
+        assert len(p["notes"]) > len(FOUR) and p["harmony"] and p["drums"]
+        assert p["made"] == {"notes": ["ai", "tandem"], "harmony": ["tandem"], "drums": ["tandem"]}
+
+
+def test_a_transcribed_beat_replaces_the_ais_drums_even_when_a_hit_matches(studio, tmp_path):
+    """#198 round 5: Transcribe in rhythm mode writes the drums anew from the person's take, so the AI's credit goes
+    even though the new kick is where the AI's was."""
+    page = studio
+    open_project(page, tmp_path, {"notes": FOUR, "drums": [{"k": "kick", "t": 0}, {"k": "snare", "t": 0.5}],
+                                  "made": {"notes": ["person"], "drums": ["ai"]}})
+    take = tmp_path / "beat.wav"
+    take.write_bytes(tone())
+    page.set_input_files("#audiofile", str(take))
+    expect(page.locator("#status")).to_contain_text("Recorded")
+    page.select_option("#mode", "rhythm")
+    page.select_option("#transcriber", "heuristic")
+    page.route("**/api/analyze?mode=rhythm", lambda route: route.fulfill(content_type="application/json", body=json.dumps(
+        {"duration": 2.0, "notes": [], "drums": [{"k": "kick", "t": 0}, {"k": "hat", "t": 0.25}]})))
+    page.click("#analyze")
+    expect(page.locator("#status")).to_have_text("Transcription complete")
+    assert page.evaluate(IDB_DRAFT)["drums"] == [{"k": "kick", "t": 0}, {"k": "hat", "t": 0.25}]
+    assert made(page) == {"notes": ["person"], "drums": ["person"]}
+
+
+def test_changing_the_one_generated_chord_keeps_tandems_credit_and_adds_the_person(studio, tmp_path):
+    """#198 round 5: the chord control changes one chord's own notes; with a single chord every note changes, and the
+    part is still Tandem's, changed by the person (not the person's alone)."""
+    page = studio
+    open_project(page, tmp_path, {"notes": FOUR, "drums": [], "harmony": [{"m": 48, "t": 0, "d": 2}, {"m": 52, "t": 0, "d": 2},
+                                                             {"m": 55, "t": 0, "d": 2}],
+                                  "made": {"notes": ["person"], "harmony": ["tandem"]}})
+    show_part(page, "harmony")
+    page.select_option("#harmonykey", "0:major")
+    expect(page.locator("#chordstrip .chordsym")).to_have_count(1)
+    page.locator("#chordstrip .chordsym").first.click()
+    page.locator("#chordkeypicks button", has_text=re.compile("^Dm$")).click()
+    expect(page.locator("#undo")).to_have_attribute("title", "Undo: Change chord C to Dm")
+    assert made(page) == {"notes": ["person"], "harmony": ["tandem", "person"]}
