@@ -53,6 +53,29 @@ Tried for the legato hums and not kept: starting a note where the voice begins t
 
 What these numbers do not show: the real takes are one trained singer singing words in a studio, not humming, not an untrained voice, not a phone's microphone in a room. The synthetic hums show how the code behaves on a known input, not how real humming is read. No real hum with known notes has been scored. The sung takes have no key of their own (theirs is the key their notes give). Chords are not scored. On the held-out takes the F measures after the changes are 58.7 with onset and pitch and 37.9 with the note's end as well: far from a clean transcription.
 
+### Untrained voices (HUM.5)
+The benchmark also reads Molina, Barbancho, Tardón and Barbancho's singing transcription set ("Evaluation framework for automatic singing transcription", ISMIR 2014): 38 takes of children and adults without vocal training, singing and humming, with each note's onset, offset and fractional pitch annotated by hand. The set is not in this repository. Its terms allow only non-commercial use with no redistribution or modification (docs/ROADMAP.md, HUM.5), and the person running the benchmark downloads it (`tools/hum-bench/README.md`). The first 9 child, 8 adult male and 7 adult female takes are `molina-dev` (24 takes). The other 14 are `molina-test`, held out until a change for these voices is measured, and read once then. HUM.5 changes nothing in Tandem; these numbers are Transcribe's baseline on untrained voices. The report also adds the paper's three errors in one dimension (§3.2.4): a note right in everything but its onset (OBOn), its pitch (OBP) or its end (OBOff), counted per 100 true notes after the fully right notes are taken out.
+
+Measured on 2026-12-10 on `molina-dev` only (`molina-test` not read), beside `csd-dev` on the same code:
+
+| | `molina-dev`, 24 untrained takes | `csd-dev`, 34 trained takes |
+|---|---|---|
+| COn | 70.0 | 71.7 |
+| COnP | 57.4 | 63.6 |
+| COnPOff | 40.9 | 41.0 |
+| COnP precision / recall | 62.3 / 53.5 | 65.9 / 62.2 |
+| Key right (the key the true notes give) | 62.5% | 94.1% |
+| A semitone off, per 100 true notes | 8.9 | 4.2 |
+| Another pitch | 1.1 | 3.4 |
+| Missed | 13.1 | 7.7 |
+| Merged with a neighbour | 10.1 | 9.4 |
+| Started late / early | 7.9 / 3.8 | 7.8 / 4.6 |
+| Split (transcribed notes per 100 true notes) | 2.0 | 8.7 |
+| Extra (transcribed notes per 100 true notes) | 5.9 | 4.6 |
+| OBOn / OBP / OBOff | 15.8 / 4.5 / 15.4 | 18.5 / 1.0 / 23.3 |
+
+Notes are found where they start about as often on untrained voices (COn 70.0 against 71.7), and the end of a found note is no worse (COnPOff 40.9 against 41.0; OBOff 15.4 against 23.3). The losses are in pitch and in missed notes. Twice as many notes are a semitone off (8.9 against 4.2 per 100), and four times as many are wrong only in pitch (OBP 4.5 against 1.0). The key comes out right in 15 of 24 takes against 32 of 34. Missed notes nearly double (13.1 against 7.7), which brings COnP recall down to 53.5. These numbers do not say why. One possibility is that untrained singers land between semitones, so the transcription rounds to a different note from the one the annotators wrote. HUM.3's reading against the take's own pitch was on for this run, and the gap remains. The set has no tempo or written score, so those measures show `-` for it. This is 24 takes from one dataset, not takes recorded on a phone in a room (HUMAN: real hums from a phone).
+
 ## Playback and export: sampled instruments
 The melody, harmony and drums play recorded General MIDI samples (`samples.js`, SND.1) rendered from the FluidR3_GM SoundFont (MIT license) and self-hosted in `vendor/gm-samples-1/`: mono 22,050 Hz MP3s, one root note every 3 semitones per instrument, dry (no reverb or chorus), velocity 100. The programs are piano 0 (Acoustic Grand Piano), marimba 12, strings 48 (String Ensemble 1), bass 33 (Electric Bass, finger), chip 80 (Lead 1, square), organ 16 (Drawbar Organ), guitar 24 (Acoustic Guitar, nylon) and flute 73; kick, snare and hat come from the SoundFont's standard drum kit. Sustained instruments (strings, chip, organ, flute) carry crossfaded loop points in `manifest.json` so a held note can last any length.
 - A note plays its nearest root sample, pitched by playback rate (at most 1 semitone from the root inside the range), at a per-instrument level (`LEVELS`), and fades over the voice's release time when the key is released. Decaying instruments (piano, marimba, bass, guitar) are rendered for 2-4 s, so a note held longer than its recording fades out over the release time and ends with it instead of stopping abruptly (a bass or low piano note can still be clearly audible at that point); sustained instruments loop instead. When a key is released close to the end of its recording, the release fade is shortened to finish by the recording's end, so the note is never cut mid-fade.
