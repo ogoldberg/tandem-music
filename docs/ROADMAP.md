@@ -830,27 +830,28 @@ The operator's notes from the symposium's talks (a Claude Doc, "AI and Music sym
 
 ### 9i. What makes a song stick (operator, 2026-12-10)
 The operator asked how Tandem could use what makes songs succeed to help people make songs that work. Eight traits were named in that conversation (a hook from a small, surprising shape; repetition with variation; tension and release, with a lift into the chorus; prosody, the music matching the words; one specific, honest emotional core; a rhythm the body answers; a voice with character; economy, getting to the hook fast). They are songwriting craft, not rules: Tandem reads the song and says what it hears, in words, with Play this bit; it never rewrites the tune, and nothing is scored as good or bad. Fit (SILENT.1), Song shape (GROW.4) and keeping the take as sung already touch three of them. Rhythm and the voice's character have no item yet: a groove reading needs more than the melody's onsets, and a voice's character is the person's, so Tandem keeps it rather than measuring it. Order: CRAFT.1, then CRAFT.2 and CRAFT.3, then the rest. Nothing is built yet.
-- [ ] **CRAFT.1** Find the hook and how often it comes back
+- [ ] **CRAFT.1** Find the hook and how often it comes back <!-- depends-on: SONG.1, ARR.1d -->
   - **Depends:** SONG.1, ARR.1d
   - From the melody alone (pitch intervals and rhythm, so a transposed or re-worded return still counts), find the phrase that repeats most (`phrases.js`), mark each time it comes back on the Timeline, and say what changes between returns (a higher last note, a different rhythm, a beat dropped) and what makes it stand out from the notes around it (a leap, a held note, a note outside the chord, by `tension.js`). With sections marked, say how many times it is heard in each. A song with no repeat says so.
   - **Acceptance:** Node tests on fixture melodies: a hook found through transposition and changed words, its returns counted, its variations named, and none found in a through-composed line; an e2e test that the marks appear, play their stretch and go when the melody is edited.
-- [ ] **CRAFT.2** Where the song lifts
+- [ ] **CRAFT.2** Where the song lifts <!-- depends-on: SONG.1, CRAFT.1 -->
   - **Depends:** SONG.1, CRAFT.1
   - For each section, the melody's range and average height, how busy the notes and drums are, and the parts playing; the change between neighbouring sections said in words ("the chorus sits a fourth higher and the drums come in"), and where nothing lifts, said too. Feeds Song shape's blocks.
   - **Acceptance:** Node tests of the per-section reading on fixtures; an e2e test that it shows in the Song shape view.
-- [ ] **CRAFT.3** The words and the tune agree
+- [ ] **CRAFT.3** The words and the tune agree <!-- depends-on: LYR.1 -->
   - **Depends:** LYR.1
   - With words typed, each syllable's stress (a small on-device word list with a rule for words not in it; English first) set against where it falls in the bar and how long and high its note is; a stressed syllable on a weak beat or a short low note, or a weak one held long on the downbeat, is marked under the note with the reason. A note on falling or rising words that moves the other way is left as an idea for later, not built.
   - **Acceptance:** Node tests on lines with a known mis-stress; an e2e test that the mark shows under `.note .lyric` and goes when the words or notes change. The word list's source and licence recorded.
-- [ ] **CRAFT.4** How soon the hook arrives
+- [ ] **CRAFT.4** How soon the hook arrives <!-- depends-on: CRAFT.1 -->
   - **Depends:** CRAFT.1
   - The time and bars before the hook is first heard, and stretches with no melody longer than a few bars, said in the Song shape view; Song shape's Remove is the person's tool for acting on it.
   - **Acceptance:** Node tests of the timings on fixtures.
-- [ ] **CRAFT.5** Ask Tandem about the craft
-  - **Depends:** CRAFT.1, CRAFT.2, CRAFT.3, AI.7
+- [ ] **CRAFT.5** Ask Tandem about the craft <!-- depends-on: CRAFT.1, CRAFT.2, CRAFT.3, CRAFT.4, AI.7 -->
+  - **Depends:** CRAFT.1, CRAFT.2, CRAFT.3, CRAFT.4, AI.7
   - The chat request carries what CRAFT.1 to CRAFT.4 read (like `song` and `practice`), so the model can talk about the hook, the lift and the words, including the emotional core and concrete images, which only the words show. No new action edits the melody; melody lock stays.
   - **Acceptance:** API tests with a mocked provider that the reading is in the prompt and validated; chat-eval cases scored for advice that names the song's own bars.
-- [ ] **CRAFT.6** *(HUMAN)* Do the readings help?
+- [ ] **CRAFT.6** *(HUMAN)* Do the readings help? <!-- depends-on: CRAFT.1, CRAFT.2, CRAFT.3, CRAFT.4 -->
+  - **Depends:** CRAFT.1, CRAFT.2, CRAFT.3, CRAFT.4
   - On three real songs, someone writing a song reads what CRAFT.1 to CRAFT.4 say and judges whether it is right and useful. Until then the readings are implemented, not verified.
 
 ### 10. Later
