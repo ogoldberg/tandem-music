@@ -8,12 +8,14 @@ from conftest import show_part
 from test_studio import import_recording
 
 
-def heard_wav(path, rate=48000):
-    """Three soft-edged hums, with a high sustained pitch between two in range."""
+def heard_wav(path, rate=48000, only_high=False):
+    """Three soft-edged hums, with a high sustained pitch between two in range (only_high: the in-range hums silent)."""
     pitch = np.repeat([60, 99, 64], rate)
     t = np.arange(pitch.size) / rate
     u = t % 1
     env = np.clip(np.minimum(u - 0.1, 0.85 - u) / 0.035, 0, 1)
+    if only_high:
+        env[pitch != 99] = 0
     phase = np.cumsum(2 * np.pi * 440 * 2 ** ((pitch - 69) / 12) / rate)
     samples = env * (0.32 * np.sin(phase) + 0.1 * np.sin(2 * phase))
     with wave.open(str(path), "wb") as w:
@@ -58,12 +60,18 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
         if (!timeline.dataset.t) return;
         window.heardTimes.push(Number(timeline.dataset.t));
         window.heardVoice = JSON.parse(timeline.dataset.mix).voice;
+        window.heardSources = JSON.parse(timeline.dataset.voice);
       }).observe(timeline, {attributes: true, attributeFilter: ['data-t']});
     }""")
     page.locator("#heardinfo li").filter(has_text="You held about D♯7").locator(".heardplay").click()
     page.wait_for_function("!!document.querySelector('#timeline').dataset.t")
     page.wait_for_function("!document.querySelector('#timeline').dataset.t", timeout=5000)
     assert page.evaluate("window.heardVoice") > 0
+    # The take itself is scheduled, from the mark's start and only for its length.
+    sources = page.evaluate("window.heardSources")
+    assert len(sources) == 1 and sources[0]["frames"] > 0, sources
+    assert abs(sources[0]["from"] - start) < 0.002, sources
+    assert abs(sources[0]["from"] + sources[0]["dur"] - end) < 0.002, sources
     times = page.evaluate("window.heardTimes")
     assert start - 0.02 <= times[0] <= start + 0.12
     assert end - 0.12 <= max(times) <= end + 0.02
@@ -76,3 +84,22 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
     expect(page.locator("#heardinfo")).to_be_hidden()
     page.click("#gundo")
     expect(toggle).to_be_hidden()
+
+
+def test_a_held_pitch_with_no_note_written_is_still_shown(studio, tmp_path):
+    page = studio
+    page.evaluate("document.getElementById('demo').click()")
+    expect(page.locator("#melodyroll .note").first).to_be_attached()
+    before = page.locator("#melodyroll .note").count()
+    import_recording(page, heard_wav(tmp_path / "high.wav", only_high=True))
+    page.select_option("#mode", "melody")
+    page.select_option("#transcriber", "basic-pitch")
+    page.click("#analyze")
+    expect(page.locator("#status")).to_contain_text("No note was written from the take", timeout=60000)
+    show_part(page, "melody")
+    expect(page.locator("#melodyroll .note")).to_have_count(before)
+    expect(page.locator("#melodyheard")).to_be_visible()
+    expect(page.locator("#melodyheard")).to_have_attribute("aria-pressed", "true")
+    mark = page.locator('#melodyroll .heardmark[data-kind="unwritten"]')
+    expect(mark).to_have_count(1)
+    expect(mark).to_have_attribute("title", "You held about D♯7 here; no note was written for it.")

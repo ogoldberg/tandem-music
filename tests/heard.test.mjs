@@ -90,3 +90,10 @@ test("placed and repeated clips carry pitch to song time and break at clip joins
   assert.deepEqual(heardMarks([note(64, 2, 0.5), note(60, 2.5, 0.5)], placed)
     .map(m => [m.kind, m.from, m.midi]), [["unwritten", 4, 64]]);
 });
+
+test("with no note written, a held pitch is still an unwritten mark", () => {
+  const marks = heardMarks([], line(1.2, t => t > 0.3 && t < 1 ? 75 : NaN));
+  assert.deepEqual(marks.map(m => m.kind), ["unwritten"]);
+  assert.equal(marks[0].midi, 75);
+  assert.equal(marks[0].words, "You held about D♯5 here; no note was written for it.");
+});
