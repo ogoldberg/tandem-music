@@ -1,4 +1,5 @@
 """TRANS.3 feedback from the real, on-device Basic Pitch model."""
+import base64
 import wave
 
 import numpy as np
@@ -26,7 +27,8 @@ def heard_wav(path, rate=48000, only_high=False):
 
 def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio, tmp_path):
     page = studio
-    import_recording(page, heard_wav(tmp_path / "heard.wav"))
+    wav = heard_wav(tmp_path / "heard.wav")
+    import_recording(page, wav)
     page.select_option("#mode", "melody")
     page.select_option("#transcriber", "basic-pitch")
     page.click("#analyze")
@@ -46,6 +48,11 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
     expect(line).to_have_count(0)
     expect(page.locator("#heardinfo")).to_be_hidden()
     toggle.click()
+    # A polished copy is now the best take; the preview must still play the take that was transcribed.
+    show_part(page, "voice")
+    page.click("#polish")
+    expect(page.locator("#polished")).to_be_enabled(timeout=30_000)
+    show_part(page, "melody")
 
     page.click("#showguide")
     expect(page.locator('#guide .gview[data-view="notes"]')).to_be_visible()
@@ -62,6 +69,12 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
         window.heardVoice = JSON.parse(timeline.dataset.mix).voice;
         window.heardSources = JSON.parse(timeline.dataset.voice);
       }).observe(timeline, {attributes: true, attributeFilter: ['data-t']});
+      window.heardBuffers = [];
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        if (this.buffer) window.heardBuffers.push(this.buffer);
+        return start.apply(this, args);
+      };
     }""")
     page.locator("#heardinfo li").filter(has_text="You held about D♯7").locator(".heardplay").click()
     page.wait_for_function("!!document.querySelector('#timeline').dataset.t")
@@ -72,6 +85,21 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
     assert len(sources) == 1 and sources[0]["frames"] > 0, sources
     assert abs(sources[0]["from"] - start) < 0.002, sources
     assert abs(sources[0]["from"] + sources[0]["dur"] - end) < 0.002, sources
+    # The buffer played is the transcribed take's own samples, not the polished copy's.
+    match = page.evaluate("""async (b64) => {
+      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+      let best = Infinity;
+      for (const buf of window.heardBuffers) {
+        if (Math.abs(buf.duration - 3) > 0.01) continue;
+        const want = (await new OfflineAudioContext(1, 1, buf.sampleRate).decodeAudioData(bytes.slice(0))).getChannelData(0);
+        const got = buf.getChannelData(0);
+        let worst = 0;
+        for (let i = 0; i < Math.min(got.length, want.length); i += 7) worst = Math.max(worst, Math.abs(got[i] - want[i]));
+        best = Math.min(best, worst);
+      }
+      return best;
+    }""", base64.b64encode(wav.read_bytes()).decode())
+    assert match < 1e-3, match
     times = page.evaluate("window.heardTimes")
     assert start - 0.02 <= times[0] <= start + 0.12
     assert end - 0.12 <= max(times) <= end + 0.02
