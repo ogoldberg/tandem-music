@@ -211,6 +211,31 @@ test("a take sung flat, or sinking as it goes, is read against its own pitch (HU
     assert.notDeepEqual(melodyFromModel({contours,frames},seconds,{tuning:null}).map(n=>n.m),HUM_TUNE);
   }
 });
+test("requesting the tuned sung line keeps the same notes and clips the line",()=>{
+  const {contours,frames,seconds}=hummed(()=>-40);
+  const options={maxSeconds:2.5,maxNotes:5};
+  const {notes,line}=melodyFromModel({contours,frames},seconds,{...options,withLine:true});
+  assert.deepEqual(notes,melodyFromModel({contours,frames},seconds,options));
+  assert.deepEqual(notes.map(n=>n.m),HUM_TUNE.slice(0,5));
+  assert.equal(line.t.length,line.m.length);
+  assert.ok(line.t.at(-1)>2.48&&line.t.at(-1)<=2.5);
+  assert.ok(Math.abs(line.m[10]-60)<0.05);
+  assert.ok(line.m.some(Number.isNaN));
+});
+test("the sung line stops at the last kept note when the note cap cuts the melody",()=>{
+  const {contours,frames,seconds}=hummed(()=>-40);
+  const model={contours,frames}, options={maxSeconds:2.5,withLine:true};
+  const full=melodyFromModel(model,seconds,{...options,maxNotes:Infinity});
+  const capped=melodyFromModel(model,seconds,{...options,maxNotes:3});
+  assert.equal(full.notes.length,5);
+  assert.ok(full.line.t.at(-1)>2.48&&full.line.t.at(-1)<=2.5);
+  assert.deepEqual(capped.notes,full.notes.slice(0,3));
+  const {t,d}=capped.notes.at(-1), end=t+d;
+  assert.ok(capped.line.t.at(-1)<=end);
+  assert.ok(end-capped.line.t.at(-1)<frameTime(1));
+  assert.deepEqual(capped.line.t,full.line.t.slice(0,capped.line.t.length));
+  assert.deepEqual(capped.line.m,full.line.m.slice(0,capped.line.t.length));
+});
 test("silence before a sinking take does not transpose it (HUM.3)",()=>{
   for(const pad of [0,7.3,20]){
     const {contours,frames,seconds}=hummed(t=>-70*t/15,pad);

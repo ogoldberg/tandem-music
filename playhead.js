@@ -1,6 +1,6 @@
 // PLAY.1: the timing of play from here and of a looped section, kept pure so Node can test it.
 // Playing is a list of segments: { at, from, to } plays the song from `from` to `to` starting `at`
-// seconds after Play. Without a loop that is one segment to the end of the song; with one it is the
+// seconds after Play. Without a loop that is one segment to the end of the song or preview; with one it is the
 // start point to the loop's end, then the loop again and again until Stop.
 import { layerSeconds } from "./layers.js";
 import { placedSeconds } from "./placement.js";
@@ -20,13 +20,13 @@ export function loopRegion(a, b, end) {
 const looping = (from, loop) => !!loop && from < loop.end;
 
 // The segments to play, one at a time from next(); null when there are no more.
-export function createPlan({ from = 0, loop = null } = {}) {
+export function createPlan({ from = 0, to = Infinity, loop = null } = {}) {
   let at = 0, first = true;
   return {
     next() {
       if (first) {
         first = false;
-        const seg = { at: 0, from, to: looping(from, loop) ? loop.end : Infinity };
+        const seg = { at: 0, from, to: looping(from, loop) ? loop.end : to };
         at = seg.to - seg.from;
         return seg;
       }
