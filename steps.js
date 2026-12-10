@@ -5,7 +5,7 @@
 // when the person taps the step it is nearest (toggleStep). Pure, DOM-free: index.html and the Node tests import it.
 
 import { MAX_HITS, MAX_TIME } from "./beats.js";
-import { BEATS_PER_BAR } from "./bars.js";
+import { BEATS_PER_BAR, barGrid } from "./bars.js";
 
 export const DRUM_ROWS = Object.freeze(["kick", "snare", "hat"]);
 // A bar of 4/4 (bars.js) is sixteen sixteenths, or twelve eighth-note triplets.
@@ -181,4 +181,33 @@ export function withPattern(drums, grid, pattern, bars, { only = null } = {}) {
   out = [...out.filter((_, i) => !drop.has(i)), ...add].sort((a, c) => a.t - c.t || (ORDER[a.k] ?? 3) - (ORDER[c.k] ?? 3));
   if (out.length > MAX_HITS) throw Error(`The drums would have more than ${MAX_HITS} hits.`);
   return out;
+}
+
+// The project fields a tap writes: the new drums, and the bar grid pinned where it is now when the drums alone would move
+// it. An unpinned grid is guessed from the onsets (bars.js barOrigin), so taking away or adding a hit could move every
+// bar line of a song sung in free time, and the chords, quantize, sections and the step grid itself would read other
+// bars. A pinned grid stays as it is; a tap that leaves the guess where it was pins nothing, so the speed stays free.
+export function tapFields(project, drums) {
+  if (project?.grid != null) return { drums };
+  const { origin } = barGrid(project);
+  return Math.abs(barGrid({ ...project, drums }).origin - origin) < EPS ? { drums } : { drums, grid: { origin } };
+}
+
+// The drum hits to start in the audio-time window [from, to) while the song plays `segs` ({from, to, at}: song times
+// from..to played from zero + at, playhead.js createPlan's segments), read from `drums` as it is now, so a step tapped
+// while a bar loops is heard on the next pass that has not started yet. Each hit is due once: the windows a ticker
+// asks for follow one another. In time order: [{hit, at}].
+export function dueHits(drums, segs, zero, from, to) {
+  const due = [];
+  for (const seg of segs) {
+    const start = zero + seg.at, end = start + (seg.to - seg.from);
+    if (end <= from || start >= to) continue;
+    for (const hit of drums || []) {
+      const t = Number(hit.t);
+      if (!(t >= seg.from - EPS && t < seg.to - EPS)) continue;
+      const at = start + (t - seg.from);
+      if (at >= from && at < to) due.push({ hit, at });
+    }
+  }
+  return due.sort((a, b) => a.at - b.at);
 }

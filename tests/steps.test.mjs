@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GROOVES, grooveHits, withFills } from "../beats.js";
 import { barGrid } from "../bars.js";
-import { DRUM_ROWS, barAt, barCount, barPattern, toggleStep, scopeBars, sectionOf, withPattern, stepTolerance } from "../steps.js";
+import { DRUM_ROWS, barAt, barCount, barPattern, toggleStep, scopeBars, sectionOf, withPattern, stepTolerance, tapFields, dueHits } from "../steps.js";
 
 const BPM = 120; // a bar is 2 s, a sixteenth 0.125 s, a triplet step 1/6 s
 const grid = (origin = 0) => ({ ...barGrid({ bpm: BPM, notes: [], drums: [] }), origin });
@@ -152,4 +152,61 @@ test("SEQ.1: the tolerance is 10 ms, or an eighth of a step when steps are short
   assert.equal(stepTolerance(0.04), 0.005);
   assert.throws(() => toggleStep(barPattern([], grid(), 0), "cowbell", 0), /no drum/);
   assert.throws(() => toggleStep(barPattern([], grid(), 0), "kick", 16), /no such step/);
+});
+
+// A melody sung in free time from 0.37 s past the bar grid's zero, and five bars of kick and hi-hats on its bars.
+function freeTimeSong() {
+  const bpm = BPM, notes = [];
+  for (let i = 0; i < 16; i++) notes.push({ m: 60, t: +(0.37 + 2 + i * 0.5).toFixed(6), d: 0.4 });
+  const g0 = barGrid({ bpm, notes, drums: [] }), drums = [];
+  for (let b = 0; b < 5; b++) {
+    const s = g0.origin + b * g0.bar;
+    drums.push({ k: "kick", t: +s.toFixed(6) });
+    for (let e = 0; e < 8; e++) drums.push({ k: "hat", t: +(s + e * 0.25).toFixed(6) });
+  }
+  return { bpm, notes, drums: drums.sort((a, b) => a.t - b.t) };
+}
+
+test("SEQ.1: taps that would move a guessed bar grid pin it where it was; taps that would not pin nothing", () => {
+  let p = freeTimeSong();
+  const g0 = barGrid(p);
+  assert.ok(!g0.pinned && Math.abs(g0.origin - 0.37) < 1e-6);
+  // A hi-hat added on the off-beat of bar 3 does not move the guess: no grid written, so the speed stays free.
+  const add = barPattern(p.drums, g0, 2), r0 = toggleStep(add, "hat", 3);
+  const f0 = tapFields(p, withPattern(p.drums, g0, r0.pattern, [2], { only: [{ k: "hat", s: 3 }] }));
+  assert.equal(f0.grid, undefined);
+  // Taking away bar 1's first beat (kick and hi-hats) moved the guessed bar lines by a beat before; now the tap that
+  // would move them pins the grid at 0.37 s, so every bar stays where it was heard.
+  for (const [k, s] of [["kick", 0], ["hat", 0], ["hat", 2]]) {
+    const g = barGrid(p), r = toggleStep(barPattern(p.drums, g, 0), k, s);
+    p = { ...p, ...tapFields(p, withPattern(p.drums, g, r.pattern, [0], { only: [{ k, s }] })) };
+    assert.ok(Math.abs(barGrid(p).origin - 0.37) < 1e-6, `${k} ${s + 1} moved the bars`);
+  }
+  assert.ok(barGrid(p).pinned);
+  assert.deepEqual(p.grid, { origin: g0.origin });
+  assert.deepEqual(barPattern(p.drums, barGrid(p), 0).cells.kick.filter(Boolean).length, 0);
+  // Without the pin the same drums would have moved the guess.
+  assert.ok(Math.abs(barGrid({ ...p, grid: undefined }).origin - 0.37) > 0.1);
+  // A grid already pinned is left as it is.
+  const pinned = { ...freeTimeSong(), grid: { origin: 0.37 } };
+  assert.deepEqual(tapFields(pinned, []), { drums: [] });
+});
+
+test("SEQ.1: dueHits reads the drums as they are now for each pass of a looping bar, each hit once", () => {
+  const segs = [{ at: 0, from: 2, to: 4 }, { at: 2, from: 2, to: 4 }, { at: 4, from: 2, to: 4 }];
+  const zero = 10;
+  let drums = [{ k: "kick", t: 2 }, { k: "snare", t: 3 }, { k: "hat", t: 5 }];
+  // A ticker's windows, one after another, over the first pass and into the second.
+  const first = [...dueHits(drums, segs, zero, 10, 10.6), ...dueHits(drums, segs, zero, 10.6, 12.1)];
+  assert.deepEqual(first.map(d => [d.hit.k, d.at]), [["kick", 10], ["snare", 11], ["kick", 12]]);
+  // A kick tapped onto beat 3 during the first pass is heard in the second pass, whose rest is still to come.
+  drums = [...drums, { k: "kick", t: 3 }];
+  const second = dueHits(drums, segs, zero, 12.1, 14.1);
+  assert.deepEqual(second.map(d => [d.hit.k, d.at]), [["snare", 13], ["kick", 13], ["kick", 14]]);
+  // A hit outside the looping bar is never due, and a window before or after every pass gives nothing.
+  assert.equal(dueHits(drums, segs, zero, 0, 10).length, 0);
+  assert.equal(dueHits(drums, segs, zero, 16, 20).length, 0);
+  // The first segment of a song played from a time runs on to the end: every later hit is due in it.
+  const song = dueHits(drums, [{ at: 0, from: 2.5, to: Infinity }], 0, 0, 10);
+  assert.deepEqual(song.map(d => [d.hit.k, d.at]), [["snare", 0.5], ["kick", 0.5], ["hat", 2.5]]);
 });

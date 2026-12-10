@@ -143,3 +143,71 @@ def test_this_bar_writes_one_bar_and_a_hit_between_steps_snaps_only_when_tapped(
     assert ("hat", off) not in hits and ("hat", round(7 * STEP, 6)) in hits
     saved = json.loads(download(page, "#save", tmp_path).read_text())
     assert {"k": "hat", "t": round(7 * STEP, 6), "v": 0.5} in saved["drums"]
+
+
+def test_a_step_tapped_while_the_bar_plays_is_heard_on_the_next_pass(studio, tmp_path):
+    """At 120 bpm a bar is 2 s, no longer than Play schedules ahead: the drums of the looping bar are read when they are
+    due, so a kick tapped during the first pass sounds in the second, once, and the old copy is not played as well."""
+    page = studio
+    project = tmp_path / "song.json"
+    project.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano",
+                                   "melody_locked": True, "notes": [], "drums": [{"k": "kick", "t": 0}]}))
+    page.set_input_files("#projectfile", str(project))
+    expect(page.locator("#status")).to_have_text("Project opened")
+    # Every sound the page starts, with the audio time it is started for (the song has drums only).
+    # (AudioBufferSourceNode, the samples, has a start of its own.)
+    page.evaluate("""() => { window.__starts = [];
+      for (const C of [AudioScheduledSourceNode, AudioBufferSourceNode]) {
+        const start = C.prototype.start;
+        C.prototype.start = function (when = 0, ...rest) {
+          window.__ac = this.context; window.__starts.push(when || this.context.currentTime); return start.call(this, when, ...rest); };
+      } }""")
+    page.click("#stepplay")
+    page.wait_for_function("window.__starts.length > 0")
+    first = page.evaluate("Math.min(...window.__starts)")
+    # Tap a kick onto step 9 (1 s into the bar) during the first pass.
+    page.wait_for_function("window.__ac.currentTime > arg + 0.2", arg=first)
+    page.click('#steprows .step[data-k="kick"][data-step="8"]')
+    tapped = page.evaluate("window.__ac.currentTime")
+    assert tapped < first + 1.0, "the tap was meant for the first pass's first half"
+    page.wait_for_function("window.__ac.currentTime > arg + 4.2", arg=first)
+    starts = page.evaluate("window.__starts")
+    page.click("#stop")
+    sounds = sorted({round(t - first, 2) for t in starts})
+    # The second pass (from 2 s) was due before the tap with a copy of the drums taken at Play; it has the new kick at
+    # 3 s, and every pass has both kicks, once each.
+    for at in (2.0, 3.0, 4.0):
+        assert at in sounds, f"no sound at {at} s: {sounds}"
+    kicks_at_2 = [t for t in starts if abs(t - first - 2.0) < 0.005]
+    once = [t for t in starts if abs(t - first) < 0.005]
+    assert len(kicks_at_2) == len(once), "the second pass's kick was started twice"
+
+
+def test_taking_away_the_first_beat_of_a_free_time_song_keeps_its_bars_where_they_were(studio, tmp_path):
+    """The bar grid of a song sung in free time is guessed from its onsets; a tap that would move it pins it instead."""
+    page = studio
+    origin, bar = 0.37, 2.0
+    notes = [{"m": 60, "t": round(origin + 2 + i * 0.5, 6), "d": 0.4} for i in range(16)]
+    drums = sorted([{"k": "kick", "t": round(origin + b * bar, 6)} for b in range(5)]
+                   + [{"k": "hat", "t": round(origin + b * bar + e * 0.25, 6)} for b in range(5) for e in range(8)],
+                   key=lambda h: h["t"])
+    project = tmp_path / "song.json"
+    project.write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano",
+                                   "melody_locked": True, "notes": notes, "drums": drums}))
+    page.set_input_files("#projectfile", str(project))
+    expect(page.locator("#status")).to_have_text("Project opened")
+    expect(page.locator("#steprows")).to_have_attribute("data-start", str(origin))
+    page.select_option("#stepscope", "bar")
+    for k, step in (("kick", 0), ("hat", 0), ("hat", 2)):
+        page.click(f'#steprows .step[data-k="{k}"][data-step="{step}"]')
+        expect(page.locator(f'#steprows .step[data-k="{k}"][data-step="{step}"]')).to_have_attribute("aria-pressed", "false")
+    # Bar 1 still starts where it was heard, and the song now keeps its bars.
+    expect(page.locator("#steprows")).to_have_attribute("data-start", str(origin))
+    saved = json.loads(download(page, "#save", tmp_path).read_text())
+    assert saved["grid"] == {"origin": origin} and "grid" in saved["uses"]
+    # The pin is part of the tap that needed it: undoing the three taps leaves the song as it was opened.
+    for _ in range(3):
+        page.click("#undo")
+    expect(page.locator("#hitcount")).to_have_text(f"{len(drums)} hits")
+    saved = json.loads(download(page, "#save", tmp_path).read_text())
+    assert "grid" not in saved and saved["drums"] == drums
