@@ -74,7 +74,7 @@ def stubbed(dispatch, tmp_path):
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     repo = tmp_path / "repo"
     repo.mkdir()
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
     shutil.copy(CONFIG, repo / ".agent-workflow.yml")
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(git + ["-C", str(repo), "add", "-A"], check=True)
