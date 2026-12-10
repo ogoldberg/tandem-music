@@ -1,7 +1,7 @@
 // GROW.1: the one place bars are worked out. 4/4 is the only time (3/4 was left out on 2026-11-18), so a bar is four
 // beats; every module that needs a bar's length or where bars start takes it from here: groove.js (quantize),
 // beats.js (starter beats), harmony.js (a chord a bar), phrases.js (copy a phrase a whole number of bars on),
-// exercises.js (a warm-up a bar after the song), take.js (the count-in's accents) and sections.js (beats).
+// exercises.js (a warm-up a bar after the song), take.js (the count-in's accents), sections.js (beats) and steps.js (the steps in a bar).
 // Pure, DOM-free: index.html and the Node tests import it.
 //
 // The bar grid is a time in [0, one bar) where a bar starts, every bar line being that time plus whole bars. A project

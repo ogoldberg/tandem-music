@@ -291,6 +291,10 @@ def mood_js():
 @app.get("/levels.js", include_in_schema=False)
 def levels_js():
     return FileResponse(Path(__file__).resolve().parent / "levels.js", media_type="text/javascript")
+@app.get("/steps.js", include_in_schema=False)
+def steps_js():
+    return FileResponse(Path(__file__).resolve().parent / "steps.js", media_type="text/javascript")
+
 @app.get("/tap.js", include_in_schema=False)
 def tap_js():
     return FileResponse(Path(__file__).resolve().parent / "tap.js", media_type="text/javascript")
