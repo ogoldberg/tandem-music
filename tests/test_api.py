@@ -425,8 +425,10 @@ def test_chat_project_accepts_an_optional_instrument_voice():
     # TIMBRE.1: the voice played as an instrument is described in the project; its audio never is.
     assert server.ChatProject().timbre is None
     timbre={"id":"t-1","instrument":"sax","source":"tuned","seconds":42.5,"muted":False,"model":"rave"}
-    assert server.ChatProject(timbre=timbre).timbre.model_dump()==timbre
-    for bad in ({**timbre,"audio":"UklGRg=="},{**timbre,"seconds":0},{**timbre,"seconds":601},{**timbre,"instrument":"violin"},
+    assert server.ChatProject(timbre=timbre).timbre.model_dump()=={**timbre,"separated":False}
+    # PROV.1: made from the separated vocal, which made.js credits to Demucs.
+    assert server.ChatProject(timbre={**timbre,"separated":True}).timbre.separated is True
+    for bad in ({**timbre,"audio":"UklGRg=="},{**timbre,"separated":"maybe"},{**timbre,"seconds":0},{**timbre,"seconds":601},{**timbre,"instrument":"violin"},
                 {**timbre,"source":"band"},{**timbre,"model":"other"},{**timbre,"id":"../x"}):
         with pytest.raises(Exception):
             server.ChatProject(timbre=bad)
@@ -435,11 +437,24 @@ def test_chat_project_accepts_an_optional_sung_harmony():
     # HARM.3: the take sung on the harmony voice is described in the project; its audio never is.
     assert server.ChatProject().voice2_sung is None
     sung={"id":"s-1","seconds":12.25,"muted":True,"line":"0a1b2c3d"}
-    assert server.ChatProject(voice2_sung=sung).voice2_sung.model_dump()==sung
-    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
+    assert server.ChatProject(voice2_sung=sung).voice2_sung.model_dump()=={**sung,"separated":False}
+    assert server.ChatProject(voice2_sung={**sung,"separated":True}).voice2_sung.separated is True
+    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"separated":"maybe"},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
                 {**sung,"line":"0a1b2c3d4"},{**sung,"id":"../x"},{k:v for k,v in sung.items() if k!="line"}):
         with pytest.raises(Exception):
             server.ChatProject(voice2_sung=bad)
+
+def test_the_prompt_says_nothing_of_a_recording_made_from_the_separated_vocal():
+    # PROV.1: `separated` is for the exports' credits; the model is sent the voice as instrument and sung harmony as before.
+    timbre={"id":"t-1","instrument":"sax","source":"take","seconds":4,"muted":False,"model":"rave"}
+    sung={"id":"s-1","seconds":4,"muted":False,"line":"0a1b2c3d"}
+    def sent(**fields):
+        req=server.ChatRequest(message="hi",project={"notes":[],"drums":[],**fields})
+        return json.loads(server.chat_messages(req)[-1]["content"].split("Current project: ",1)[1].split("\n",1)[0])
+    before=sent(timbre=timbre,voice2_sung=sung)
+    assert before["timbre"]==timbre and before["voice2_sung"]==sung
+    split=sent(timbre={**timbre,"separated":True},voice2_sung={**sung,"separated":True})
+    assert split["timbre"]==timbre and split["voice2_sung"]==sung
 
 def test_chat_project_accepts_an_optional_mix():
     # MIX.1: the mixer as mixer.js cleanMix writes it; the band, instrument and sung harmony mute through their own field.

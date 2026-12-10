@@ -14,7 +14,7 @@ import { keyLabel } from "./harmony.js";
 import { isLayerKey, layerIdOf, layerKey, layerStemFile } from "./layers.js";
 import { placeKey, placeSamples } from "./placement.js";
 import { velocity } from "./levels.js";
-import { MADE_FILE, madeText, partMadeLine } from "./made.js";
+import { MADE_FILE, madeComment, madeText, partMadeLine } from "./made.js";
 
 export const DAWPROJECT_FILES = Object.freeze({ project: "project.xml", metadata: "metadata.xml" });
 export const DAWPROJECT_TYPE = "application/zip";
@@ -120,8 +120,10 @@ export function projectXml(project, { audio = {}, rate, application = "alpha" } 
 }
 
 // metadata.xml: the title, and the key in the comment (DAWproject has no key field).
-export function metadataXml({ title = "Tandem", key = null } = {}) {
-  const comment = key ? `<Comment>Key: ${escape(keyLabel(key))}</Comment>` : "";
+// credits: PROV.1's madeComment, who made each track, after the key.
+export function metadataXml({ title = "Tandem", key = null, credits = "" } = {}) {
+  const text = [key ? `Key: ${keyLabel(key)}` : "", credits].filter(Boolean).join(". ");
+  const comment = text ? `<Comment>${escape(text)}</Comment>` : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<MetaData><Title>${escape(title)}</Title>${comment}</MetaData>\n`;
 }
 
@@ -142,7 +144,7 @@ export function dawProject({ project, audio = {}, rate, key = null, title = "Tan
   const encoder = new TextEncoder();
   return zipFiles([
     { name: DAWPROJECT_FILES.project, data: encoder.encode(projectXml(project, { audio: info, rate })) },
-    { name: DAWPROJECT_FILES.metadata, data: encoder.encode(metadataXml({ title, key })) },
+    { name: DAWPROJECT_FILES.metadata, data: encoder.encode(metadataXml({ title, key, credits: madeComment(project, { recordings: slots }) })) },
     ...files,
     // PROV.1: who made each track.
     { name: MADE_FILE, data: encoder.encode(madeText(project, { recordings: slots })) },

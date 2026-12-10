@@ -72,8 +72,8 @@ test("a part from before PROV.1 is of unknown origin: never guessed, and named f
 test("every chat action is classified: the model's own notes are the AI's, a generator's are Tandem's", async () => {
   const registry = JSON.parse(await readFile(new URL("../actions.json", import.meta.url), "utf8"));
   assert.deepEqual([...CHAT_ACTIONS].sort(), registry.actions.map(a => a.name).sort());
-  assert.deepEqual(chatMarks([{ type: "add_note" }, { type: "generate_harmony" }]), { notes: ["ai"], harmony: ["tandem"] });
-  assert.deepEqual(chatMarks([{ type: "add_beat" }, { type: "add_hit" }]), { drums: ["tandem", "ai"] });
+  assert.deepEqual(chatMarks([{ type: "add_note" }, { type: "generate_harmony" }]), { notes: ["ai"], harmony: ["tandem", "replace"] });
+  assert.deepEqual(chatMarks([{ type: "add_beat" }, { type: "add_hit" }]), { drums: ["tandem", "replace", "ai"] });
   assert.deepEqual(chatMarks([{ type: "replace_drums" }, { type: "replace_notes" }, { type: "transpose" }]), { drums: ["ai", "replace"], notes: ["ai", "replace", "ai", "edit"] });
   assert.deepEqual(chatMarks([{ type: "set_feel" }]), { harmony: ["tandem"], drums: ["tandem"] });
   assert.deepEqual(chatMarks([{ type: "remove_track", track: "rhythm" }]), { drums: ["ai"] });
@@ -295,4 +295,55 @@ test("a whole part the chat writes anew is the AI's alone, even when a note matc
   assert.deepEqual(trackMade(mine, { ...mine, notes: [N(60, 0)] }, chatMarks([{ type: "replace_notes" }])), { notes: ["ai"] });
   assert.deepEqual(trackMade(mine, { ...mine, notes: [N(60, 0)] }, chatMarks([{ type: "add_note" }])), { notes: ["person", "ai"] },
     "an added or removed note is a change, not a part written anew");
+});
+
+test("a part written anew as a whole starts its makers again, even as the old part note for note (#198 round 4)", async () => {
+  const { applyActions } = await import("../actions.js");
+  // The straight starter beat happens to begin with the AI's kick at zero: the beat replaced the drums all the same.
+  const p = song({ drums: [{ k: "kick", t: 0 }], made: { drums: ["ai"] } });
+  applyActions(p, [{ type: "add_beat", groove: "straight", bars: 1 }], { step: (a, was, wrote) => { p.made = trackMade(was, p, chatMarks([a], wrote)); } });
+  assert.deepEqual(p.made.drums, ["tandem"]);
+  // replace_notes or replace_drums writing exactly what was there is still the AI's part now.
+  const mine = song({ notes: [N(60, 0)], drums: [{ k: "snare", t: 0.5 }], made: { notes: ["person"], drums: ["person", "tandem"] } });
+  assert.deepEqual(trackMade(mine, structuredClone(mine), chatMarks([{ type: "replace_notes" }, { type: "replace_drums" }])), { notes: ["ai"], drums: ["ai"] });
+  // Generate writes the chords anew; Starter beat with Keep off as well (the studio marks ["tandem", "replace"]).
+  const chords = song({ harmony: [N(48, 0), N(52, 0)], made: { harmony: ["ai"] } });
+  assert.deepEqual(trackMade(chords, { ...chords, harmony: [N(48, 0), N(55, 0)] }, chatMarks([{ type: "generate_harmony" }])), { harmony: ["tandem"] });
+  assert.deepEqual(trackMade(chords, { ...chords, harmony: [N(48, 0), N(55, 0)] }, { harmony: ["tandem", "replace"] }), { harmony: ["tandem"] });
+  // A person's edit of one chord keeps who wrote the part (the chord control marks "edit").
+  assert.deepEqual(trackMade({ ...chords, made: { harmony: ["tandem"] } }, { ...chords, harmony: [N(49, 0), N(53, 0)] }, { harmony: "edit" }), { harmony: ["tandem", "person"] });
+});
+
+test("set_feel says which parts it wrote: a beat the person made and kept is not credited to Tandem (#198 round 4)", async () => {
+  const { applyActions } = await import("../actions.js");
+  const notes = [N(60, 0), N(64, 1), N(67, 2), N(72, 3)];
+  // A beat the person made stays: set_feel writes the chords only.
+  const p = song({ notes, drums: [{ k: "snare", t: 0.25 }, { k: "kick", t: 1.1 }], made: { notes: ["person"], drums: ["person"] } });
+  const wrote = [];
+  applyActions(p, [{ type: "set_feel", feeling: "calm" }], { step: (a, was, w) => { wrote.push(...w); p.made = trackMade(was, p, chatMarks([a], w)); } });
+  assert.deepEqual(wrote, ["harmony"]);
+  assert.deepEqual(p.made, { notes: ["person"], harmony: ["tandem"], drums: ["person"] });
+  // Over no drums it writes a starter beat, and the chords again over chords the AI's chat had a hand in.
+  const q = song({ notes, harmony: [N(48, 0)], made: { notes: ["person"], harmony: ["person", "ai"] } });
+  applyActions(q, [{ type: "set_feel", feeling: "joyful" }], { step: (a, was, w) => { q.made = trackMade(was, q, chatMarks([a], w)); } });
+  assert.ok(q.drums.length);
+  assert.deepEqual(q.made, { notes: ["person"], harmony: ["tandem"], drums: ["tandem"] });
+});
+
+test("the voice as an instrument and the sung harmony name Demucs when made from the separated vocal (#198 round 4)", () => {
+  const p = song({ timbre: { id: "t", instrument: "sax", source: "take", seconds: 2, muted: false, model: "rave", separated: true },
+    voice2_sung: { id: "s", seconds: 2, muted: false, line: "0123abcd", separated: true } });
+  const text = madeText(p, { recordings: ["timbre", "voice2_sung"] });
+  assert.match(text, /Voice as instrument: Your voice, separated from the music behind it by an AI model \(Demucs\), played as a soprano sax by an AI model \(RAVE\)\./);
+  assert.match(text, /Sung harmony: Your recording, separated from the music behind it by an AI model \(Demucs\), then moved onto the harmony voice's notes by Tandem/);
+  const whole = madeText({ ...p, timbre: { ...p.timbre, separated: undefined }, voice2_sung: { ...p.voice2_sung, separated: undefined } }, { recordings: ["timbre", "voice2_sung"] });
+  assert.doesNotMatch(whole, /Demucs/);
+  assert.match(whole, /Sung harmony: Your recording, moved onto/);
+});
+
+test("the DAWproject metadata comment carries the credits after the key (#198 round 4)", async () => {
+  const project = song({ notes: [N(60, 0)], made: { notes: ["ai"] } });
+  const files = await unzipFiles(dawProject({ project, rate: 44100, key: { tonic: 0, mode: "major" } }));
+  const meta = new TextDecoder().decode(files.get("metadata.xml"));
+  assert.match(meta, /<Comment>Key: C major\. Made with Tandem\. Who made each part: Melody: Written by the AI chat \(a language model\)\.<\/Comment>/);
 });

@@ -510,6 +510,8 @@ class ProjectTimbre(BaseModel):
     seconds: float = Field(gt=0,le=600,allow_inf_nan=False)
     muted: bool = False
     model: Literal["rave"] = "rave"
+    # PROV.1: the voice it was made from was Demucs' separated vocal (made.js names Demucs for it).
+    separated: bool = False
 class ProjectSungHarmony(BaseModel):
     """HARM.3: the take sung back on the harmony voice's notes with WORLD, in the studio. Its audio is a
     recording kept beside the project (the voice2_sung slot), never in it; line names the harmony line it
@@ -519,6 +521,8 @@ class ProjectSungHarmony(BaseModel):
     seconds: float = Field(gt=0,le=600,allow_inf_nan=False)
     muted: bool = False
     line: str = Field(pattern=r"^[0-9a-f]{8}$")
+    # PROV.1: sung from Demucs' separated vocal (made.js names Demucs for it).
+    separated: bool = False
 class MixChannel(BaseModel):
     """MIX.1: one part's level in dB, mute and solo (mixer.js cleanMix)."""
     model_config=ConfigDict(extra="forbid")
@@ -1020,8 +1024,11 @@ def chat_messages(req: ChatRequest):
     if project["grid"] is None: del project["grid"]
     # GROW.3: where the recordings play is for the studio's audio, not something the model reads or changes.
     del project["placed"]
-    # PROV.1: who made each part is for the exports, not something the model reads or changes.
+    # PROV.1: who made each part is for the exports, not something the model reads or changes (nor whether the
+    # voice as an instrument or the sung harmony was made from the separated vocal).
     del project["made"]
+    for key in ("timbre","voice2_sung"):
+        if project[key] is not None: del project[key]["separated"]
     project["uses"]=[u for u in project["uses"] if u!="placed"]
     if not project["uses"]: del project["uses"]
     prior=[{"role":m.role,"content":m.content} for m in req.history[-10:]]

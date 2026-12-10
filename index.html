@@ -460,7 +460,7 @@ $('voice2dup').onclick=()=>{const iv=VOICE_INTERVALS[$('voice2interval').value],
 function showLine(){const l=lineTry.lines[lineTry.i];$('voice2trial').textContent='Line '+(lineTry.i+1)+' of '+lineTry.lines.length+': '+l.label+' in '+harmonyKeyName(lineTry.key);update();playback().catch(e=>status('Playback failed: '+e.message))}
 $('voice2create').onclick=()=>{let key,lines;try{key=rollKey();lines=harmonyLines(state,{key,chords:state.harmony})}catch(e){status(e.message);return}shapeTry=null;lineTry={lines,i:0,key};showLine()};
 $('voice2next').onclick=()=>{if(!lineTry)return;lineTry.i=(lineTry.i+1)%lineTry.lines.length;showLine()};
-$('voice2keep').onclick=()=>{if(!lineTry)return;const l=lineTry.lines[lineTry.i],{instrument}=voice2Heard(),label='Keep the harmony line: '+l.label.toLowerCase()+' in '+harmonyKeyName(lineTry.key);stop();if(edit(label,()=>{madeBy('voice2','tandem');state.voice2_instrument=instrument;state.voice2=l.notes.map(n=>({...n}))}))status(label)};
+$('voice2keep').onclick=()=>{if(!lineTry)return;const l=lineTry.lines[lineTry.i],{instrument}=voice2Heard(),label='Keep the harmony line: '+l.label.toLowerCase()+' in '+harmonyKeyName(lineTry.key);stop();if(edit(label,()=>{madeBy('voice2',['tandem','replace']);state.voice2_instrument=instrument;state.voice2=l.notes.map(n=>({...n}))}))status(label)};
 $('voice2cancel').onclick=()=>{if(!lineTry)return;stop();lineTry=null;update();status(LINE_LEFT)};
 $('voice2instrument').onchange=()=>edit('Change harmony voice instrument',()=>{state.voice2_instrument=$('voice2instrument').value});
 $('clearvoice2').onclick=()=>{if(state.voice2.length)edit('Clear harmony voice',()=>{state.voice2=[]})};
@@ -525,7 +525,7 @@ const FEEL_INTRO=$('feelinfo').textContent;
 function feelShow(m,text,report){const info=$('feelinfo'),list=$('feelreport');info.textContent=text;if(m)info.dataset.mood=m.id;else delete info.dataset.mood;for(const b of $('feelchips').children)b.setAttribute('aria-pressed',String(!!m&&b.dataset.mood===m.id));list.replaceChildren(...(report||[]).map(r=>{const li=document.createElement('li');li.dataset.part=r.part;li.textContent=r.text;return li}));list.hidden=!report?.length}
 function makeFeel(m,words){let plan;try{plan=moodChanges(state,m.id,{key:menuKey(),bars:beatBars(),from:barOrigin({bpm:state.bpm,notes:state.notes,drums:[],harmony:state.harmony,voice2:state.voice2,grid:state.grid})})}catch(e){status(e.message);return}
   const name=m.name.toLowerCase(),heard=words.length?'Tandem heard '+words.map(w=>'“'+w+'”').join(' and ')+': '+name+'. ':m.name+'. ';
-  feelAsk++;edit('Make it feel '+name,()=>{madeBy(MADE_PARTS,'tandem');Object.assign(state,plan.changes);lastFeel={feeling:m.id}});feelShow(m,heard+m.about+'. What Tandem did:',plan.report);status('Made it feel '+name+'. Play to hear it; Undo puts the song back as it was.')}
+  feelAsk++;edit('Make it feel '+name,()=>{madeBy(MADE_PARTS.filter(k=>Object.hasOwn(plan.changes,k)),['tandem','replace']);Object.assign(state,plan.changes);lastFeel={feeling:m.id}});feelShow(m,heard+m.about+'. What Tandem did:',plan.report);status('Made it feel '+name+'. Play to hear it; Undo puts the song back as it was.')}
 // MOOD.2: with an AI model connected (/api/config ai_ready) the description goes to the chat, whose set_feel action chooses
 // the feeling and shapes it; the studio makes the music either way. Without a model, when the chat cannot be reached or its
 // reply makes no feeling, the words are read here (readMood). A feeling's own button never asks the AI.
@@ -544,7 +544,7 @@ function readBeatAsGenre(){const g=genreById(state.genre);if(!g||state.drums.len
 
 function beatBars(p=state){const v=$('groovebars').value;return v==='song'?barsToCover(contentSeconds({...p,drums:[]},audio?audioDuration:0),p.bpm):Number(v)}
 $('addgroove').onclick=()=>{const g=grooveById($('groove').value),bars=beatBars(),keep=$('groovekeep').checked;let drums;try{drums=withBeat(state.drums,grooveHits(g.id,{bpm:state.bpm,bars,from:barOrigin({bpm:state.bpm,notes:state.notes,drums:keep?state.drums:[],harmony:state.harmony,voice2:state.voice2,grid:state.grid})}),{keep})}catch(e){status(e.message);return}
- if(edit('Starter beat: '+g.name,()=>{madeBy('drums','tandem');state.drums=drums}))status('Added the '+g.name.toLowerCase()+' beat: '+bars+' bars at '+Math.round(state.bpm)+' BPM'+(keep?', with your drums':'')+'. Undo is available.')};
+ if(edit('Starter beat: '+g.name,()=>{madeBy('drums',keep?'tandem':['tandem','replace']);state.drums=drums}))status('Added the '+g.name.toLowerCase()+' beat: '+bars+' bars at '+Math.round(state.bpm)+' BPM'+(keep?', with your drums':'')+'. Undo is available.')};
 $('ggrooveadd').onclick=()=>$('addgroove').onclick();
 // SEQ.1: one bar of the drums as steps (steps.js), in the drums panel and the guided Beat view. The hits stay the only thing
 // stored; a tap writes the tapped step into this bar, every bar of its section or the whole song as one edit. stepBar is
@@ -585,7 +585,7 @@ $('gfilladd').onclick=()=>$('addfills').onclick();
 // it is edited, undone, saved and exported like the melody. The AI never writes its notes; AI.6's generate_harmony runs this generator.
 // The key the harmony key menu chose, or null when it is Auto (the melody's key).
 function menuKey(){const choice=$('harmonykey').value;if(choice==='auto')return null;const [tonic,mode]=choice.split(':');return {tonic:Number(tonic),mode}}
-$('genharmony').onclick=()=>{try{const style=$('harmonystyle').value,choice=$('harmonykey').value,key=menuKey();const h=generateHarmony(state,{style,key,feel:harmonyStyle(state.genre)});const label='Generate '+(style==='bass'?'bass line':'chords')+' in '+harmonyKeyName(h.key);edit(label,()=>{madeBy('harmony','tandem');if(!state.harmony.length&&style==='bass'&&state.harmony_instrument==='piano')state.harmony_instrument='bass';state.harmony=h.notes});status(label+(choice==='auto'?' (detected)':'')+': '+h.chords.map(c=>c.name).join(' '))}catch(e){status(e.message)}};
+$('genharmony').onclick=()=>{try{const style=$('harmonystyle').value,choice=$('harmonykey').value,key=menuKey();const h=generateHarmony(state,{style,key,feel:harmonyStyle(state.genre)});const label='Generate '+(style==='bass'?'bass line':'chords')+' in '+harmonyKeyName(h.key);edit(label,()=>{madeBy('harmony',['tandem','replace']);if(!state.harmony.length&&style==='bass'&&state.harmony_instrument==='piano')state.harmony_instrument='bass';state.harmony=h.notes});status(label+(choice==='auto'?' (detected)':'')+': '+h.chords.map(c=>c.name).join(' '))}catch(e){status(e.message)}};
 $('harmonyinstrument').onchange=()=>edit('Change harmony instrument',()=>{state.harmony_instrument=$('harmonyinstrument').value});
 $('clearharmony').onclick=()=>edit('Clear harmony',()=>{state.harmony=[]});
 // CHORD.1: the chords part's chords, read from its notes by harmony.js readChords in the key shown, as symbols above the
@@ -600,7 +600,7 @@ function renderChords(){const el=$('chordstrip'),key=shownKey();try{chordList=re
  el.hidden=!chordList.length;$('chordroot').disabled=$('chordquality').disabled=!c;if(c){$('chordroot').value=String(c.root);$('chordquality').value=c.quality}
  $('chordkeypicks').replaceChildren(...(key?chordsForKey(key):[]).map(k=>{const b=document.createElement('button');b.textContent=k.name;b.title=k.roman+' in '+harmonyKeyName(key);b.disabled=!c;b.setAttribute('aria-pressed',String(!!c&&c.root===k.root&&c.quality===k.quality));b.onclick=()=>setChord(k.root,k.quality);return b}));
  $('chordinfo').textContent=c?c.name+' from '+c.t.toFixed(1)+' to '+(c.t+c.d).toFixed(1)+' s is chosen.':chordList.length?'Choose a chord above the chords roll to change it.':'No chords yet: generate them, or add notes to the chords part.'}
-function setChord(root,quality){const c=chosenChord();if(!c||(c.root===root&&c.quality===quality))return;let notes;try{notes=changeChord(state.harmony,c,{root,quality},{key:shownKey()})}catch(e){status(e.message);return}const label='Change chord '+c.name+' to '+chordName({root,quality});if(edit(label,()=>{state.harmony=notes}))status(label+' at '+c.t.toFixed(1)+' s. Undo is available.')}
+function setChord(root,quality){const c=chosenChord();if(!c||(c.root===root&&c.quality===quality))return;let notes;try{notes=changeChord(state.harmony,c,{root,quality},{key:shownKey()})}catch(e){status(e.message);return}const label='Change chord '+c.name+' to '+chordName({root,quality});if(edit(label,()=>{madeBy('harmony','edit');state.harmony=notes}))status(label+' at '+c.t.toFixed(1)+' s. Undo is available.')}
 $('chordroot').onchange=$('chordquality').onchange=()=>setChord(Number($('chordroot').value),$('chordquality').value);
 $('harmonykey').onchange=()=>{renderChords();renderNoteRoll('notes')};
 $('melodyline').onclick=()=>{lineMode=!lineMode;drawnLine=null;if(lineMode)drawing.notes=false;renderNoteRoll('notes')};$('linekeep').onclick=keepLine;$('linecancel').onclick=cancelLine;
@@ -678,11 +678,11 @@ function checkBand(b){if(b==null)return;if(typeof b!=='object'||!/^[A-Za-z0-9-]{
 // TIMBRE.1: the voice played as an instrument (its audio is the timbre recording). Same rules as ProjectTimbre in tandem_backend.py.
 const TIMBRE_INSTRUMENTS={sax:'soprano saxophone',guitar:'electric guitar',organ:'church organ'};
 const an=n=>(/^[aeiou]/.test(n)?'an ':'a ')+n;
-function checkTimbre(t){if(t==null)return;if(typeof t!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(t.id)||!Object.hasOwn(TIMBRE_INSTRUMENTS,t.instrument)||!['take','tuned'].includes(t.source)||!Number.isFinite(t.seconds)||t.seconds<=0||t.seconds>600||(t.muted!=null&&typeof t.muted!=='boolean')||(t.model!=null&&t.model!=='rave'))throw Error('Invalid instrument part')}
-const timbrePart=p=>({timbre:p.timbre?{id:p.timbre.id,instrument:p.timbre.instrument,source:p.timbre.source,seconds:p.timbre.seconds,muted:p.timbre.muted===true,model:'rave'}:null});
+function checkTimbre(t){if(t==null)return;if(typeof t!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(t.id)||!Object.hasOwn(TIMBRE_INSTRUMENTS,t.instrument)||!['take','tuned'].includes(t.source)||!Number.isFinite(t.seconds)||t.seconds<=0||t.seconds>600||(t.muted!=null&&typeof t.muted!=='boolean')||(t.model!=null&&t.model!=='rave')||(t.separated!=null&&typeof t.separated!=='boolean'))throw Error('Invalid instrument part')}
+const timbrePart=p=>({timbre:p.timbre?{id:p.timbre.id,instrument:p.timbre.instrument,source:p.timbre.source,seconds:p.timbre.seconds,muted:p.timbre.muted===true,model:'rave',...(p.timbre.separated===true?{separated:true}:{})}:null});
 // HARM.3: the take sung on the harmony voice (its audio is the voice2_sung recording). Same rules as ProjectSungHarmony in tandem_backend.py.
-function checkSung(v){if(v==null)return;if(typeof v!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(v.id)||!Number.isFinite(v.seconds)||v.seconds<=0||v.seconds>600||(v.muted!=null&&typeof v.muted!=='boolean')||typeof v.line!=='string'||!/^[0-9a-f]{8}$/.test(v.line))throw Error('Invalid sung harmony')}
-const sungPart=p=>({voice2_sung:p.voice2_sung?{id:p.voice2_sung.id,seconds:p.voice2_sung.seconds,muted:p.voice2_sung.muted===true,line:p.voice2_sung.line}:null});
+function checkSung(v){if(v==null)return;if(typeof v!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(v.id)||!Number.isFinite(v.seconds)||v.seconds<=0||v.seconds>600||(v.muted!=null&&typeof v.muted!=='boolean')||typeof v.line!=='string'||!/^[0-9a-f]{8}$/.test(v.line)||(v.separated!=null&&typeof v.separated!=='boolean'))throw Error('Invalid sung harmony')}
+const sungPart=p=>({voice2_sung:p.voice2_sung?{id:p.voice2_sung.id,seconds:p.voice2_sung.seconds,muted:p.voice2_sung.muted===true,line:p.voice2_sung.line,...(p.voice2_sung.separated===true?{separated:true}:{})}:null});
 // MIX.1: the mixer's levels, mutes and solos (mixer.js), only what differs from the defaults.
 const mixPart=p=>({mix:cleanMix(p.mix)}),layersPart=p=>({layers:cleanLayers(p.layers)}),takesPart=p=>({takes:cleanTakes(p.takes)}),sectionsPart=p=>({sections:cleanSections(p.sections)}),lyricsPart=p=>({lyrics:cleanLyrics(p.lyrics)}),genrePart=p=>({genre:cleanGenre(p.genre)}),gridPart=p=>({grid:cleanGrid(p.grid,p.bpm||100)}),placedPart=p=>({placed:cleanPlaced(p.placed)}),madePart=p=>({made:cleanMade(p.made)}); const bandPart=p=>({band:p.band?{id:p.band.id,style:p.band.style,follows:p.band.follows,seconds:p.band.seconds,muted:p.band.muted===true,model:p.band.model??'musicgen-melody',...(p.band.drums!=null?{drums:p.band.drums}:{})}:null});
 // Named versions (EDIT.2): kept in IndexedDB by versions.js (STORE.2a); restoring is an undoable edit.
@@ -1271,7 +1271,9 @@ async function tuneBlob(blob,{strength,notes,label}){
 }
 $('tune').onclick=async()=>{if(allTargetsRemoved()){status('Every vocal target was removed. Undo or Reset note edits before tuning.');return}try{
  status('Correcting singing pitch…');
- const result=await tuneBlob(take(),{strength:Number($('tunestrength').value)/100,notes:vocalNotes,label:'Correcting singing pitch'});
+ const from=take(),result=await tuneBlob(from,{strength:Number($('tunestrength').value)/100,notes:vocalNotes,label:'Correcting singing pitch'});
+ // PROV.1: the tuned voice is credited with the take it was made from, so a result for a take no longer current is dropped.
+ if(take()!==from){status('The recording changed while it was being tuned, so the result was not kept. Tune it again.');return}
  tuned=wavBlob(result.samples,result.rate);
  const count=result.corrected;
  $('playtuned').disabled=$('downloadtuned').disabled=false;saveDraftAudio();
@@ -1303,7 +1305,7 @@ $('singvoice2').onclick=async()=>{
     const out=keepSpans(r.samples,r.rate,targets),blob=wavBlob(out,r.rate),id=crypto.randomUUID(),seconds=Math.min(600,Math.max(.001,Math.round(out.length/r.rate*1000)/1000));
     generated.set(id,blob);
     const label='Sing the harmony voice in my voice';
-    if(editIn(startedIn,label,()=>{state.voice2_sung={id,seconds,muted:false,line:harmonyFingerprint(line)};followVoice('voice2_sung')}))status('Sang the harmony voice in your voice '+(r.onDevice?'on this device':'on the server')+(skipped?'; '+skipped+' note'+(skipped===1?' is':'s are')+' outside the range a voice can be moved to and '+(skipped===1?'was':'were')+' left out':'')+'. Play to hear it with the song.');
+    if(editIn(startedIn,label,()=>{state.voice2_sung={id,seconds,muted:false,line:harmonyFingerprint(line),...(from===vocal?{separated:true}:{})};followVoice('voice2_sung')}))status('Sang the harmony voice in your voice '+(r.onDevice?'on this device':'on the server')+(skipped?'; '+skipped+' note'+(skipped===1?' is':'s are')+' outside the range a voice can be moved to and '+(skipped===1?'was':'were')+' left out':'')+'. Play to hear it with the song.');
   }catch(e){status('Could not sing the harmony voice: '+e.message)}
   finally{singingHarmony=false;renderSung()}
 };
@@ -1390,7 +1392,8 @@ $('polish').onclick=async()=>{
     status('Polishing vocal…');
     if(!audio)throw Error('Record a sound first');
     const {polishSamples}=await import('./polish.js');
-    const buf=await decoded(take()),mono=new Float32Array(buf.length);
+    const from=take(),buf=await decoded(from),mono=new Float32Array(buf.length);
+    if(take()!==from){status('The recording changed while it was being polished, so the result was not kept. Polish it again.');return}
     for(let ch=0;ch<buf.numberOfChannels;ch++){const a=buf.getChannelData(ch);for(let i=0;i<mono.length;i++)mono[i]+=a[i]/buf.numberOfChannels}
     polished=wavBlob(polishSamples(mono,buf.sampleRate,$('polishstyle').value),buf.sampleRate);
     $('polished').disabled=$('downloadvocal').disabled=false;saveDraftAudio();
@@ -1403,7 +1406,7 @@ $('polish').onclick=async()=>{
 // AI.7: each action is declared in actions.json and run by actions.js; the reply's actions are one edit.
 // AI.6: generate_harmony uses the key menu's choice as Generate does; an action that cannot run on this song is
 // skipped and its reason told in the chat. A genre the reply chose sets the studio's genre controls as the menu does.
-function apply(actions,problems=[],startedIn=gview,reports=[]){return editIn(startedIn,'AI edit',()=>{applyActions(state,actions,{key:menuKey(),problems,bars:beatBars,reports,step:(a,was)=>{state.made=trackMade(was,state,chatMarks([a]))}});const felt=reports.findLast(r=>r.type==='set_feel');if(felt)lastFeel={feeling:felt.feeling,...(felt.shape||{})}})}
+function apply(actions,problems=[],startedIn=gview,reports=[]){return editIn(startedIn,'AI edit',()=>{applyActions(state,actions,{key:menuKey(),problems,bars:beatBars,reports,step:(a,was,wrote)=>{state.made=trackMade(was,state,chatMarks([a],wrote))}});const felt=reports.findLast(r=>r.type==='set_feel');if(felt)lastFeel={feeling:felt.feeling,...(felt.shape||{})}})}
 // PRACTICE.4: while a practice pass is marked on the melody roll its scores go with the message, and the model's reading
 // of them comes back apart from the reply, shown under its own label: it read the numbers, it did not hear the voice.
 const PRACTICE_CHAT_NOTES=256,CHAT_TURN_MAX=3000;
@@ -1697,7 +1700,7 @@ function renderTimbre(){
 $('gentimbre').onclick=async()=>{
   if(timbreJob){cancelTimbre=true;if(timbreJob!=='starting')folderRequest('/api/desktop/jobs/'+timbreJob,{method:'DELETE'}).catch(()=>{});return}
   const info=t=>{$('timbrestatus').textContent=t;status(t)},pct=j=>' '+Math.round(j.progress*100)+'%',instrument=$('timbreinstrument').value,id='rave-'+instrument;
-  const source=tuned?'tuned':'take',voice=tuned??(audio?take():null);
+  const source=tuned?'tuned':'take',voice=tuned??(audio?take():null),split=!!vocal;
   if(!voice){info('Record or import your voice first, then play it on the instrument.');return}
   let label='Play my voice on it';const epoch=projectEpoch,startedIn=$('guide').hidden?null:gview;timbreJob='starting';cancelTimbre=false;$('gentimbre').textContent='Cancel';
   const wait=async(job,show)=>{timbreJob=job;if(cancelTimbre)folderRequest('/api/desktop/jobs/'+job,{method:'DELETE'}).catch(()=>{});for(;;){const j=await(await folderRequest('/api/desktop/jobs/'+job)).json();if(j.state==='done')return j;if(j.state==='cancelled')throw Object.assign(Error('Cancelled.'),{cancelled:true});if(j.state==='failed')throw Error(j.error);show(j);await new Promise(r=>setTimeout(r,300))}};
@@ -1715,7 +1718,7 @@ $('gentimbre').onclick=async()=>{
     const done=await wait(job.id,j=>info((j.message||'Playing your voice on the instrument')+'…'+pct(j)));
     const blob=new Blob([await(await folderRequest('/api/desktop/timbre/'+job.id+'/timbre.wav')).arrayBuffer()],{type:'audio/wav'}),pid=crypto.randomUUID();
     if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);
-    generated.set(pid,blob);editIn(startedIn,'Play voice as '+an(TIMBRE_INSTRUMENTS[instrument]),()=>{state.timbre={id:pid,instrument,source,seconds:done.result.seconds,muted:false,model:'rave'};followVoice('timbre')});
+    generated.set(pid,blob);editIn(startedIn,'Play voice as '+an(TIMBRE_INSTRUMENTS[instrument]),()=>{state.timbre={id:pid,instrument,source,seconds:done.result.seconds,muted:false,model:'rave',...(split?{separated:true}:{})};followVoice('timbre')});
     info('Your '+(source==='tuned'?'tuned voice':'take')+' played as '+an(TIMBRE_INSTRUMENTS[instrument])+' ('+done.result.seconds+' s). Press Play to hear it with your parts; Undo brings back what was there before.');
   }catch(e){info(e.cancelled?'Cancelled.':'Could not play your voice on the instrument: '+e.message)}
   finally{timbreJob=null;cancelTimbre=false;$('gentimbre').textContent=label}

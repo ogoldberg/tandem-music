@@ -187,3 +187,75 @@ def test_a_mix_says_how_the_voice_it_rendered_was_made_when_the_take_changes_whi
     with open(info.value.path(), "rb") as f:
         comment = icmt(f.read())
     assert "Your voice: Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model)." in comment, comment
+
+
+def test_a_tuned_voice_for_a_take_that_changed_while_it_was_tuned_is_not_kept(studio, tmp_path):
+    """#198 review round 4: the tuned voice is credited with the take it was made from, so a result that comes back after
+    another take came in is dropped instead of being kept as the new take's."""
+    from test_studio import import_recording, tone_wav
+    page = studio
+    show_part(page, "voice")
+    import_recording(page, tone_wav(tmp_path / "take-1.wav"))
+    page.select_option("#tuneengine", "server")
+    held = []
+    page.route("**/api/tune*", lambda route: held.append(route))
+    page.click("#tune")
+    for _ in range(300):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "Tune never sent the take"
+    page.set_input_files("#audiofile", str(tone_wav(tmp_path / "take-2.wav", seconds=0.5)))
+    expect(page.locator("#status")).to_contain_text("Recorded Take 2.", timeout=10000)
+    held[0].continue_()
+    expect(page.locator("#status")).to_have_text(
+        "The recording changed while it was being tuned, so the result was not kept. Tune it again.", timeout=60_000)
+    expect(page.locator("#playtuned")).to_be_disabled()
+
+
+def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio, tmp_path):
+    """#198 review round 4: Sing it in my voice on a separated take records `separated` in voice2_sung, and Export stems'
+    made.txt says the sung harmony came from Demucs' separated voice. The Mac app's desktop routes are answered by the
+    test (separation runs no model here); the singing is the real server's WORLD tuning."""
+    from test_sung_harmony import project_file, sung_take
+    from test_studio import import_recording
+    page = studio
+    take = sung_take(tmp_path / "take.wav")
+    page.add_init_script("window.tandemLaunch = {header: 'x-tandem-launch', secret: 's'}")
+
+    def desktop(route):
+        path = route.request.url.split("/api/desktop/", 1)[1]
+        if path == "models":
+            body = {"models": [{"id": "htdemucs", "installed": True, "missing_packages": [], "size": 1}]}
+        elif path == "ai":
+            body = {"providers": [{"id": "openai-compatible", "label": "OpenAI-compatible", "needs_key": True}],
+                    "provider": None, "model": "", "has_key": False, "ready": False}
+        elif path == "separate":
+            body = {"id": "j"}
+        elif path == "jobs/j":
+            body = {"state": "done", "progress": 1}
+        elif path.startswith("separate/j/"):
+            return route.fulfill(status=200, content_type="audio/wav",
+                                 body=take.read_bytes() if path.endswith("vocal.wav") else tone())
+        else:
+            raise AssertionError("unexpected desktop request " + path)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/desktop/**", desktop)
+    page.reload()
+    page.wait_for_function("() => document.getElementById('notecount').textContent !== ''")
+    import_recording(page, take)
+    page.set_input_files("#projectfile", str(project_file(tmp_path / "song.json")))
+    expect(page.locator("#voice2count")).to_have_text("3 notes")
+    show_part(page, "voice")
+    page.click("#separate")
+    expect(page.locator("#status")).to_contain_text("Separated the voice from the music.")
+    show_part(page, "voice2")
+    page.click("#singvoice2")
+    expect(page.locator("#status")).to_contain_text("Sang the harmony voice in your voice on the server", timeout=120_000)
+    assert page.evaluate(IDB_DRAFT)["voice2_sung"].get("separated") is True
+
+    z = zipfile.ZipFile(io.BytesIO(download(page, "#exportstems")))
+    lines = z.read("made.txt").decode().splitlines()
+    assert ("Sung harmony: Your recording, separated from the music behind it by an AI model (Demucs), then moved onto "
+            "the harmony voice's notes by Tandem (the WORLD vocoder, no AI model).") in lines, lines
