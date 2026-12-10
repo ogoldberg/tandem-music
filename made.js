@@ -50,8 +50,9 @@ const key = n => JSON.stringify(n);
 // maker is added to the part's makers ("unknown" first when nobody knew who made it). A part marked "edit" had its
 // own notes changed (moved, transposed, resized, quantized), so it is never read as replaced, even when every note
 // moved: its makers stay and the editor is added. A part marked "keep" was changed in a way that is not authorship
-// (a new tempo moves every note) and keeps its makers. An emptied part has no entry, and a part of unknown origin
-// left as it was keeps none.
+// (a new tempo moves every note) and keeps its makers. A part marked "replace" was written anew as a whole (the chat's
+// replace_notes and replace_drums), so its makers start again even when a note matches one it had. An emptied part has
+// no entry, and a part of unknown origin left as it was keeps none.
 export function trackMade(before, after, marks = {}) {
   const was = cleanMade(before?.made);
   const out = {};
@@ -63,7 +64,7 @@ export function trackMade(before, after, marks = {}) {
     if (key(old) !== key(now) && !(named.includes("keep") && !writers.length && old.length)) {
       const who = writers.length ? [...new Set(writers)] : ["person"];
       const kept = new Set(old.map(key));
-      const replaced = !old.length || (!named.includes("edit") && !now.some(n => kept.has(key(n))));
+      const replaced = !old.length || named.includes("replace") || (!named.includes("edit") && !now.some(n => kept.has(key(n))));
       list = replaced ? who : [...list, ...who.filter(m => !list.includes(m))];
     }
     if (list.length && !(list.length === 1 && list[0] === UNKNOWN)) out[part] = list;
@@ -81,8 +82,8 @@ const CHAT_MAKERS = {
   add_note: () => ({ notes: "ai" }),
   add_hit: () => ({ drums: "ai" }),
   remove_track: a => (a?.track === "rhythm" ? { drums: "ai" } : { notes: "ai" }),
-  replace_notes: () => ({ notes: "ai" }),
-  replace_drums: () => ({ drums: "ai" }),
+  replace_notes: () => ({ notes: ["ai", "replace"] }),
+  replace_drums: () => ({ drums: ["ai", "replace"] }),
   generate_harmony: () => ({ harmony: "tandem" }),
   add_beat: () => ({ drums: "tandem" }),
   set_genre: () => ({}),

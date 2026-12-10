@@ -74,7 +74,7 @@ test("every chat action is classified: the model's own notes are the AI's, a gen
   assert.deepEqual([...CHAT_ACTIONS].sort(), registry.actions.map(a => a.name).sort());
   assert.deepEqual(chatMarks([{ type: "add_note" }, { type: "generate_harmony" }]), { notes: ["ai"], harmony: ["tandem"] });
   assert.deepEqual(chatMarks([{ type: "add_beat" }, { type: "add_hit" }]), { drums: ["tandem", "ai"] });
-  assert.deepEqual(chatMarks([{ type: "replace_drums" }, { type: "replace_notes" }, { type: "transpose" }]), { drums: ["ai"], notes: ["ai", "ai", "edit"] });
+  assert.deepEqual(chatMarks([{ type: "replace_drums" }, { type: "replace_notes" }, { type: "transpose" }]), { drums: ["ai", "replace"], notes: ["ai", "replace", "ai", "edit"] });
   assert.deepEqual(chatMarks([{ type: "set_feel" }]), { harmony: ["tandem"], drums: ["tandem"] });
   assert.deepEqual(chatMarks([{ type: "remove_track", track: "rhythm" }]), { drums: ["ai"] });
   assert.deepEqual(chatMarks([{ type: "set_genre" }, { type: "set_instrument" }, { type: "nonsense" }, null]), {});
@@ -283,4 +283,16 @@ test("the polished or tuned voice in a mix names Demucs first when the take was 
   }
   const stems = madeText(p, { recordings: ["polished", "vocal", "accompaniment"] });
   assert.match(stems, /Your voice, cleaned up: Your recording, separated .*\(Demucs\), then cleaned up by Tandem/);
+});
+
+test("a whole part the chat writes anew is the AI's alone, even when a note matches one it had (#198 review)", async () => {
+  const { applyActions } = await import("../actions.js");
+  const p = { bpm: 100, notes: [], drums: [] };
+  applyActions(p, [{ type: "add_beat", groove: "straight", bars: 1 }, { type: "replace_drums", drums: [{ k: "kick", t: 0 }] }],
+    { step: (a, before) => { p.made = trackMade(before, p, chatMarks([a])); } });
+  assert.deepEqual(p.made.drums, ["ai"]);
+  const mine = song({ notes: [N(60, 0), N(62, 1)], made: { notes: ["person"] } });
+  assert.deepEqual(trackMade(mine, { ...mine, notes: [N(60, 0)] }, chatMarks([{ type: "replace_notes" }])), { notes: ["ai"] });
+  assert.deepEqual(trackMade(mine, { ...mine, notes: [N(60, 0)] }, chatMarks([{ type: "add_note" }])), { notes: ["person", "ai"] },
+    "an added or removed note is a change, not a part written anew");
 });
