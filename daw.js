@@ -10,6 +10,7 @@ import { monoSamples } from "./recordings.js";
 import { isLayerKey, layerSeconds } from "./layers.js";
 import { placedSeconds } from "./placement.js";
 import { velocity } from "./levels.js";
+import { MADE_FILE, partMadeLine } from "./made.js";
 
 // 960 ticks per quarter note, the same resolution the single-track export used for its timing.
 export const TICKS_PER_BEAT = 960;
@@ -50,6 +51,11 @@ function vlq(n) {
 const be = (n, bytes) => Array.from({ length: bytes }, (_, i) => (n >>> ((bytes - i - 1) * 8)) & 255);
 const meta = (type, data) => [0xff, type, ...vlq(data.length), ...data];
 const nameEvent = name => meta(0x03, [...encoder.encode(name)]);
+// PROV.1: a text event saying who made a part, only when someone other than the person had a hand in it.
+const madeHead = (project, part) => {
+  const line = partMadeLine(project, part);
+  return line ? [meta(0x01, [...encoder.encode(line)])] : [];
+};
 
 // Sharps (+) or flats (-) of each major key by tonic pitch class.
 const MAJOR_SF = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5];
@@ -109,7 +115,7 @@ export function midiFile(project, { key = null } = {}) {
   for (const part of PARTS) {
     const notes = (project[part.key] || []).filter(n => n && finite(n.m) && finite(n.t) && finite(n.d) && n.d > 0);
     if (!notes.length) continue;
-    const head = [nameEvent(part.name)];
+    const head = [nameEvent(part.name), ...madeHead(project, part.key)];
     const program = PROGRAMS[project[part.instrument]];
     if (program != null) head.push([0xc0 | part.channel, program]);
     const events = [];
@@ -126,7 +132,7 @@ export function midiFile(project, { key = null } = {}) {
       const on = ticks(h.t), note = DRUM_NOTES[h.k];
       events.push([on, 1, [0x90 | DRUM_CHANNEL, note, velocity(90, h)]], [Math.max(on + 1, ticks(h.t + DRUM_SECONDS)), 0, [0x80 | DRUM_CHANNEL, note, 0]]);
     }
-    tracks.push(track([nameEvent("Drums")], events));
+    tracks.push(track([nameEvent("Drums"), ...madeHead(project, "drums")], events));
   }
   const header = [..."MThd"].map(c => c.charCodeAt(0)).concat(be(6, 4), be(1, 2), be(tracks.length, 2), be(TICKS_PER_BEAT, 2));
   return Uint8Array.from(header.concat(...tracks));
@@ -214,16 +220,19 @@ const padded = (samples, frames) => {
 // TRACK.1: `layers` lists every recorded layer as {file (layers.js layerStemFile), samples at its level};
 // each is a stem of its own, and the layers the mixer lets through are in `parts` under their key, so
 // mix.wav (and Export WAV) has them.
-export function stemsZip({ parts = {}, vocals = {}, layers = [], rate, midi, date }) {
+// PROV.1: `made`, when given, is made.txt (made.js madeText), saying who made each stem, and `comment` (made.js
+// madeComment) goes into every WAV's ICMT chunk.
+export function stemsZip({ parts = {}, vocals = {}, layers = [], rate, midi, date, made = null, comment = null }) {
   const present = names => names.filter(n => parts[n] || vocals[n]);
   const partNames = [...present(PART_STEMS), ...Object.keys(parts).filter(isLayerKey)], vocalNames = present(VOCAL_STEMS);
   if (!partNames.length && !vocalNames.length && !layers.length) throw Error("Nothing to export yet: add notes or drums, or record a take.");
   const frames = Math.max(...partNames.map(n => parts[n].length), ...vocalNames.map(n => vocals[n].length), ...layers.map(l => l.samples.length));
   const files = [];
-  if (partNames.length) files.push({ name: STEM_FILES.mix, data: encodeWav(sumStems(partNames.map(n => parts[n]), frames), rate) });
-  for (const n of partNames) if (!isLayerKey(n)) files.push({ name: STEM_FILES[n], data: encodeWav(padded(parts[n], frames), rate) });
-  for (const n of vocalNames) files.push({ name: STEM_FILES[n], data: encodeWav(padded(vocals[n], frames), rate) });
-  for (const l of layers) files.push({ name: l.file, data: encodeWav(padded(l.samples, frames), rate) });
+  if (partNames.length) files.push({ name: STEM_FILES.mix, data: encodeWav(sumStems(partNames.map(n => parts[n]), frames), rate, { comment }) });
+  for (const n of partNames) if (!isLayerKey(n)) files.push({ name: STEM_FILES[n], data: encodeWav(padded(parts[n], frames), rate, { comment }) });
+  for (const n of vocalNames) files.push({ name: STEM_FILES[n], data: encodeWav(padded(vocals[n], frames), rate, { comment }) });
+  for (const l of layers) files.push({ name: l.file, data: encodeWav(padded(l.samples, frames), rate, { comment }) });
   files.push({ name: STEM_FILES.midi, data: midi });
+  if (made != null) files.push({ name: MADE_FILE, data: encoder.encode(made) });
   return zipFiles(files, date ? { date } : undefined);
 }

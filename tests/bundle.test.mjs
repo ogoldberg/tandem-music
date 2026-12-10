@@ -254,6 +254,7 @@ test("REC.3: an idea recorded over a starter beat opens at the beat's tempo with
   assert.equal(p.bpm, 120);
   assert.deepEqual(p.drums, grooveHits("four", { bpm: 120, bars: 3 }));
   assert.deepEqual(p.notes, []);
+  assert.deepEqual(p.made, { drums: ["tandem"] }, "PROV.1: the starter beat is Tandem's");
   // A take shorter than a bar still gets the bar.
   assert.deepEqual(ideaProject({ duration: 0.4, beat: { id: "straight", bpm: 100 } }).drums, grooveHits("straight", { bpm: 100, bars: 1 }));
   // An idea without a beat, or with one this version does not know, is the plain idea project.

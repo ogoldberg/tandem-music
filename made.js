@@ -1,0 +1,180 @@
+// PROV.1: who made each part of the song, so a person releasing it can say honestly which parts Tandem or an AI
+// model made. DOM-free so Node tests import it directly; tandem_backend.py's ProjectMade mirrors cleanMade.
+//
+// The optional project field `made` maps a note part (MADE_PARTS) to the makers that wrote it, in the order they
+// first did: "person" (the person: played, sung, drawn, typed, recorded, or an edit they made), "tandem" (one of
+// Tandem's own generators, which follow written rules and use no trained model: chords, a starter beat, fills, a
+// harmony line, a warm-up, an intro or ending, a song shape, a feeling made from the person's words, and the chat's
+// actions that run one) and "ai" (notes the chat's language model wrote itself). It is recorded at each edit, by
+// where the edit came from, because it cannot be read back from the notes: a note the chat added is stored exactly
+// like one typed by hand. A part with notes and no entry is of unknown origin (a song from before PROV.1, or from a
+// file without the field), and nothing is guessed for it; "unknown" opens the list of such a part once someone
+// changes it without replacing it.
+//
+// Recordings need no tracking: what made each is known from its slot (the band, the voice as an instrument, the
+// separated stems, the polished, tuned and sung recordings), so `madeEntries` reads them from the project.
+
+export const MADE_PARTS = Object.freeze(["notes", "harmony", "voice2", "drums"]);
+export const MAKERS = Object.freeze(["person", "tandem", "ai"]);
+// "unknown" may only open a list: the part was there before Tandem kept track of who made it.
+export const UNKNOWN = "unknown";
+
+const PART_NAMES = { notes: "Melody", harmony: "Chords", voice2: "Harmony voice", drums: "Drums" };
+const MAKER_WORDS = {
+  person: "you",
+  tandem: "Tandem's own generator (written rules, no AI model)",
+  ai: "the AI chat (a language model)",
+};
+
+export function cleanMade(made) {
+  if (made == null) return {};
+  if (typeof made !== "object" || Array.isArray(made)) throw Error("Invalid project: made must be an object");
+  const out = {};
+  for (const [part, list] of Object.entries(made)) {
+    if (!MADE_PARTS.includes(part)) throw Error(`Invalid project: made names an unknown part, ${part}`);
+    const valid = Array.isArray(list) && list.length && list.length <= MAKERS.length + 1
+      && list.every((m, i) => MAKERS.includes(m) || (m === UNKNOWN && i === 0)) && new Set(list).size === list.length
+      && !(list.length === 1 && list[0] === UNKNOWN);
+    if (!valid) throw Error(`Invalid project: made.${part} must list makers once each`);
+    out[part] = [...list];
+  }
+  return out;
+}
+
+const key = n => JSON.stringify(n);
+
+// The `made` after one edit. `before` and `after` are the project before and after it; `marks` names the maker, or
+// the makers in order, of each part a generator or the chat wrote in this edit ({harmony: "tandem"},
+// {drums: ["tandem", "ai"]}); any other part that changed was changed
+// by the person. A part none of whose earlier notes is left was replaced, so its maker starts again; otherwise the
+// maker is added to the part's makers ("unknown" first when nobody knew who made it). A part marked "keep" was
+// changed in a way that is not authorship (a new tempo moves every note) and keeps its makers. An emptied part has
+// no entry, and a part of unknown origin left as it was keeps none.
+export function trackMade(before, after, marks = {}) {
+  const was = cleanMade(before?.made);
+  const out = {};
+  for (const part of MADE_PARTS) {
+    const old = Array.isArray(before?.[part]) ? before[part] : [], now = Array.isArray(after?.[part]) ? after[part] : [];
+    if (!now.length) continue;
+    let list = was[part] ?? (old.length ? [UNKNOWN] : []);
+    const named = [].concat(marks[part] ?? []), writers = named.filter(m => MAKERS.includes(m));
+    if (key(old) !== key(now) && !(named.includes("keep") && !writers.length && old.length)) {
+      const who = writers.length ? [...new Set(writers)] : ["person"];
+      const kept = new Set(old.map(key));
+      const replaced = !old.length || !now.some(n => kept.has(key(n)));
+      list = replaced ? who : [...list, ...who.filter(m => !list.includes(m))];
+    }
+    if (list.length && !(list.length === 1 && list[0] === UNKNOWN)) out[part] = list;
+  }
+  return out;
+}
+
+// The makers the chat's actions name, by note part, for trackMade's marks: notes the model wrote itself are the AI's;
+// an action that runs one of Tandem's generators makes its parts Tandem's; a new tempo moves every note and makes
+// nobody their author. Every action in actions.json is listed here (tests/made.test.mjs checks it).
+const CHAT_MAKERS = {
+  set_tempo: () => Object.fromEntries(MADE_PARTS.map(p => [p, "keep"])),
+  set_instrument: () => ({}),
+  transpose: () => ({ notes: "ai" }),
+  add_note: () => ({ notes: "ai" }),
+  add_hit: () => ({ drums: "ai" }),
+  remove_track: a => (a?.track === "rhythm" ? { drums: "ai" } : { notes: "ai" }),
+  replace_notes: () => ({ notes: "ai" }),
+  replace_drums: () => ({ drums: "ai" }),
+  generate_harmony: () => ({ harmony: "tandem" }),
+  add_beat: () => ({ drums: "tandem" }),
+  set_genre: () => ({}),
+  set_feel: () => ({ harmony: "tandem", drums: "tandem" }),
+};
+export const CHAT_ACTIONS = Object.freeze(Object.keys(CHAT_MAKERS));
+
+export function chatMarks(actions) {
+  const marks = {};
+  for (const a of Array.isArray(actions) ? actions : []) {
+    const named = Object.hasOwn(CHAT_MAKERS, a?.type) ? CHAT_MAKERS[a.type](a) : {};
+    for (const [part, who] of Object.entries(named)) (marks[part] ??= []).push(who);
+  }
+  return marks;
+}
+
+// "Made by you." / "Written by Tandem's own generator (...), then changed by you." / no list: unknown.
+export function makersLine(list) {
+  const makers = Array.isArray(list) && list.length ? list : [UNKNOWN];
+  const [first, ...rest] = makers;
+  const opening = first === UNKNOWN ? "Of unknown origin (made before Tandem kept track of who made each part)"
+    : `${first === "person" ? "Made" : "Written"} by ${MAKER_WORDS[first]}`;
+  return opening
+    + rest.map(m => `, then changed by ${MAKER_WORDS[m]}`).join("") + ".";
+}
+
+// The line for one note part, or null when the person made it alone or nobody knows who did: the MIDI file, MusicXML
+// and DAWproject state only who else had a hand in a part, so a song the person made alone, and one from before
+// PROV.1, export as before (made.txt, beside them, says which parts are unknown).
+export function partMadeLine(project, part) {
+  const list = cleanMade(project?.made)[part];
+  return list && !(list.length === 1 && list[0] === "person") ? `${PART_NAMES[part]}: ${makersLine(list)}` : null;
+}
+
+const BAND_MODELS = { "musicgen-melody": "MusicGen-Melody", mrt2_small: "Magenta RealTime 2" };
+const BAND_FOLLOWS = { melody: "your melody", recording: "your recording", notes: "the song's melody and chords notes" };
+const TIMBRE_NAMES = { sax: "a soprano sax", guitar: "an electric guitar", organ: "a church organ" };
+const VOICE_FROM = {
+  original: "Your recording, as you sang it.",
+  polished: "Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model).",
+  tuned: "Your recording, pitch-corrected by Tandem (the WORLD vocoder, no AI model).",
+  vocal: "Your recording, separated from the music behind it by an AI model (Demucs).",
+};
+
+// Every part and recording the export holds, each {name, made}: the note parts that have notes, then the recordings
+// named in `recordings` (the stem names the export holds: "voice" with `voiceFrom` naming the recording it is,
+// "original", "polished", "tuned", "vocal", "accompaniment", "band", "timbre", "voice2_sung", and "layer-<id>").
+// With `heard`, a note part is listed only when `recordings` holds its stem (melody, harmony, voice2, drums), as a mix
+// or stems export holds only the parts the mixer lets through; without it every note part with notes is.
+const STEM_OF = { notes: "melody", harmony: "harmony", voice2: "voice2", drums: "drums" };
+export function madeEntries(project, { recordings = [], voiceFrom = "original", heard = false } = {}) {
+  const made = cleanMade(project?.made), has = new Set(recordings), out = [];
+  for (const part of MADE_PARTS) {
+    if (Array.isArray(project?.[part]) && project[part].length && (!heard || has.has(STEM_OF[part]))) out.push({ name: PART_NAMES[part], made: makersLine(made[part]) });
+  }
+  if (has.has("voice")) out.push({ name: "Your voice", made: VOICE_FROM[voiceFrom] ?? VOICE_FROM.original });
+  if (has.has("original")) out.push({ name: "Your voice as recorded", made: VOICE_FROM.original });
+  if (has.has("polished")) out.push({ name: "Your voice, cleaned up", made: VOICE_FROM.polished });
+  if (has.has("tuned")) out.push({ name: "Your voice, pitch-corrected", made: VOICE_FROM.tuned });
+  if (has.has("vocal")) out.push({ name: "Your voice, separated", made: VOICE_FROM.vocal });
+  if (has.has("accompaniment")) out.push({ name: "The music behind your voice", made: "Separated from your recording by an AI model (Demucs)." });
+  if (has.has("band") && project?.band) {
+    const b = project.band;
+    out.push({ name: "Band", made: `Generated by an AI model (${BAND_MODELS[b.model] ?? BAND_MODELS["musicgen-melody"]}) following ${BAND_FOLLOWS[b.follows] ?? "the song"}, in the style "${b.style}".` });
+  }
+  if (has.has("timbre") && project?.timbre) {
+    out.push({ name: "Voice as instrument", made: `Your ${project.timbre.source === "tuned" ? "pitch-corrected " : ""}voice played as ${TIMBRE_NAMES[project.timbre.instrument] ?? "an instrument"} by an AI model (RAVE).` });
+  }
+  if (has.has("voice2_sung")) out.push({ name: "Sung harmony", made: "Your recording, moved onto the harmony voice's notes by Tandem (the WORLD vocoder, no AI model)." });
+  for (const l of Array.isArray(project?.layers) ? project.layers : []) {
+    if (has.has(`layer-${l.id}`)) out.push({ name: l.name, made: "Your recording." });
+  }
+  return out;
+}
+
+export const MADE_FILE = "made.txt";
+
+// PROV.1: the comment in a WAV's LIST/INFO ICMT chunk (bundle.js encodeWav): the same entries as made.txt, on one
+// line, so a mix or stem passed on alone still says who made each part.
+export function madeComment(project, options = {}) {
+  return ["Made with Tandem. Who made each part:", ...madeEntries(project, options).map(e => `${e.name}: ${e.made}`)].join(" ");
+}
+
+// made.txt: a heading, a line a part, and what the words mean.
+export function madeText(project, options = {}) {
+  const lines = madeEntries(project, options).map(e => `${e.name}: ${e.made}`);
+  return [
+    "Who made each part of this song",
+    "",
+    ...lines,
+    "",
+    "Tandem's own generators follow written rules; \"AI model\" means a trained machine-learning model. Tandem records",
+    "who wrote each note part at every edit made in it. A part made before it did (2026-12) is said to be unknown:",
+    "nothing is guessed for it.",
+    "",
+  ].join("\n");
+}

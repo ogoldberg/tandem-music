@@ -72,6 +72,8 @@ export function projectFromState(state) {
     // GROW.3: where each recording plays, once a section edit moved one (placement.js cleanPlaced), named in `uses`
     // too, since a Tandem that does not know it would play every recording once from zero.
     ...(hasPlaced(state) ? { placed: state.placed } : {}),
+    // PROV.1: who made each note part, when anyone but the person had a hand in one (made.js cleanMade).
+    ...(state.made && typeof state.made === "object" && Object.keys(state.made).length ? { made: state.made } : {}),
     ...usesPart(state),
   };
 }

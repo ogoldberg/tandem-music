@@ -496,3 +496,18 @@ def test_start_server_serves_the_folder_routes(tmp_path):
         assert r.status_code == 200 and (tmp_path / "Live" / "project.json").exists()
     finally:
         desk.stop_server(server, thread)
+
+
+def test_made_txt_is_written_beside_the_project_and_never_read_back(tmp_path):
+    """PROV.1: the studio's Tandem file carries made.txt; the folder keeps it, opening the folder leaves it out (the
+    project's own `made` is the record), and a save without it takes the old one away."""
+    made = b"Who made each part of this song\n\nMelody: Made by you.\n"
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "made.txt": made})))
+    assert (folder / "made.txt").read_bytes() == made
+    assert "made.txt" not in zip_names(pj.bundle_from_files(pj.read_folder(folder)))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    assert not (folder / "made.txt").exists()
+    with pytest.raises(pj.ProjectError, match="made.txt is too large"):
+        pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "made.txt": b"x" * (pj.MAX_MADE + 1)}))

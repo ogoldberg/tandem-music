@@ -295,6 +295,10 @@ def levels_js():
 def steps_js():
     return FileResponse(Path(__file__).resolve().parent / "steps.js", media_type="text/javascript")
 
+# PROV.1: who made each part (made.js), imported by the studio, daw.js, notation.js and dawproject.js.
+@app.get("/made.js", include_in_schema=False)
+def made_js():
+    return FileResponse(Path(__file__).resolve().parent / "made.js", media_type="text/javascript")
 @app.get("/tap.js", include_in_schema=False)
 def tap_js():
     return FileResponse(Path(__file__).resolve().parent / "tap.js", media_type="text/javascript")
@@ -650,6 +654,23 @@ class ProjectPlaced(BaseModel):
     band: PlacedClips | None = None
     timbre: PlacedClips | None = None
     voice2_sung: PlacedClips | None = None
+MADE_PARTS=("notes","harmony","voice2","drums")
+MAKERS=("person","tandem","ai")
+def _makers(value):
+    """made.js cleanMade: each maker once, "unknown" only first and never alone."""
+    if not value or len(set(value))!=len(value) or "unknown" in value[1:] or value==["unknown"]:
+        raise ValueError("made lists each maker once, with unknown only first")
+    return value
+Makers=Annotated[list[Literal[MAKERS+("unknown",)]],Field(max_length=len(MAKERS)+1),AfterValidator(_makers)]
+class ProjectMade(BaseModel):
+    """PROV.1: who made each note part (made.js cleanMade), recorded at each edit: person, tandem (its own
+    generators) or ai (notes the chat's model wrote); a part with notes and no entry is of unknown origin. Not sent
+    to the model, and no AI action edits it."""
+    model_config=ConfigDict(extra="forbid")
+    notes: Makers | None = None
+    harmony: Makers | None = None
+    voice2: Makers | None = None
+    drums: Makers | None = None
 class ProjectMix(BaseModel):
     """MIX.1: the mixer, only the parts that differ from the defaults. No AI action edits it. TRACK.1: each
     recorded layer's channel is under its key, layer-<id>, with a level, a mute and a solo."""
@@ -695,6 +716,8 @@ class ChatProject(BaseModel):
     grid: ProjectGrid | None = None
     # GROW.3: where each recording plays in the song, once a section edit moved one (placement.js cleanPlaced).
     placed: ProjectPlaced | None = None
+    # PROV.1: who made each note part, once the studio has recorded it.
+    made: ProjectMade | None = None
     uses: list[Literal[KNOWN_USES]] = Field(default_factory=list,max_length=16)
     @model_validator(mode="after")
     def _grid_in_first_bar(self):
@@ -997,6 +1020,8 @@ def chat_messages(req: ChatRequest):
     if project["grid"] is None: del project["grid"]
     # GROW.3: where the recordings play is for the studio's audio, not something the model reads or changes.
     del project["placed"]
+    # PROV.1: who made each part is for the exports, not something the model reads or changes.
+    del project["made"]
     project["uses"]=[u for u in project["uses"] if u!="placed"]
     if not project["uses"]: del project["uses"]
     prior=[{"role":m.role,"content":m.content} for m in req.history[-10:]]

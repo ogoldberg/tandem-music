@@ -1,0 +1,219 @@
+// PROV.1: who made each part, recorded at each edit (made.js), and carried by every export.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import {
+  MADE_PARTS, MAKERS, UNKNOWN, CHAT_ACTIONS, cleanMade, trackMade, chatMarks, makersLine, partMadeLine, madeEntries,
+  madeText, madeComment, MADE_FILE,
+} from "../made.js";
+import { midiFile, stemsZip } from "../daw.js";
+import { musicXml } from "../notation.js";
+import { projectXml, dawProject } from "../dawproject.js";
+import { encodeWav, wavComment, unzipFiles } from "../bundle.js";
+import { projectFromState } from "../versions.js";
+import { madeSong, madeDrums, madeOutputs, MADE_AUDIO } from "./fixtures/make_made_fixture.mjs";
+
+const N = (m, t) => ({ m, t, d: 0.5 });
+const song = (fields = {}) => ({ bpm: 100, notes: [], drums: [], harmony: [], voice2: [], ...fields });
+
+test("cleanMade keeps each maker once, unknown only first and never alone, and refuses anything else", () => {
+  assert.deepEqual(cleanMade(undefined), {});
+  assert.deepEqual(cleanMade(null), {});
+  const made = { notes: ["person"], harmony: ["tandem", "person"], drums: [UNKNOWN, "ai"] };
+  assert.deepEqual(cleanMade(made), made);
+  for (const bad of [[], { notes: [] }, { notes: [UNKNOWN] }, { notes: ["ai", UNKNOWN] }, { notes: ["ai", "ai"] },
+    { band: ["ai"] }, { notes: ["model"] }, { notes: "ai" }]) {
+    assert.throws(() => cleanMade(bad), /Invalid project: made/, JSON.stringify(bad));
+  }
+  assert.deepEqual(MADE_PARTS, ["notes", "harmony", "voice2", "drums"]);
+  assert.deepEqual(MAKERS, ["person", "tandem", "ai"]);
+});
+
+test("a part's maker is who wrote it: replaced starts again, changed adds a maker, unchanged keeps them", () => {
+  const sung = song({ notes: [N(60, 0), N(62, 1)] });
+  assert.deepEqual(trackMade(song(), sung), { notes: ["person"] }, "the person's first notes are theirs");
+  const withChords = { ...sung, made: { notes: ["person"] }, harmony: [N(48, 0)] };
+  assert.deepEqual(trackMade({ ...sung, made: { notes: ["person"] } }, withChords, { harmony: "tandem" }), { notes: ["person"], harmony: ["tandem"] });
+  const before = { ...withChords, made: { notes: ["person"], harmony: ["tandem"] } };
+  assert.deepEqual(trackMade(before, { ...before, harmony: [N(48, 0), N(52, 0)] }), { notes: ["person"], harmony: ["tandem", "person"] },
+    "a chord the person added keeps the generator's chords");
+  assert.deepEqual(trackMade(before, { ...before, harmony: [N(50, 0)] }), { notes: ["person"], harmony: ["person"] },
+    "every chord note replaced: the person's");
+  assert.deepEqual(trackMade(before, { ...before, harmony: [] }), { notes: ["person"] }, "an emptied part has no entry");
+  assert.deepEqual(trackMade(before, before), before.made, "nothing changed, nothing new");
+  const ai = trackMade(before, { ...before, notes: [...before.notes, N(64, 2)] }, { notes: "ai" });
+  assert.deepEqual(ai.notes, ["person", "ai"]);
+  assert.deepEqual(trackMade({ ...before, made: ai }, { ...before, notes: [...before.notes, N(64, 2), N(65, 3)] }, { notes: "ai" }).notes,
+    ["person", "ai"], "a maker is listed once");
+  assert.deepEqual(trackMade(before, { ...before, drums: [{ k: "kick", t: 0 }] }, { drums: ["tandem", "ai"] }).drums, ["tandem", "ai"],
+    "two makers in one edit, in order");
+});
+
+test("a new tempo moves every note and makes nobody their author", () => {
+  const before = song({ notes: [N(60, 0)], harmony: [N(48, 0)], made: { notes: ["person"], harmony: ["tandem"] } });
+  const after = { ...before, bpm: 120, notes: [N(60, 0.1)], harmony: [N(48, 0.1)] };
+  const keep = Object.fromEntries(MADE_PARTS.map(p => [p, "keep"]));
+  assert.deepEqual(trackMade(before, after, keep), before.made);
+});
+
+test("a part from before PROV.1 is of unknown origin: never guessed, and named first when someone changes it", () => {
+  const old = song({ notes: [N(60, 0), N(62, 1)], drums: [{ k: "kick", t: 0 }] });
+  assert.deepEqual(trackMade(old, old), {}, "left as it was: still no entry");
+  assert.deepEqual(trackMade(old, { ...old, notes: [...old.notes, N(64, 2)] }, { notes: "ai" }), { notes: [UNKNOWN, "ai"] });
+  assert.deepEqual(trackMade(old, { ...old, notes: [N(70, 0)] }), { notes: ["person"] }, "replaced by the person: theirs");
+  assert.deepEqual(trackMade(old, { ...old, bpm: 120 }, { notes: "keep", drums: "keep" }), {});
+  assert.equal(makersLine(undefined), "Of unknown origin (made before Tandem kept track of who made each part).");
+  assert.equal(makersLine([UNKNOWN, "ai"]),
+    "Of unknown origin (made before Tandem kept track of who made each part), then changed by the AI chat (a language model).");
+  assert.match(madeText(old), /^Melody: Of unknown origin/m);
+  assert.match(madeText(old), /^Drums: Of unknown origin/m);
+});
+
+test("every chat action is classified: the model's own notes are the AI's, a generator's are Tandem's", async () => {
+  const registry = JSON.parse(await readFile(new URL("../actions.json", import.meta.url), "utf8"));
+  assert.deepEqual([...CHAT_ACTIONS].sort(), registry.actions.map(a => a.name).sort());
+  assert.deepEqual(chatMarks([{ type: "add_note" }, { type: "generate_harmony" }]), { notes: ["ai"], harmony: ["tandem"] });
+  assert.deepEqual(chatMarks([{ type: "add_beat" }, { type: "add_hit" }]), { drums: ["tandem", "ai"] });
+  assert.deepEqual(chatMarks([{ type: "replace_drums" }, { type: "replace_notes" }, { type: "transpose" }]), { drums: ["ai"], notes: ["ai", "ai"] });
+  assert.deepEqual(chatMarks([{ type: "set_feel" }]), { harmony: ["tandem"], drums: ["tandem"] });
+  assert.deepEqual(chatMarks([{ type: "remove_track", track: "rhythm" }]), { drums: ["ai"] });
+  assert.deepEqual(chatMarks([{ type: "set_genre" }, { type: "set_instrument" }, { type: "nonsense" }, null]), {});
+  assert.deepEqual(Object.keys(chatMarks([{ type: "set_tempo" }])), MADE_PARTS);
+});
+
+test("the fixture tells the chat's melody note (the AI's) from Create harmony's chords (Tandem's)", async () => {
+  const { project } = await madeSong();
+  assert.deepEqual(project.made, { notes: ["person", "ai"], harmony: ["tandem", "person"], drums: ["tandem"] });
+  const outputs = await madeOutputs();
+  for (const [name, text] of Object.entries(outputs)) {
+    assert.equal(text, await readFile(new URL("./fixtures/" + name, import.meta.url), "utf8"),
+      name + " changed: rerun node tests/fixtures/make_made_fixture.mjs if on purpose");
+  }
+  const txt = outputs["made.txt"];
+  assert.match(txt, /^Melody: Made by you, then changed by the AI chat \(a language model\)\.$/m);
+  assert.match(txt, /^Chords: Written by Tandem's own generator \(written rules, no AI model\), then changed by you\.$/m);
+  assert.match(txt, /^Drums: Written by Tandem's own generator/m);
+  assert.match(txt, /^Your voice: Your recording, as you sang it\.$/m);
+  assert.match(txt, /^Band: Generated by an AI model \(MusicGen-Melody\)/m);
+});
+
+test("a drum part with hits typed by hand and a hit from the chat's add_hit is the person's, then the AI's", async () => {
+  const project = madeDrums();
+  assert.deepEqual(project.made, { drums: ["person", "ai"] });
+  assert.equal(project.drums.length, 4);
+  assert.match((await madeOutputs())["made-drums.txt"], /^Drums: Made by you, then changed by the AI chat \(a language model\)\.$/m);
+  assert.deepEqual(midiTexts(midiFile(project)).at(-1), ["Drums: Made by you, then changed by the AI chat (a language model)."]);
+});
+
+// The text events (meta 0x01) of each MIDI track, in order.
+function midiTexts(bytes) {
+  const out = [];
+  for (let at = 14; at < bytes.length;) {
+    const len = ((bytes[at + 4] << 24) | (bytes[at + 5] << 16) | (bytes[at + 6] << 8) | bytes[at + 7]) >>> 0, end = at + 8 + len, texts = [];
+    for (let i = at + 8; i < end - 2; i++) {
+      if (bytes[i] === 0xff && bytes[i + 1] === 0x01) {
+        let n = 0, b, j = i + 2;
+        do { b = bytes[j++]; n = (n << 7) | (b & 127); } while (b & 128);
+        texts.push(new TextDecoder().decode(bytes.subarray(j, j + n)));
+        i = j + n - 1;
+      }
+    }
+    out.push(texts);
+    at = end;
+  }
+  return out;
+}
+
+test("the MIDI file says who made each part someone else had a hand in; a song without made is as before", async () => {
+  const { project } = await madeSong();
+  const texts = midiTexts(midiFile(project));
+  assert.deepEqual(texts.slice(1), [
+    ["Melody: Made by you, then changed by the AI chat (a language model)."],
+    ["Chords: Written by Tandem's own generator (written rules, no AI model), then changed by you."],
+    ["Drums: Written by Tandem's own generator (written rules, no AI model)."],
+  ]);
+  const { made, ...without } = project;
+  assert.deepEqual(midiFile({ ...without, made: { notes: ["person"], harmony: ["person"], drums: ["person"] } }), midiFile(without),
+    "the person's own parts and parts of unknown origin add nothing");
+  assert.deepEqual(midiTexts(midiFile(without)).flat(), []);
+});
+
+test("MusicXML and DAWproject carry the same lines; without made they are as before", async () => {
+  const { project, key, title } = await madeSong();
+  const { made, ...without } = project;
+  const xml = musicXml(project, { key, title });
+  assert.match(xml, /<miscellaneous-field name="made-notes">Melody: Made by you, then changed by the AI chat/);
+  assert.equal(musicXml({ ...without, made: { notes: ["person"] } }, { key, title }), musicXml(without, { key, title }));
+  assert.doesNotMatch(musicXml(without, { key, title }), /miscellaneous/);
+  assert.match(projectXml(project, { audio: MADE_AUDIO, rate: 44100 }), /<Track [^>]*name="Harmony"[^>]*comment="Chords: Written by Tandem/);
+  assert.doesNotMatch(projectXml(without, { audio: MADE_AUDIO, rate: 44100 }), /comment=/);
+  const zip = await unzipFiles(dawProject({ project, rate: 8000, audio: { original: { samples: new Float32Array(800) } } }));
+  assert.match(new TextDecoder().decode(zip.get(MADE_FILE)), /^Your voice as recorded: Your recording, as you sang it\.$/m);
+});
+
+test("a WAV's ICMT comment: written only when given, read back, and in every WAV of Export stems", async () => {
+  const samples = Float32Array.from({ length: 101 }, (_, i) => Math.sin(i) * 0.5);
+  const plain = encodeWav(samples, 8000);
+  assert.equal(plain.length, 44 + 202, "without a comment the WAV is as before");
+  assert.equal(wavComment(plain), null);
+  for (const comment of ["Melody: you.", "Odd", "Ünïcode ok"]) {
+    const wav = encodeWav(samples, 8000, { comment });
+    assert.deepEqual(wav.subarray(0, 4), plain.subarray(0, 4));
+    assert.deepEqual(wav.subarray(8, plain.length), plain.subarray(8), "the samples are the same");
+    assert.equal(new DataView(wav.buffer).getUint32(4, true), wav.length - 8, "the RIFF size covers the LIST chunk");
+    assert.equal(wav.length % 2, 0);
+    assert.equal(wavComment(wav), comment);
+  }
+  const { project } = await madeSong();
+  const options = { recordings: ["melody", "drums"], heard: true };
+  const comment = madeComment(project, options);
+  assert.equal(comment, "Made with Tandem. Who made each part: Melody: Made by you, then changed by the AI chat (a language model). "
+    + "Drums: Written by Tandem's own generator (written rules, no AI model).", "only the parts the mix holds");
+  const zip = await unzipFiles(stemsZip({ parts: { melody: samples, drums: samples }, rate: 8000, midi: midiFile(project),
+    made: madeText(project, options), comment }));
+  for (const [name, bytes] of zip) if (name.endsWith(".wav")) assert.equal(wavComment(bytes), comment, name);
+  assert.match(new TextDecoder().decode(zip.get(MADE_FILE)), /^Melody: Made by you/m);
+  assert.doesNotMatch(new TextDecoder().decode(zip.get(MADE_FILE)), /^Chords/m, "a part the mixer silenced is not in the stems");
+});
+
+test("partMadeLine and madeEntries: a line only for a part someone else had a hand in; recordings by their slot", () => {
+  const p = song({ notes: [N(60, 0)], harmony: [N(48, 0)], made: { notes: ["person"], harmony: ["tandem"] } });
+  assert.equal(partMadeLine(p, "notes"), null);
+  assert.equal(partMadeLine(p, "harmony"), "Chords: Written by Tandem's own generator (written rules, no AI model).");
+  assert.equal(partMadeLine(p, "drums"), null);
+  const names = madeEntries({ ...p, timbre: { instrument: "sax", source: "tuned" } }, { recordings: ["voice", "vocal", "accompaniment", "timbre", "voice2_sung"], voiceFrom: "tuned" })
+    .map(e => `${e.name}: ${e.made}`);
+  assert.deepEqual(names, [
+    "Melody: Made by you.",
+    "Chords: Written by Tandem's own generator (written rules, no AI model).",
+    "Your voice: Your recording, pitch-corrected by Tandem (the WORLD vocoder, no AI model).",
+    "Your voice, separated: Your recording, separated from the music behind it by an AI model (Demucs).",
+    "The music behind your voice: Separated from your recording by an AI model (Demucs).",
+    "Voice as instrument: Your pitch-corrected voice played as a soprano sax by an AI model (RAVE).",
+    "Sung harmony: Your recording, moved onto the harmony voice's notes by Tandem (the WORLD vocoder, no AI model).",
+  ]);
+});
+
+test("a project writes made only once something is recorded", () => {
+  const base = { bpm: 100, instrument: "piano", melody_locked: true, notes: [N(60, 0)], drums: [], harmony: [], harmony_instrument: "piano",
+    voice2: [], voice2_instrument: "piano", mix: {}, layers: [], sections: [], lyrics: "", genre: null, band: null, timbre: null,
+    voice2_sung: null, takes: null, grid: null };
+  assert.equal("made" in projectFromState(base), false);
+  assert.equal("made" in projectFromState({ ...base, made: {} }), false);
+  assert.deepEqual(projectFromState({ ...base, made: { notes: ["person"] } }).made, { notes: ["person"] });
+});
+
+test("the Tandem file carries made.txt when the writer gives it, and opens as before", async () => {
+  const { project } = await madeSong();
+  const { writeBundle, readBundle } = await import("../bundle.js");
+  const original = encodeWav(new Float32Array(441), 44100), made = madeText(project, { recordings: ["original"] });
+  const zip = writeBundle({ name: "Song", project, recordings: { original }, made });
+  const files = await unzipFiles(zip);
+  assert.deepEqual([...files.keys()], ["tandem.json", "project.json", MADE_FILE, "original.wav"]);
+  assert.equal(new TextDecoder().decode(files.get(MADE_FILE)), made);
+  assert.match(made, /^Your voice as recorded: Your recording, as you sang it\.$/m);
+  const back = await readBundle(zip);
+  assert.deepEqual(back.project.made, project.made);
+  assert.deepEqual([...(await unzipFiles(writeBundle({ name: "Song", project, recordings: { original } }))).keys()],
+    ["tandem.json", "project.json", "original.wav"], "without made, the file is as before");
+});

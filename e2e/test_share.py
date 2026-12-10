@@ -11,6 +11,8 @@ import zipfile
 import numpy as np
 from playwright.sync_api import expect
 
+from test_made import icmt
+
 from test_capture import PHONE, open_capture, phone_page, record
 from test_studio import IDB_GET, OPFS_FILES, count, download, import_recording, tone_wav
 from conftest import ALL_CONTROLS, export_gain
@@ -390,6 +392,9 @@ def test_share_the_song_named_after_it_with_or_without_your_voice(studio, tmp_pa
     without, with_voice = shares(page)
     for shared in (without, with_voice):
         assert shared["name"] == "Bus stop.wav" and shared["type"] == "audio/wav" and shared["title"] == "Bus stop"
+        # PROV.1: the shared mix says who made each part, in its ICMT comment.
+        comment = icmt(base64.b64decode(shared["b64"]))
+        assert comment and comment.startswith("Made with Tandem. Who made each part: "), comment
     a, b = (song_samples(base64.b64decode(x["b64"])) for x in (without, with_voice))
     assert np.abs(a).max() > 0.01, "the arrangement is heard"
     # The difference is the take: its first tone (440 Hz) from zero, at the start of the song.

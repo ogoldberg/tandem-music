@@ -736,6 +736,14 @@ def test_steps_module_is_served_and_precached(client):
     assert "from './steps.js'" in run(client("GET","/")).text
     assert "'./steps.js'" in run(client("GET","/sw.js")).text
 
+def test_made_module_is_served_and_precached(client):
+    # PROV.1: the studio imports made.js statically (and through daw.js, notation.js and dawproject.js).
+    js=run(client("GET","/made.js"))
+    assert js.status_code==200 and js.headers["content-type"].startswith("text/javascript")
+    assert "export function trackMade" in js.text
+    assert "from './made.js'" in run(client("GET","/")).text
+    assert "'./made.js'" in run(client("GET","/sw.js")).text
+
 def test_levels_module_is_served_and_precached(client):
     # DYN.1: the studio imports levels.js statically (and through midi.js, daw.js, notation.js and dawproject.js).
     js=run(client("GET","/levels.js"))
@@ -774,6 +782,27 @@ def test_chat_project_mirrors_where_recordings_are_placed():
                 {"layer-abc":[{"from":0,"to":1,"at":i} for i in range(65)]},{"layer-abc":[{"from":0,"to":2,"at":1},{"from":0,"to":2,"at":2}]}):
         with pytest.raises(Exception):
             server.ChatProject(placed=bad)
+
+def test_chat_project_mirrors_who_made_each_part(client, monkeypatch):
+    # PROV.1: made mirrors made.js cleanMade (each maker once, "unknown" only first and never alone); the page sends
+    # it with every chat request, and it never reaches the prompt, which stays as before.
+    assert server.ChatProject().made is None
+    got=server.ChatProject(made={"notes":["person"],"harmony":["tandem","person"],"drums":["unknown","ai"]})
+    assert got.made.harmony==["tandem","person"] and got.made.voice2 is None
+    for bad in ({"notes":[]},{"notes":["unknown"]},{"notes":["ai","unknown"]},{"notes":["ai","ai"]},{"band":["ai"]},{"notes":["model"]}):
+        with pytest.raises(Exception):
+            server.ChatProject(made=bad)
+    monkeypatch.setenv("TANDEM_PROVIDER","openai-compatible")
+    seen=[]
+    async def fake(messages, config=None):
+        seen.append(messages[-1]["content"])
+        return '{"reply":"ok","actions":[]}'
+    monkeypatch.setattr(server,"invoke_llm",fake)
+    project={"bpm":100,"notes":[{"m":60,"t":0,"d":0.5}],"drums":[]}
+    for extra in ({},{"made":{}},{"made":{"notes":["person","ai"]}}):
+        r=run(client("POST","/api/chat",json={"message":"hi","project":{**project,**extra}}))
+        assert r.status_code==200, r.text
+    assert seen[0]==seen[1]==seen[2] and '"made"' not in seen[2]
 
 def test_chat_prompt_leaves_out_where_recordings_play(client, monkeypatch):
     # GROW.3: placed is accepted from the page but never written into the prompt, which stays as before.

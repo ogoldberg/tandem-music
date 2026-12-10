@@ -8,6 +8,8 @@ A project folder holds exactly the files of a Tandem file (bundle.js, MOB.3), un
                   accompaniment.wav when it was separated (SEP.1); band.wav when a band was generated (GEN.2);
                   timbre.wav when the voice was played as an instrument (TIMBRE.1)
                   harmony-voice-sung.wav when the take was sung on the harmony voice (HARM.3)
+    made.txt      who made each part (PROV.1), written beside the project; never read back (the project's
+                  own `made` field is the record)
 
 The page and the local server pass a project as that zip, so the studio reuses bundle.js both ways:
 Save to folder sends the zip it would share, the server unpacks it into the folder the person picks in
@@ -36,6 +38,9 @@ FILES = {"meta": "tandem.json", "project": "project.json", "original": "original
          "voice2_sung": "harmony-voice-sung.wav"}
 RECORDINGS = ("original.wav", "polished.wav", "tuned.wav", "vocal.wav", "accompaniment.wav", "band.wav", "timbre.wav",
               "harmony-voice-sung.wav")
+# PROV.1: who made each part, for people and other apps; the studio writes it with every save and never reads it.
+MADE = "made.txt"
+MAX_MADE = 64 * 1024
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -98,6 +103,8 @@ def _check(files):
         raise ProjectError(f"A project holds at most {MAX_LAYERS} layer recordings.")
     if sum(1 for n in files if TAKE_FILE.match(n)) > MAX_TAKES:
         raise ProjectError(f"A project holds at most {MAX_TAKES} take recordings.")
+    if MADE in files and len(files[MADE]) > MAX_MADE:
+        raise ProjectError(f"{MADE} is too large.")
     return files
 
 
@@ -110,7 +117,7 @@ def files_from_bundle(data):
     with archive:
         infos = archive.infolist()
         for info in infos:
-            if info.filename not in NAMES and not _extra(info.filename):
+            if info.filename not in NAMES and info.filename != MADE and not _extra(info.filename):
                 raise ProjectError(f"A Tandem file holds only {', '.join(sorted(NAMES))}, layer and take recordings, not {info.filename}.")
         if len({i.filename for i in infos}) != len(infos):
             raise ProjectError("The Tandem file names a file twice.")
@@ -180,7 +187,7 @@ def write_folder(folder, files):
     folder = Path(folder)
     files = dict(files)
     files[FILES["meta"]] = _meta(files, folder.name)
-    order = _recordings(files) + [FILES["project"], FILES["meta"]]
+    order = _recordings(files) + ([MADE] if MADE in files else []) + [FILES["project"], FILES["meta"]]
     for name in order:
         tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
         try:
@@ -191,7 +198,7 @@ def write_folder(folder, files):
             os.replace(tmp, folder / name)
         finally:
             tmp.unlink(missing_ok=True)
-    for name in RECORDINGS:
+    for name in (*RECORDINGS, MADE):
         if name not in files:
             (folder / name).unlink(missing_ok=True)
     # A layer or take the project no longer has: its recording goes too. Only plain files named like one.

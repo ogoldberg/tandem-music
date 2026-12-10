@@ -98,7 +98,7 @@ test("the file is a zip of project.xml, metadata.xml and one WAV per recording",
       band: { samples: samples(rate * 3), gain: 0.8, muted: false }, timbre: { samples: new Float32Array(0) } },
   });
   const files = await unzipFiles(zip);
-  assert.deepEqual([...files.keys()], [DAWPROJECT_FILES.project, DAWPROJECT_FILES.metadata, "audio/band.wav", "audio/vocal-polished.wav", "audio/vocal-original.wav", "audio/accompaniment.wav"]);
+  assert.deepEqual([...files.keys()], [DAWPROJECT_FILES.project, DAWPROJECT_FILES.metadata, "audio/band.wav", "audio/vocal-polished.wav", "audio/vocal-original.wav", "audio/accompaniment.wav", "made.txt"]);
   for (const [name, data] of files) if (name.startsWith("audio/")) assert.ok(isWav(data), name);
   // 16-bit mono: 44 header bytes and two bytes a sample.
   assert.equal(files.get("audio/band.wav").length, 44 + rate * 3 * 2);

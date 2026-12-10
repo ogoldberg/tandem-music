@@ -37,6 +37,7 @@ import {openRecordings} from './recordings.js';
 import {createVersionStore} from './versions.js';
 import {createIdeaStore,ideaTitle,formatDuration,storageProblem} from './ideas.js';
 import {writeBundle,toWav,encodeWav,ideaProject,bundleFileName,BUNDLE_TYPE} from './bundle.js';
+import {madeText} from './made.js';
 import {monoSamples} from './recordings.js';
 import {countIn,clickTimes,createTakeCollector,startCapture,takeStart} from './take.js';
 import {takeLatency,saveLatency,latencyText,deviceKeyFor,browserEstimate,measureLatency} from './latency.js';
@@ -210,7 +211,7 @@ async function share(idea,button){
   try{
     const entry=await ideas.get(idea.id),blob=entry&&await recordings.get(entry.audio);
     if(!blob){status('The recording of this idea is no longer on this device.');return}
-    const bytes=writeBundle({name:idea.name,savedAt:idea.savedAt,project:ideaProject(entry),recordings:{original:await toWav(blob,decodeAudio)}});
+    const project=ideaProject(entry),bytes=writeBundle({name:idea.name,savedAt:idea.savedAt,project,recordings:{original:await toWav(blob,decodeAudio)},made:madeText(project,{recordings:['original']})});
     file=new File([bytes],bundleFileName(title),{type:BUNDLE_TYPE});
   }catch(e){status('Could not prepare the idea for sharing: '+e.message);return}
   await send(file,title,button,idea.id,false);
