@@ -25,9 +25,9 @@ export function molinaTruth(name, text, seconds = null) {
     if (columns.length !== 3) continue;
     const [onset, offset, m] = columns.map(Number), duration = offset - onset;
     if (!Number.isFinite(onset) || !Number.isFinite(m) || !Number.isFinite(duration) || duration <= 0) continue;
-    const t = ms(onset), d = ms(duration);
-    sung.push({ m: Math.round(m * 100) / 100, t, d });
-    notes.push({ m: Math.round(m), t, d });
+    // The notes as sung are scored, so they keep the annotation exactly; the key notes are rounded.
+    sung.push({ m, t: onset, d: duration });
+    notes.push({ m: Math.round(m), t: ms(onset), d: ms(duration) });
   }
   const singer = name.startsWith("child") ? "a child singing (Molina et al. 2014)" : "an adult singing (Molina et al. 2014; audio from MTG-QBH)";
   return {
@@ -218,11 +218,13 @@ function writeMolinaClips(folder, out) {
     const wav = join(audio, file);
     const { samples, rate } = readWav(wav);
     const truth = molinaTruth(name, readFileSync(annotation, "utf8"), samples.length / rate);
+    // A take whose annotation has no note in it is left out, by its name: its zero scores would count in the mean.
+    if (!truth.sung.length) { console.error(`${name}: ${annotation} has no note in it, left out`); skipped++; continue; }
     copyFileSync(wav, join(out, id + ".wav"));
     writeFileSync(join(out, id + ".truth.json"), JSON.stringify(truth));
     kept++;
   }
-  console.log(`${kept} sung takes from Molina et al. (${skipped} left out: no ground truth)`);
+  console.log(`${kept} sung takes from Molina et al. (${skipped} left out: no ground truth, or none with a note)`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

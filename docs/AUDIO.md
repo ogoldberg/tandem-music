@@ -56,7 +56,7 @@ What these numbers do not show: the real takes are one trained singer singing wo
 ### Untrained voices (HUM.5)
 The benchmark also reads Molina, Barbancho, Tardón and Barbancho's singing transcription set ("Evaluation framework for automatic singing transcription", ISMIR 2014): 38 takes of children and adults without vocal training, singing and humming, with each note's onset, offset and fractional pitch annotated by hand. The set is not in this repository. Its terms allow only non-commercial use with no redistribution or modification (docs/ROADMAP.md, HUM.5), and the person running the benchmark downloads it (`tools/hum-bench/README.md`). The first 9 child, 8 adult male and 7 adult female takes are `molina-dev` (24 takes). The other 14 are `molina-test`, held out until a change for these voices is measured, and read once then. HUM.5 changes nothing in Tandem; these numbers are Transcribe's baseline on untrained voices. The report also adds the paper's three errors in one dimension (§3.2.4): a note right in everything but its onset (OBOn), its pitch (OBP) or its end (OBOff), counted per 100 true notes after the fully right notes are taken out.
 
-Measured on 2026-12-10 on `molina-dev` only (`molina-test` not read), beside `csd-dev` on the same code:
+Measured on 2026-12-10 on `molina-dev` only (`molina-test` not read), beside `csd-dev` on the same code. The notes are scored as annotated (pitch, onset and offset unrounded; the key is read from the notes rounded to semitones), and a take whose annotation holds no note is left out by name at import and refused by name when scored; measured again after that change, every `molina-dev` take scored the same:
 
 | | `molina-dev`, 24 untrained takes | `csd-dev`, 34 trained takes |
 |---|---|---|

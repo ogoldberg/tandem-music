@@ -66,6 +66,13 @@ function written(notes, bpm) {
   return writtenNotes(partMeasures(fromBarLine({ ...q, bpm }).project.notes, bpm));
 }
 
+// A truth with no note would score zero and count in every mean: refused by the clip's name.
+export function checkTruth(name) {
+  const truth = JSON.parse(readFileSync(join(clipsDir, name + ".truth.json"), "utf8"));
+  const sung = truth.sung || truth.notes;
+  if (!Array.isArray(sung) || !sung.length) throw Error(`${name}: the truth has no note in it; make the clips again`);
+}
+
 export function scoreClip(name) {
   const truthText = readFileSync(join(clipsDir, name + ".truth.json"));
   const truth = JSON.parse(truthText.toString("utf8"));
@@ -148,7 +155,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const names = chosen.filter(ready);
   const rows = [], broken = [];
-  for (const n of names) { try { loadModel(n); } catch (e) { broken.push(e.message); } }
+  for (const n of names) { try { checkTruth(n); loadModel(n); } catch (e) { broken.push(e.message); } }
   if (broken.length) { console.error(broken.join("\n")); process.exit(1); }
   for (const n of names) rows.push(scoreClip(n));
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }

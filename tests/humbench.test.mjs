@@ -7,19 +7,24 @@ const { matching, noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes
 const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const note = (m, t, d = 0.4) => ({ m, t, d });
 
-test("Molina ground truth keeps fractional sung pitches and rounds times and key notes", async () => {
+test("Molina ground truth keeps the sung notes as annotated and rounds the key notes", async () => {
   const { molinaTruth } = await import("../tools/hum-bench/clips.mjs");
   const truth = molinaTruth("child3", [
     "  0.1424   0.3882  57.184", "0.61\t0.9417\t61.717", "1.453 1.512 64.5", "2.00 2.101 62.498",
     "", "bad line", "2.1 2.2 Infinity", "2.3 2.3 60", "2.5 2.4 60", "3 4 60 extra",
   ].join("\r\n"), 3.1234);
   assert.deepEqual(truth, {
-    sung: [note(57.18, 0.142, 0.246), note(61.72, 0.61, 0.332), note(64.5, 1.453, 0.059), note(62.5, 2, 0.101)],
+    sung: [note(57.184, 0.1424, 0.3882 - 0.1424), note(61.717, 0.61, 0.9417 - 0.61), note(64.5, 1.453, 1.512 - 1.453), note(62.498, 2, 2.101 - 2)],
     notes: [note(57, 0.142, 0.246), note(62, 0.61, 0.332), note(65, 1.453, 0.059), note(62, 2, 0.101)],
     score: null, bpm: null, origin: null, key: null, timed: false, seconds: 3.123, set: "molina-dev",
     about: "child3, a child singing (Molina et al. 2014)",
   });
   assert.equal(molinaTruth("amale2", "", 0).about, "amale2, an adult singing (Molina et al. 2014; audio from MTG-QBH)");
+  // 62.498 is just inside half a semitone of 62, so a guess of 63 is a wrong pitch, not a match on the boundary.
+  const { noteScores, molinaErrors } = scoring;
+  const sung = molinaTruth("child3", "2.00 2.101 62.498").sung, guess = [{ m: 63, t: 2, d: 0.101 }];
+  assert.equal(noteScores(sung, guess).conp.f, 0);
+  assert.deepEqual(molinaErrors(sung, guess), { OBOn: 0, OBP: 100, OBOff: 0 });
 });
 
 test("Molina holds out the later takes in each singer group", async () => {
@@ -35,6 +40,8 @@ test("Molina errors count a single bad dimension and match each guess once per k
   assert.deepEqual(molinaErrors(truth, guess), { OBOn: 25, OBP: 25, OBOff: 25 });
   assert.deepEqual(molinaErrors([truth[0], truth[0]], [guess[0]]), { OBOn: 50, OBP: 0, OBOff: 0 });
   assert.deepEqual(molinaErrors([truth[3]], [guess[3], note(68, 3)]), { OBOn: 0, OBP: 0, OBOff: 0 });
+  // A guess already matched in every dimension is not matched again: the second true note has no guess left.
+  assert.deepEqual(molinaErrors([note(60, 0), note(60, 0.1, 0.3)], [note(60, 0)]), { OBOn: 0, OBP: 0, OBOff: 0 });
 });
 
 test("matching finds the largest pairing, not the first one that fits", () => {
@@ -243,6 +250,39 @@ test("the summary excludes absent references and preserves the existing metrics"
       }
       assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 0, OBP: 0, OBOff: 0 });
     });
+  });
+
+  test("the benchmark counts Molina errors over every true note of the set, as printed and saved", () => {
+    // The model output is one note, MIDI 60 from 0 to 0.499 s.
+    const frames = 100, data = new Float32Array(frames * 440);
+    for (let i = 0; i < 43; i++) { data[i * 264 + 118] = 0.9; data[frames * 264 + i * 88 + 39] = 0.8; }
+    const sung = notes => ({ bpm: null, score: null, notes, sung: notes });
+    const clips = [
+      // One true note a semitone off: OBP 100 for the take.
+      ["one", "molina-dev", true, { frames, data }, sung([{ m: 61, t: 0, d: 0.5 }])],
+      // Three true notes, the first starting 100 ms late: OBOn 33.3 for the take.
+      ["three", "molina-dev", true, { frames, data }, sung([{ m: 60, t: 0.1, d: 0.4 }, { m: 65, t: 2, d: 0.3 }, { m: 67, t: 3, d: 0.3 }])],
+    ];
+    inFolder(clips, (bench, out) => {
+      const r = bench("--sets", "molina-", "--save", "check");
+      assert.equal(r.status, 0, r.stderr);
+      // Two errors in four true notes, not the mean of the takes' rates (OBOn 16.7, OBP 50).
+      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-dev\s+OBOn 25  OBP 25  OBOff 0\n/);
+      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-\*\s+OBOn 25  OBP 25  OBOff 0/);
+      const saved = JSON.parse(readFileSync(join(out, "results", "check.json"), "utf8"));
+      const rows = Object.fromEntries(saved.rows.map(row => [row.name, row]));
+      assert.deepEqual(rows.one.molinaErrors, { OBOn: 0, OBP: 100, OBOff: 0 });
+      assert.deepEqual(rows.three.molinaErrors, { OBOn: 100 / 3, OBP: 0, OBOff: 0 });
+      assert.deepEqual(saved.molinaErrors["molina-dev"], { OBOn: 25, OBP: 25, OBOff: 0 });
+      assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 25, OBP: 25, OBOff: 0 });
+    });
+  });
+
+  test("the benchmark refuses a truth with no note in it, by the clip's name", () => {
+    const r = run([["fine", "molina-dev"], ["empty", "molina-dev", true, SILENT, { notes: [], sung: [], bpm: null, score: null }]], ["--sets", "molina-"]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /^empty: the truth has no note in it/m);
+    assert.doesNotMatch(r.stdout, /molina-/);
   });
 
   test("the benchmark refuses a model output shorter than its frames, by the clip's name", () => {
