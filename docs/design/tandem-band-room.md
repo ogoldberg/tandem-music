@@ -1,6 +1,6 @@
 # Design: the band room — a long conversation in words and sounds
 
-Status: proposal, 2026-12-07 (operator idea of the same day). Nothing here is built. ROADMAP section 9g holds the tasks.
+Status: proposal, 2026-12-07 (operator idea of the same day; Tandem playing clips and asking about them added 2026-12-10). Nothing here is built. ROADMAP section 9g holds the tasks.
 
 ## The idea
 When musicians make a song together in a room, almost nothing is written down. They talk ("the bridge should lift"), they sing the line they mean ("it goes da, da-da, DUM"), they beatbox the groove, they play two bars on an instrument as an example, they point ("that bit after the second chorus"), they react to what they just heard ("less busy", "yes, that, but softer"), and they go back ("what we had before lunch was better"). It goes on for hours, and the song is what is left when it ends.
@@ -17,6 +17,7 @@ Tandem's chat today is a request box: one typed request, one reply, one edit. Th
 | "Or like this?": two ways, side by side | One reply, one result | The reply can offer two or three ways to compare |
 | Short reactions: "more", "less busy", "not that" | Each request stands alone | A reaction is about the last proposal, and what was kept or turned down is remembered |
 | "Do you mean faster, or busier?" | The model must guess | Tandem can ask back, with choices to tap or hear |
+| "Listen to this bit, what do you think?", then a sung or spoken answer, and back again | The model can only describe music in words | Tandem can play a clip into the chat and ask about it; the person answers in words or with a sound, and the clip and its answers are one thread |
 | Hands on the instrument, talking | Typing | Talk and listen while the song goes round |
 
 ## Principles that stay
@@ -55,11 +56,22 @@ A reply may be a question with two to four choices instead of actions ("Faster, 
 ### 7. Talk and listen (JAM.7; extends CHAT.3, SPEECH.1)
 Hold to talk: speech is turned into text on the device, and a hum inside the same recording is told apart from the words, so "the bass should go like, dum dum da-dum" is one message. Replies can be spoken (the browser's speech synthesis), and with the song looping the exchange is hands-free: talk, hear the proposal over the loop, say "keep it" or "not that".
 
+### 9. Tandem plays it to you, and asks (JAM.9, JAM.10; operator, 2026-12-10)
+"The user should be able to share bits of audio with the AI as if building together, but the AI should be able to do the same: 'What do you think about this hook?', and then it plays it. Then the user can give feedback either as text or as another audio clip, and they can go back and forth."
+
+A reply can carry a clip: a stretch of the song as it is (`listen {from, to, parts}` in bars, nothing changed: "the hook, bars 5 to 6, melody only"), or an idea of the model's own that is not in the song (notes or hits it writes, the shape of a JAM.2 proposal). The clip is a bubble in the chat with Play, its bars named and its stretch lit on the Timeline. The model never makes sound itself: Tandem renders the clip on the device from the song or the notes, with the studio's own instruments (`renderParts`, `playback({src})`), and in the Mac app an idea can also be played by the band (GEN.2/MRT.1) when the person asks for that. A clip that is an idea has Keep it and Not that, like any proposal; a clip of the song as it is has nothing to keep.
+
+The person answers the clip itself: Reply on the bubble opens the chat box tied to it, and the answer can be typed, spoken (JAM.7) or a sound (JAM.4: a hum, a beat, a played phrase, read into notes on the device). The request carries which clip is answered (JAM.3's `where` holds its bars), so "the second note should go up" means that clip's second note. The model can answer with another clip, and so on: the clip, the answers and the clips that follow are one thread, kept with the conversation (JAM.1), so going back to "the version before" means a clip in the thread.
+
+**Is this what you mean?** (operator, 2026-12-10: "AI should also be able to take an idea from the user and say is this what you mean? And then the user can hear it and respond and they can build together symbiotically.") Before an idea goes into the song, Tandem plays back what it understood: a hummed line as the notes it read, on the instrument the person asked for and over the song at that place; "a sparse piano under the verse" as the notes the model wrote. It is a clip in the thread with "Is this what you mean?" and three answers: Yes (it becomes the proposal, Keep it as before), Not quite (answer in words or another sound; the next clip is the correction, so the idea is shaped by ear in turns), and Hear mine (plays the person's own example beside it, so the two can be compared). Nothing changes in the song until Keep it. This is the default for an idea given by sound; a typed request that only reshapes the song goes straight to a JAM.2 proposal.
+
+Tandem may also start a thread itself (JAM.10), at a natural pause, never while recording or playing: after a take is kept, after a proposal is kept, or when CRAFT.1 finds a hook ("This sounds like your hook, bars 5 to 6, and it comes back three times. Does it feel finished?"). At most one at a pause, never two unanswered, and a setting turns it off. With no model connected, the craft readings (section 9i) can still start a thread in their own fixed words, with their clip.
+
 ### 8. Proving it works over a long session (JAM.8)
 `tools/chat-eval` scores single requests today. Long conversations need scripted sessions: twenty to forty turns with examples, reactions and call-backs ("go back to the first bass line"), scored on the song at the end, on whether the notes held what was decided, and on request size staying under the cap throughout.
 
 ## Order
-JAM.1 and JAM.2 first: they turn the request box into a conversation and need nothing but a connected model. JAM.3 next (small, and it makes every later piece better). JAM.4 is the heart of the idea and builds on CHAT.1/CHAT.2. JAM.5 and JAM.6 are reply shapes on top of JAM.2. JAM.7 waits for on-device speech (SPEECH.1). JAM.8 grows alongside each.
+JAM.1 and JAM.2 first: they turn the request box into a conversation and need nothing but a connected model. JAM.3 next (small, and it makes every later piece better). JAM.4 is the heart of the idea and builds on CHAT.1/CHAT.2. JAM.5 and JAM.6 are reply shapes on top of JAM.2. JAM.7 waits for on-device speech (SPEECH.1). JAM.9 comes after JAM.2 and JAM.3 (a clip is a proposal or a stretch of the song, pointed at); answering with a sound needs JAM.4. JAM.10 comes after JAM.9. JAM.8 grows alongside each.
 
 MOOD.2 (done: the chat action `set_feel`, and the feeling last made sent with each request on a `Feel:` line, ADR-019) is the first piece of this: a follow-up such as "darker" already shapes the last feeling. It fits in at JAM.2, where "make the bridge feel more hopeful" becomes a proposal to hear, and the `Feel:` line is a small case of JAM.1's session notes.
 
@@ -71,4 +83,4 @@ No hosted model is configured (AI.1, AI.2b are the operator's), so today this ca
 2. **Proposals by default?** Recommended: yes (Hear it, then Keep it), with a setting for today's apply-then-Undo.
 3. **Where the conversation lives.** Recommended: with the song on the device and in its files, never on a server (ADR-006, ADR-011).
 4. **How much the notes may hold, and whether the person sees them.** Recommended: 12 short lines, always visible and editable.
-5. **Task names.** JAM.1 to JAM.8 here; CHAT.1 to CHAT.3 stay as they are and JAM.4 and JAM.7 build on them.
+5. **Task names.** JAM.1 to JAM.10 here; CHAT.1 to CHAT.3 stay as they are and JAM.4 and JAM.7 build on them.
