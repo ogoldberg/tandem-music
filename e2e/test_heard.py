@@ -72,7 +72,7 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
       window.heardBuffers = [];
       const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (...args) {
-        if (this.buffer) window.heardBuffers.push(this.buffer);
+        if (this.buffer) window.heardBuffers.push({buffer: this.buffer, offset: args[1] ?? 0, duration: args[2] ?? null});
         return start.apply(this, args);
       };
     }""")
@@ -85,21 +85,24 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
     assert len(sources) == 1 and sources[0]["frames"] > 0, sources
     assert abs(sources[0]["from"] - start) < 0.002, sources
     assert abs(sources[0]["from"] + sources[0]["dur"] - end) < 0.002, sources
-    # The buffer played is the transcribed take's own samples, not the polished copy's.
+    # The buffer played is the transcribed take's own samples, not the polished copy's, and the source
+    # that plays it starts at the mark's start in the take and lasts the mark's length.
     match = page.evaluate("""async (b64) => {
       const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
-      let best = Infinity;
-      for (const buf of window.heardBuffers) {
+      let best = {worst: Infinity};
+      for (const {buffer: buf, offset, duration} of window.heardBuffers) {
         if (Math.abs(buf.duration - 3) > 0.01) continue;
         const want = (await new OfflineAudioContext(1, 1, buf.sampleRate).decodeAudioData(bytes.slice(0))).getChannelData(0);
         const got = buf.getChannelData(0);
         let worst = 0;
         for (let i = 0; i < Math.min(got.length, want.length); i += 7) worst = Math.max(worst, Math.abs(got[i] - want[i]));
-        best = Math.min(best, worst);
+        if (worst < best.worst) best = {worst, offset, duration};
       }
       return best;
     }""", base64.b64encode(wav.read_bytes()).decode())
-    assert match < 1e-3, match
+    assert match["worst"] < 1e-3, match
+    assert abs(match["offset"] - start) < 0.002, match
+    assert match["duration"] is not None and abs(match["duration"] - (end - start)) < 0.002, match
     times = page.evaluate("window.heardTimes")
     assert start - 0.02 <= times[0] <= start + 0.12
     assert end - 0.12 <= max(times) <= end + 0.02

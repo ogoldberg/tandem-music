@@ -119,10 +119,30 @@ function settled(runs, o) {
     const third = Math.max(1, Math.floor((end - start) / 3));
     return Math.abs(centre(run.slice(start, start + third)) - centre(run.slice(end - third, end))) <= o.settleDrift;
   };
+  // The hold's last settle seconds or more, grown back while settled, unless they never settled.
+  const tail = run => {
+    const end = run.length, to = run[end - 1].to;
+    let start = end - 1;
+    while (start > 0 && to - run[start].from < o.settle - EPS) start--;
+    if (to - run[start].from < o.settle - EPS || !stable(run, start, end)) return null;
+    while (start > 0 && stable(run, start - 1, end)) start--;
+    return run.slice(start);
+  };
+  // An ending shorter than the smoothing can reach is kept when its pitch lies outside the range
+  // the rest of the hold covered; a vibrato swing stays inside it.
+  const withEnding = (run, chosen) => {
+    const last = tail(run);
+    if (!last || last.length >= chosen.length) return chosen;
+    const before = run.slice(0, run.length - last.length).map(f => f.m).sort((a, b) => a - b);
+    if (!before.length) return chosen;
+    const low = before[Math.floor(0.1 * (before.length - 1))], high = before[Math.ceil(0.9 * (before.length - 1))];
+    const pitch = centre(last);
+    return pitch < low - o.settleDrift / 2 || pitch > high + o.settleDrift / 2 ? last : chosen;
+  };
   for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
     const ending = settledEnding(run, o);
-    if (ending) return ending;
-    if (stable(run, 0, run.length)) return run;
+    if (ending) return withEnding(run, ending);
+    if (stable(run, 0, run.length)) return withEnding(run, run);
     // The full hold can drift between steady pitches. Look back for the latest settled window.
     let start = run.length - 1;
     for (let end = run.length; end > 0; end--) {

@@ -47,6 +47,26 @@ test("reports a settled sharp ending on the note sungNotes writes from the line"
   assert.deepEqual(heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
 });
 
+test("reports a settled sharp ending of 100 to 125 ms at the model's frame rate", () => {
+  const t = Array.from({ length: Math.floor(1.5 / frameTime(1)) }, (_, i) => frameTime(i));
+  for (const ending of [0.10, 0.116, 0.125]) {
+    const from = t.at(-1) + frameTime(1) - ending - 1e-9;
+    const marks = heardMarks([note(60, 0, 1.5)], { t, m: t.map(v => v < from ? 60 : 60.62) });
+    assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]], `ending ${ending}`);
+    const flat = heardMarks([note(60, 0, 1.5)], { t, m: t.map(v => v < from ? 60 : 59.38) });
+    assert.deepEqual(flat.map(({ kind, cents }) => [kind, cents]), [["flat", -62]], `flat ending ${ending}`);
+  }
+});
+
+test("vibrato around a sharp pitch reads as that pitch, whatever its rate, phase and length", () => {
+  for (const hz of [4.5, 5, 5.5, 6, 6.5, 7]) for (let phase = 0; phase < 1; phase += 0.125) for (const d of [0.6, 1, 1.5]) {
+    const t = Array.from({ length: Math.floor(d / frameTime(1)) }, (_, i) => frameTime(i));
+    const m = t.map(v => 60.72 + 0.4 * Math.sin(2 * Math.PI * (hz * v + phase)));
+    const [mark] = heardMarks([note(60, 0, d)], { t, m });
+    assert.ok(mark && Math.abs(mark.cents - 72) <= 15, `${hz} Hz, phase ${phase}, ${d} s: ${mark?.cents}`);
+  }
+});
+
 test("a note that starts sharp and settles in tune matches", () => {
   assert.deepEqual(heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.5 ? 60.62 : 60)), []);
 });
