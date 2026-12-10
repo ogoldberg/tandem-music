@@ -3,6 +3,8 @@ import { frameTime, median, noteName } from "./contour.js";
 
 // Ignore the first attack seconds of a written note. A settled pitch needs settle seconds within
 // settleSpan semitones, with at most settleDrift semitones of travel between its outer thirds.
+// A hold's settled ending is where its pitch, median-smoothed over smooth seconds (longer than a
+// vibrato cycle), stays within settleDrift semitones of its last smoothed value.
 // Report a difference over pitchCents (or "well above/below" over largeCents).
 // Outside all written notes, a hold needs hold seconds within holdSpan semitones. An unsung
 // note has voice over less than voicedShare of its duration, including its attack.
@@ -12,7 +14,7 @@ import { frameTime, median, noteName } from "./contour.js";
 // A frame normally lasts until the next (~11.6 ms). Never bridge silence or a gap over frameGap.
 export const HEARD_OPTIONS = Object.freeze({
   attack: 0.08, settle: 0.10, settleSpan: 1, settleDrift: 0.25, pitchCents: 50, largeCents: 100,
-  hold: 0.25, holdSpan: 1, voicedShare: 0.30,
+  smooth: 0.25, hold: 0.25, holdSpan: 1, voicedShare: 0.30,
   join: 0.06, slideEnd: 0.75, slideStep: 0.65, slideBack: 0.75, frameGap: 0.03,
 });
 const FRAME = frameTime(1);
@@ -95,12 +97,31 @@ function* holds(runs, duration, span) {
   }
 }
 
+// The outer thirds of a whole hold can agree while it ends on a different settled pitch.
+function settledEnding(run, o) {
+  const half = o.smooth / 2, end = run.at(-1).to;
+  const smoothed = i => {
+    const t = (run[i].from + run[i].to) / 2;
+    return centre(run.filter(f => f.to > t - half && f.from < t + half));
+  };
+  let last = run.length - 1;
+  while (last >= 0 && (run[last].from + run[last].to) / 2 > end - half) last--;
+  if (last < 0 || (run[last].from + run[last].to) / 2 - half < run[0].from) return null;
+  const pitch = smoothed(last);
+  let start = last;
+  while (start > 0 && Math.abs(smoothed(start - 1) - pitch) <= o.settleDrift) start--;
+  if (end - run[start].from < o.settle - EPS) return null;
+  return run.slice(start);
+}
+
 function settled(runs, o) {
   const stable = (run, start, end) => {
     const third = Math.max(1, Math.floor((end - start) / 3));
     return Math.abs(centre(run.slice(start, start + third)) - centre(run.slice(end - third, end))) <= o.settleDrift;
   };
   for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
+    const ending = settledEnding(run, o);
+    if (ending) return ending;
     if (stable(run, 0, run.length)) return run;
     // The full hold can drift between steady pitches. Look back for the latest settled window.
     let start = run.length - 1;

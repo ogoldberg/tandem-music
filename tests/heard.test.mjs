@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { heardMarks, heardSegments, placeHeardLine } from "../heard.js";
+import { frameTime, sungNotes } from "../contour.js";
 
 const note = (m, t = 0, d = 0.6) => ({ m, t, d });
 function line(end, pitch) {
@@ -31,6 +32,23 @@ test("reports a sustained sharp pitch after an in-tune start", () => {
 test("reports a sustained flat pitch after an in-tune start", () => {
   const marks = heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.7 ? 60 : 59.30));
   assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["flat", -70]]);
+});
+
+test("reports a settled sharp ending shorter than half the note's last third", () => {
+  const marks = heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 1.32 ? 60 : 60.62));
+  assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
+});
+
+test("reports a settled sharp ending on the note sungNotes writes from the line", () => {
+  const t = Array.from({ length: Math.floor(1.5 / frameTime(1)) }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => v < 1.32 ? 60 : 60.62) };
+  const notes = sungNotes(pitch, () => 1);
+  assert.equal(notes.length, 1);
+  assert.deepEqual(heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
+});
+
+test("a note that starts sharp and settles in tune matches", () => {
+  assert.deepEqual(heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.5 ? 60.62 : 60)), []);
 });
 
 test("calls a large flat discrepancy well below the written note", () => {
