@@ -23,6 +23,16 @@ test("a sharp hold can have vibrato", () => {
   assert.ok(Math.abs(mark.cents - 72) < 10);
 });
 
+test("reports a sustained sharp pitch after an in-tune start", () => {
+  const marks = heardMarks([note(60, 0, 1)], line(1, t => t < 0.6 ? 60 : 60.62));
+  assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
+});
+
+test("reports a sustained flat pitch after an in-tune start", () => {
+  const marks = heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.7 ? 60 : 59.30));
+  assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["flat", -70]]);
+});
+
 test("calls a large flat discrepancy well below the written note", () => {
   const [mark] = heardMarks([note(60)], line(0.6, () => 58.8));
   assert.equal(mark.kind, "flat");

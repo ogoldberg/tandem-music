@@ -96,12 +96,23 @@ function* holds(runs, duration, span) {
 }
 
 function settled(runs, o) {
-  let last = null;
-  for (const run of holds(runs, o.settle, o.settleSpan)) {
-    const third = Math.max(1, Math.floor(run.length / 3));
-    if (Math.abs(centre(run.slice(0, third)) - centre(run.slice(-third))) <= o.settleDrift) last = run;
+  const stable = (run, start, end) => {
+    const third = Math.max(1, Math.floor((end - start) / 3));
+    return Math.abs(centre(run.slice(start, start + third)) - centre(run.slice(end - third, end))) <= o.settleDrift;
+  };
+  for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
+    if (stable(run, 0, run.length)) return run;
+    // The full hold can drift between steady pitches. Look back for the latest settled window.
+    let start = run.length - 1;
+    for (let end = run.length; end > 0; end--) {
+      start = Math.min(start, end - 1);
+      const to = run[end - 1].to;
+      while (start > 0 && to - run[start].from < o.settle - EPS) start--;
+      if (to - run[start].from < o.settle - EPS) break;
+      if (stable(run, start, end)) return run.slice(start, end);
+    }
   }
-  return last;
+  return null;
 }
 
 function slid(a, b, runs, o) {

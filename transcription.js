@@ -86,7 +86,8 @@ export async function transcribeWithBasicPitch(audioBuffer, progress = () => {},
 /** The melody from Basic Pitch's outputs for a recording `duration` seconds long: `contours` (one row of pitch
  * salience per frame) and `frames` (one row of note activation per frame). Pure, so the hum benchmark
  * (tools/hum-bench) scores exactly what Transcribe writes. With withLine, also return the
- * take-relative pitch line as { notes, line: { t, m } }, with times through maxSeconds.
+ * take-relative pitch line as { notes, line: { t, m } }, clipped to maxSeconds and,
+ * if maxNotes cuts the melody, to the end of the last kept note.
  */
 export function melodyFromModel({ contours, frames, onsets = null }, duration, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, sung = {}, tuning = {}, withLine = false } = {}) {
   const heard = pitchContour(contours, { duration, threshold: MELODY_SALIENCE, lowest: MIN_MIDI, subharmonics: true });
@@ -123,7 +124,9 @@ export function melodyFromModel({ contours, frames, onsets = null }, duration, {
   }
   const limited = Number.isFinite(maxNotes) ? notes.slice(0, maxNotes) : notes;
   if (!withLine) return limited;
-  const pastEnd = line.t.findIndex(t => t > end);
+  const last = limited.at(-1);
+  const lineEnd = limited.length < notes.length ? Math.min(end, last ? last.t + last.d : -Infinity) : end;
+  const pastEnd = line.t.findIndex(t => t > lineEnd);
   return { notes: limited, line: pastEnd < 0 ? line : { t: line.t.slice(0, pastEnd), m: line.m.slice(0, pastEnd) } };
 }
 
