@@ -165,3 +165,16 @@ test("GROW.5: Make every Verse like this one carries the recordings' clips with 
   const voiceOnly = matchSections({ ...p, notes: [{ m: 62, t: 0, d: 1 }, { m: 62, t: 8, d: 1 }] }, 2, { lengths: { voice: 12 } });
   assert.deepEqual(voiceOnly.changed, [0]);
 });
+
+// GROW.6a: a new part opens a gap in the song.
+test("insertClips opens a gap: what plays from the point on plays later, a clip across it splits", async () => {
+  const { insertClips } = await import("../placement.js");
+  // One clip, 0..10 of the recording from 0 in the song: a 4 s gap at 6 s.
+  assert.deepEqual(insertClips([{ from: 0, to: 10, at: 0 }], 6, 4), [{ from: 0, to: 6, at: 0 }, { from: 6, to: 10, at: 10 }]);
+  // A clip ending at the point stays where it is.
+  assert.deepEqual(insertClips([{ from: 0, to: 6, at: 0 }], 6, 4), [{ from: 0, to: 6, at: 0 }]);
+  // A clip after it moves whole.
+  assert.deepEqual(insertClips([{ from: 0, to: 2, at: 7 }], 6, 4), [{ from: 0, to: 2, at: 11 }]);
+  assert.throws(() => insertClips([{ from: 0, to: 10, at: 0 }], 6, 0), /gap/);
+  assert.throws(() => insertClips([{ from: 0, to: 10, at: 590 }], 6, 20), /600/);
+});

@@ -378,3 +378,122 @@ test("a muted take's silent tail past the bar line does not make the block the t
     assert.throws(() => proposeShapes(p, { idea, key: KEY, lengths: { voice: seconds }, heard: {} }), /before the first bar/, String(seconds));
   }
 });
+
+// GROW.6a: Add a new part. 120 bpm: a bar is 2 s. A two-bar Verse (0..4) with a melody, chords, a beat in each bar (a
+// different hi-hat in bar 2, so the bar before the new part is the one carried on) and a recording placed whole.
+import { addPart, newPartName, PART_BARS } from "../shape.js";
+const verse = (extra = {}) => ({
+  bpm: 120, grid: { origin: 0 },
+  notes: [{ m: 60, t: 0, d: 1 }, { m: 62, t: 2, d: 1 }, { m: 64, t: 3, d: 1.5 }],
+  harmony: [{ m: 48, t: 0, d: 2 }, { m: 52, t: 0, d: 2 }, { m: 43, t: 2, d: 2 }],
+  voice2: [],
+  drums: [{ k: "kick", t: 0 }, { k: "snare", t: 1 }, { k: "kick", t: 2 }, { k: "hat", t: 2.5, v: 0.6 }, { k: "snare", t: 3 }, { k: "hat", t: 3.73 }],
+  sections: [{ name: "Verse", from: 0, to: 4 }],
+  ...extra,
+});
+
+test("a new part is an empty block of whole bars after the chosen one, with the bar before's beat carried on", () => {
+  const r = addPart(verse(), 0, { bars: 4 });
+  assert.deepEqual(r.sections, [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 12 }]);
+  assert.equal(r.index, 1);
+  // The melody and the chords are not written into it: an empty block is never filled with notes nobody sang.
+  assert.deepEqual(r.notes.filter(n => n.t >= 4), []);
+  // The tune's last note was held past 4 s: it stops at the block's start.
+  assert.deepEqual(r.notes.at(-1), { m: 64, t: 3, d: 1 });
+  assert.deepEqual(r.harmony, verse().harmony);
+  // Bar 2's hits (2.5 hat with its level, the off-step 3.73 hat too) in each of the four new bars.
+  const bar2 = [{ k: "kick", t: 0 }, { k: "hat", t: 0.5, v: 0.6 }, { k: "snare", t: 1 }, { k: "hat", t: 1.73 }];
+  for (let b = 0; b < 4; b++) {
+    const start = 4 + 2 * b, got = r.drums.filter(h => h.t >= start - 1e-6 && h.t < start + 2 - 1e-6).map(h => ({ ...h, t: Math.round((h.t - start) * 1000) / 1000 }));
+    assert.deepEqual(got, bar2, "bar " + b);
+  }
+  assert.equal(r.beat, true);
+  assert.equal(r.chords, 0);
+  assert.deepEqual(r.grid, { origin: 0 });
+});
+
+test("what came after the chosen block moves later by the new part, recordings with it", () => {
+  const p = verse({
+    notes: [{ m: 60, t: 0, d: 1 }, { m: 67, t: 4, d: 1 }],
+    sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Verse", from: 4, to: 8 }],
+  });
+  const r = addPart(p, 0, { bars: 4, lengths: { voice: 8 } });
+  assert.deepEqual(r.sections.map(s => [s.name, s.from, s.to]), [["Verse", 0, 4], ["Chorus", 4, 12], ["Verse", 12, 16]]);
+  assert.deepEqual(r.notes, [{ m: 60, t: 0, d: 1 }, { m: 67, t: 12, d: 1 }]);
+  // The voice played whole from zero; now its second half plays after the new part, which is silent.
+  assert.deepEqual(r.placed, { voice: [{ from: 0, to: 4, at: 0 }, { from: 4, to: 8, at: 12 }] });
+});
+
+test("the chords of another block can be copied in, round again to fill the new part", () => {
+  const r = addPart(verse(), 0, { bars: 4, chordsFrom: 0 });
+  // The Verse's 4 s of chords twice over the 8 s part.
+  const inPart = r.harmony.filter(n => n.t >= 4).map(n => [n.m, n.t, n.d]);
+  assert.deepEqual(inPart, [[48, 4, 2], [52, 4, 2], [43, 6, 2], [48, 8, 2], [52, 8, 2], [43, 10, 2]]);
+  assert.equal(r.chords, 6);
+  // From a block longer than the part, the chords are cut at the part's end.
+  const long = addPart(verse({ harmony: [{ m: 48, t: 0, d: 20 }], sections: [{ name: "Verse", from: 0, to: 20 }] }), 0, { bars: 4, chordsFrom: 0 });
+  assert.deepEqual(long.harmony.filter(n => n.t >= 20), [{ m: 48, t: 20, d: 8 }]);
+  // A block with no chords is said, not filled with nothing.
+  assert.throws(() => addPart(verse({ harmony: [] }), 0, { bars: 4, chordsFrom: 0 }), /no chords/);
+});
+
+test("the chords are copied from where the block was, a block after the new part included", () => {
+  const p = verse({
+    harmony: [{ m: 48, t: 0, d: 2 }, { m: 50, t: 4, d: 4 }],
+    sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 8 }],
+  });
+  const r = addPart(p, 0, { bars: 4, chordsFrom: 1 });
+  assert.equal(r.sections[1].name, "Bridge");
+  // The Chorus's chord at 4 s is now at 12 s, and its copy fills the new part from 4 s, twice.
+  assert.deepEqual(r.harmony.map(n => [n.m, n.t, n.d]), [[48, 0, 2], [50, 4, 4], [50, 8, 4], [50, 12, 4]]);
+});
+
+test("with no beat in the bar before, the new part has none, and the menu's lengths are 4 and 8 bars", () => {
+  const r = addPart(verse({ drums: [] }), 0, { bars: 8 });
+  assert.deepEqual(r.drums, []);
+  assert.equal(r.beat, false);
+  assert.equal(r.sections[1].to, 20);
+  assert.deepEqual(PART_BARS, [4, 8]);
+  assert.throws(() => addPart(verse(), 0, { bars: 3 }), /4 or 8 bars/);
+});
+
+test("a new part's name is the first of Chorus, Bridge and Verse the song does not have", () => {
+  assert.equal(newPartName([{ name: "Verse" }]), "Chorus");
+  assert.equal(newPartName([{ name: "Verse" }, { name: "Chorus" }]), "Bridge");
+  assert.equal(newPartName([{ name: "Chorus" }, { name: "Bridge" }]), "Verse");
+  assert.equal(newPartName([{ name: "Verse" }, { name: "Chorus" }, { name: "Bridge" }]), "Chorus");
+  assert.equal(addPart(verse(), 0, { bars: 4, name: "Solo" }).sections[1].name, "Solo");
+});
+
+test("a new part is refused off the bar grid, past 600 s or the section limit, and pins an unpinned grid", () => {
+  assert.throws(() => addPart(verse({ sections: [{ name: "Verse", from: 0, to: 3.5 }] }), 0, { bars: 4 }), /bar line/);
+  assert.throws(() => addPart(verse({ sections: [{ name: "Verse", from: 0, to: 596 }] }), 0, { bars: 4 }), /600 seconds/);
+  assert.throws(() => addPart(verse(), 3, { bars: 4 }), /no such|section/i);
+  const { grid, ...free } = verse();
+  assert.ok(addPart(free, 0, { bars: 4 }).grid);
+});
+
+test("parts added one after another at a speed whose bar is not a whole number of milliseconds stay on the bar lines", () => {
+  // 137 bpm: a bar is 1.75182... s, so four bars rounded to the millisecond drift off the grid if their lengths are added up.
+  const bar = 240 / 137;
+  let p = { bpm: 137, grid: { origin: 0 }, notes: [], harmony: [], voice2: [], drums: [], sections: [{ name: "Verse", from: 0, to: 7.007 }] };
+  for (let k = 1; k <= 12; k++) {
+    p = { ...p, ...addPart(p, p.sections.length - 1, { bars: 4, name: "P" + k }) };
+    const last = p.sections.at(-1);
+    assert.ok(Math.abs(last.to - (k + 1) * 4 * bar) <= 0.001, `part ${k} ends at ${last.to}, not on bar ${(k + 1) * 4}`);
+  }
+});
+
+test("a drum hit played just before the next block's first beat moves with that block", () => {
+  const p = {
+    bpm: 120, grid: { origin: 0 }, notes: [], harmony: [], voice2: [],
+    drums: [{ k: "kick", t: 0 }, { k: "kick", t: 2 }, { k: "kick", t: 3.995 }, { k: "snare", t: 5 }],
+    sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 8 }],
+  };
+  const r = addPart(p, 0, { bars: 2 * 2 });
+  const kicks = r.drums.filter(h => h.k === "kick").map(h => h.t);
+  assert.ok(kicks.includes(11.995), "the early kick is moved with the Chorus");
+  assert.ok(!kicks.includes(3.995), "the early kick is not left before the new part");
+  assert.equal(kicks.filter(t => Math.abs(t - 4) < 0.02).length, 1, "the new part's first beat has one kick, the one carried on");
+  assert.ok(kicks.includes(4), "the bar before's kick is carried on");
+});

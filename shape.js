@@ -4,9 +4,10 @@
 // (`withIdea`), so the bars a repeat copies stay where they were heard.
 // Pure, DOM-free: index.html and the Node tests import it.
 
-import { barGrid, barsBetween, beatSeconds, pickup, songBars } from "./bars.js";
-import { MAX_TIME, SECTION_PARTS, addEnding, addIntro, cleanSections, deleteSection, moveSection, repeatSection } from "./sections.js";
-import { cleanPlaced, clipsOf, deleteClips, placedSeconds, withClips } from "./placement.js";
+import { BEATS_PER_BAR, barGrid, barsBetween, beatSeconds, pickup, songBars } from "./bars.js";
+import { MAX_EVENTS, MAX_SECTIONS, MAX_TIME, SECTION_PARTS, addEnding, addIntro, cleanSections, deleteSection, moveSection, repeatSection } from "./sections.js";
+import { cleanPlaced, clipsOf, deleteClips, insertClips, placedSeconds, withClips } from "./placement.js";
+import { barPattern, DRUM_ROWS, stepTolerance } from "./steps.js";
 import { grooveHits, withFills } from "./beats.js";
 import { detectKey, generateHarmony } from "./harmony.js";
 import { fillFor, harmonyStyle } from "./genre.js";
@@ -14,6 +15,8 @@ import { fillFor, harmonyStyle } from "./genre.js";
 export const IDEA_NAME = "Your idea";
 const EPS = 1e-3;
 const round3 = x => Math.round(x * 1000) / 1000;
+// How far from a bar line a block may end and a new part still follow it on that bar line (sections.js BAR_DRIFT).
+const BAR_DRIFT = 0.02;
 
 // The idea as one block of whole bars: from the bar the song's first bar starts on (bars.js songBars: the bar after a
 // pickup, which stays before the block as its lead-in) to the bar line at or after `end`, the end of everything the song
@@ -316,4 +319,100 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
 export function shapeReport(proposal) {
   const a = proposal.added, list = a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a[0];
   return [a.length ? "Added " + list + "." : "", ...proposal.left.map(x => (/[.!?]$/.test(x) ? x : x + "."))].filter(Boolean).join(" ");
+}
+
+// GROW.6a: Add a new part. An empty block of PART_BARS bars put right after block i, for a part sung later (GROW.6b
+// records into it). Everything from the block's end on moves later by the new part, the recordings' clips with it
+// (placement.js insertClips: a recording playing across that point is split there, and nothing plays in the gap); a note
+// held into the new part from before stops at its start, so the part is empty. The beat is carried on: the hits of the
+// bar before it (steps.js barPattern: on the steps and off them, each with its level) are played in each of its bars. With
+// `chordsFrom` (a block's index, as before the part is put in) that block's chords are copied in from the part's start,
+// round again until it is full and cut at its end. The melody and the harmony voice get nothing: an empty block is never
+// filled with notes the person did not sing. The block must end on a bar line, and the bar grid is pinned where it is, so
+// the new bars stay bars. Returns {notes, harmony, voice2, drums, placed, sections, grid, index, beat, chords}: index is
+// the new part's, beat whether a beat was carried on, chords how many chord notes were copied in.
+export const PART_BARS = Object.freeze([4, 8]);
+const PART_NAMES = Object.freeze(["Chorus", "Bridge", "Verse"]);
+const PART_LABELS = { notes: "melody", harmony: "chords", voice2: "harmony voice", drums: "drums" };
+
+// The new part's name: the first of Chorus, Bridge and Verse the song has no block of, else Chorus.
+export function newPartName(sections) {
+  const names = new Set((sections || []).map(s => s.name));
+  return PART_NAMES.find(n => !names.has(n)) ?? PART_NAMES[0];
+}
+
+export function addPart(project, i, { bars = 4, chordsFrom = null, name = null, lengths = {} } = {}) {
+  if (!PART_BARS.includes(bars)) throw Error("Choose a new part of 4 or 8 bars.");
+  const list = cleanSections(project.sections);
+  if (!Number.isInteger(i) || i < 0 || i >= list.length) throw Error("There is no such block: choose one first.");
+  if (list.length >= MAX_SECTIONS) throw Error(`A song can have at most ${MAX_SECTIONS} blocks.`);
+  // Blocks are kept to the millisecond, so a block's end can be a little off its bar line (sections.js BAR_DRIFT): the
+  // part's end is worked out from the grid's bar number, not by adding a rounded length, so parts added one after
+  // another stay on the bar lines; everything later moves by end - start.
+  const grid = barGrid(project), { bar, origin } = grid, start = list[i].to;
+  const at = (start - origin) / bar, first = Math.round(at);
+  if (start < origin - EPS || Math.abs(at - first) * bar > BAR_DRIFT) throw Error(`${list[i].name} does not end on a bar line, so a part of whole bars cannot follow it. Choose a block that does.`);
+  const end = round3(origin + (first + bars) * bar), len = end - start;
+  if (list[list.length - 1].to + len > MAX_TIME + EPS) throw Error(`The song would go past ${MAX_TIME} seconds.`);
+  // A hit played up to a step's tolerance before the part's start (steps.js stepTolerance, as barPattern reads it) is
+  // the next block's first beat, so it moves with that block.
+  const hitTol = stepTolerance(bar / (BEATS_PER_BAR * 4));
+  const out = {};
+  for (const part of SECTION_PARTS) {
+    const events = Array.isArray(project[part]) ? project[part] : [];
+    const from = start - (part === "drums" ? hitTol : EPS);
+    out[part] = events.map(ev => {
+      if (ev.t >= from) return { ...ev, t: round3(ev.t + len) };
+      if ("d" in ev && ev.t + ev.d > start + EPS) return { ...ev, d: round3(start - ev.t) };
+      return { ...ev };
+    });
+  }
+  // The beat: every hit of the bar before the part, in each of its bars.
+  const before = first - 1;
+  let carried = [];
+  if (before >= 0 && (project.drums || []).length) {
+    const pat = barPattern(project.drums, grid, before), hits = [...DRUM_ROWS.flatMap(k => pat.cells[k].filter(Boolean)), ...pat.off.map(({ at: _, ...h }) => h)];
+    for (let b = 0; b < bars; b++) {
+      const shift = (first + b - before) * bar;
+      for (const h of hits) carried.push({ ...h, t: round3(h.t + shift) });
+    }
+    carried = carried.filter(h => h.t < end - EPS);
+  }
+  out.drums = [...out.drums, ...carried].sort((a, b) => a.t - b.t || DRUM_ROWS.indexOf(a.k) - DRUM_ROWS.indexOf(b.k));
+  // The chords of block chordsFrom, from where it was before the part was put in.
+  let copied = [];
+  if (chordsFrom != null) {
+    const src = list[chordsFrom];
+    if (!src) throw Error("There is no such block to copy the chords of.");
+    const srcLen = src.to - src.from;
+    const chords = (project.harmony || []).filter(n => n.t >= src.from - EPS && n.t < src.to - EPS);
+    if (!chords.length) throw Error(`${src.name} has no chords to copy: add chords to it first, or add the part without them.`);
+    for (let k = 0; k * srcLen < len - EPS; k++) {
+      for (const n of chords) {
+        const t = round3(start + k * srcLen + (n.t - src.from));
+        if (t >= end - EPS) continue;
+        copied.push({ ...n, t, d: round3(Math.min(n.d, src.to - n.t, end - t)) });
+      }
+    }
+    out.harmony = [...out.harmony, ...copied].sort((a, b) => a.t - b.t);
+  }
+  for (const part of SECTION_PARTS) {
+    if (out[part].length > MAX_EVENTS) throw Error(`The ${PART_LABELS[part]} would have more than ${MAX_EVENTS} notes.`);
+    if (out[part].some(ev => ev.t > MAX_TIME + EPS)) throw Error(`The ${PART_LABELS[part]} would go past ${MAX_TIME} seconds.`);
+  }
+  // Where every recording plays: each channel's clips with the gap opened (a channel with no entry is the whole recording).
+  let placed = cleanPlaced(project.placed);
+  const keys = new Set([...Object.keys(placed || {}), ...Object.entries(lengths || {}).filter(([, s]) => s > 0).map(([k]) => k)]);
+  for (const key of keys) {
+    const seconds = lengths?.[key] || 0;
+    placed = withClips(placed, key, insertClips(clipsOf(placed, key, seconds), start, len, key), seconds);
+  }
+  const sections = cleanSections([
+    ...list.slice(0, i + 1), { name: name ?? newPartName(list), from: round3(start), to: end },
+    ...list.slice(i + 1).map(x => ({ ...x, from: round3(x.from + len), to: round3(x.to + len) })),
+  ]);
+  return {
+    ...out, placed, sections, grid: project.grid != null ? { ...project.grid } : { origin },
+    index: i + 1, beat: carried.length > 0, chords: copied.length,
+  };
 }
