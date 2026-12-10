@@ -67,6 +67,40 @@ test("vibrato around a sharp pitch reads as that pitch, whatever its rate, phase
   }
 });
 
+test("a settled ending after vibrato is reported, whatever the vibrato's rate and phase", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  for (const hz of [4.5, 5.5, 6.5]) for (let phase = 0; phase < 1; phase += 0.125) for (const sign of [1, -1]) {
+    const pitch = { t, m: t.map((v, i) => i < 120 ? 60 + 0.45 * Math.sin(2 * Math.PI * (hz * v + phase)) : 60 + sign * 0.55) };
+    const notes = sungNotes(pitch, () => 1);
+    assert.equal(notes.length, 1, `${hz} Hz, phase ${phase}`);
+    const marks = heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]);
+    assert.deepEqual(marks, [[sign > 0 ? "sharp" : "flat", sign * 55]], `${hz} Hz, phase ${phase}, ${sign}`);
+  }
+});
+
+test("vibrato of any width with no settled ending reads as its centre", () => {
+  for (const width of [0.1, 0.2, 0.3, 0.4, 0.5]) for (let phase = 0; phase < 1; phase += 0.125) for (const d of [1, 1.5]) {
+    const t = Array.from({ length: Math.floor(d / frameTime(1)) }, (_, i) => frameTime(i));
+    const m = t.map(v => 60.72 + width * Math.sin(2 * Math.PI * (5 * v + phase)));
+    const [mark] = heardMarks([note(60, 0, d)], { t, m });
+    assert.ok(mark && Math.abs(mark.cents - 72) <= 15, `width ${width}, phase ${phase}, ${d} s: ${mark?.cents}`);
+    assert.deepEqual(heardMarks([note(60, 0, d)], { t, m: m.map(v => v - 0.72) }), [], `in tune, width ${width}, phase ${phase}, ${d} s`);
+  }
+});
+
+test("a long hold is compared without scanning the whole hold for every frame", () => {
+  const t = Array.from({ length: 5167 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => 60 + 0.1 * Math.sin(2 * Math.PI * 5 * v)) };
+  const notes = sungNotes(pitch, () => 1);
+  assert.equal(notes.length, 1);
+  let scans = 0;
+  const { filter, slice } = Array.prototype;
+  Array.prototype.filter = function (...args) { if (this.length > 4096) scans++; return filter.apply(this, args); };
+  Array.prototype.slice = function (...args) { const out = slice.apply(this, args); if (this.length > 4096 && out.length > 4096) scans++; return out; };
+  try { assert.deepEqual(heardMarks(notes, pitch), []); } finally { Object.assign(Array.prototype, { filter, slice }); }
+  assert.ok(scans < 128, `whole-hold passes: ${scans}`);
+});
+
 test("a note that starts sharp and settles in tune matches", () => {
   assert.deepEqual(heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.5 ? 60.62 : 60)), []);
 });

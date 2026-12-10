@@ -100,9 +100,18 @@ function* holds(runs, duration, span) {
 // The outer thirds of a whole hold can agree while it ends on a different settled pitch.
 function settledEnding(run, o) {
   const half = o.smooth / 2, end = run.at(-1).to;
+  // The frames are in time order, so each window is found by bisection, never by a scan of the hold.
+  const first = (test) => {
+    let lo = 0, hi = run.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (test(run[mid])) hi = mid; else lo = mid + 1;
+    }
+    return lo;
+  };
   const smoothed = i => {
     const t = (run[i].from + run[i].to) / 2;
-    return centre(run.filter(f => f.to > t - half && f.from < t + half));
+    return centre(run.slice(first(f => f.to > t - half), first(f => f.from >= t + half)));
   };
   let last = run.length - 1;
   while (last >= 0 && (run[last].from + run[last].to) / 2 > end - half) last--;
@@ -128,9 +137,23 @@ function settled(runs, o) {
     while (start > 0 && stable(run, start - 1, end)) start--;
     return run.slice(start);
   };
-  // An ending shorter than the smoothing can reach is kept when its pitch lies outside the range
-  // the rest of the hold covered; a vibrato swing stays inside it.
+  // An ending shorter than the smoothing can reach is kept when it held one pitch (moving by no
+  // more than settleDrift, which a vibrato swing over settle seconds does not) away from what the
+  // chosen frames held before it, or when its pitch lies outside the range the rest of the hold covered; a vibrato swing
+  // stays inside it.
   const withEnding = (run, chosen) => {
+    // The ending held flat: its last settle seconds stay within settleDrift, grown back by every
+    // earlier frame still within settleDrift of their pitch.
+    const to = run.at(-1).to;
+    let start = run.length - 1;
+    while (start > 0 && to - run[start].from < o.settle - EPS) start--;
+    const core = run.slice(start), own = core.map(f => f.m);
+    if (to - run[start].from >= o.settle - EPS && Math.max(...own) - Math.min(...own) <= o.settleDrift + EPS) {
+      const level = centre(core);
+      while (start > 0 && Math.abs(run[start - 1].m - level) <= o.settleDrift) start--;
+      const flat = run.slice(start), earlier = chosen.slice(0, Math.max(0, chosen.length - flat.length));
+      if (earlier.length && Math.abs(level - centre(earlier)) > o.settleDrift) return flat;
+    }
     const last = tail(run);
     if (!last || last.length >= chosen.length) return chosen;
     const before = run.slice(0, run.length - last.length).map(f => f.m).sort((a, b) => a - b);
