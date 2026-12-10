@@ -46,6 +46,10 @@ node tools/hum-bench/clips.mjs --out "$OUT" --molina "$MOLINA"
 node tools/hum-bench/bench.mjs --out "$OUT" --sets molina-dev
 ```
 
+`model.py --only molina-` runs the model on every Molina clip, the held-out `molina-test` takes too (its `--only` is a
+name prefix, and the two sets share their prefixes); only `bench.mjs --sets molina-test` scores them, so they stay
+unscored until then.
+
 `model.py` runs the vendored model the studio runs, in the browser, and keeps its outputs, each with the SHA-256 of
 the WAV it was made from (`wav`), so a clip made again under its name, or one whose output is not whole (the checks `bench.mjs` makes), is run again and `bench.mjs` runs the
 rest of the path in Node in seconds: `transcription.js` `melodyFromModel` (what Transcribe writes), `groove.js`

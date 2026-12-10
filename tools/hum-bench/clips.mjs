@@ -179,9 +179,19 @@ function leaveOut(out, id) {
   for (const file of [id + ".wav", id + ".truth.json"]) rmSync(join(out, file), { force: true });
 }
 
+// A take no longer in the source (a partial download, or another folder) loses the clip an earlier import wrote for it too.
+function leaveOutGone(out, prefix, ids) {
+  const keep = new Set(ids);
+  for (const file of readdirSync(out)) {
+    const id = file.endsWith(".truth.json") ? file.slice(0, -11) : file.endsWith(".wav") ? file.slice(0, -4) : null;
+    if (id && id.startsWith(prefix) && !keep.has(id)) rmSync(join(out, file), { force: true });
+  }
+}
+
 function writeCsdClips(folder, out, limit) {
   const meta = JSON.parse(readFileSync(join(folder, "metadata.json"), "utf8"));
   let kept = 0, skipped = 0;
+  leaveOutGone(out, "csd-", Object.keys(meta).map(id => `csd-${id}`));
   for (const [id, info] of Object.entries(meta)) {
     if (info.time_signature !== "4/4") { leaveOut(out, `csd-${id}`); skipped++; continue; }
     const rows = readFileSync(join(folder, "csv", id + ".csv"), "utf8").trim().split("\n").slice(1).map(l => l.split(","));
@@ -216,7 +226,9 @@ function writeCsdClips(folder, out, limit) {
 function writeMolinaClips(folder, out) {
   const audio = join(folder, "Audios"), annotations = join(folder, "Groundtruth_And_SotaTranscriptions");
   let kept = 0, skipped = 0;
-  for (const file of readdirSync(audio).filter(file => file.endsWith(".wav")).sort()) {
+  const files = readdirSync(audio).filter(file => file.endsWith(".wav")).sort();
+  leaveOutGone(out, "molina-", files.map(file => `molina-${file.slice(0, -4)}`));
+  for (const file of files) {
     const name = file.slice(0, -4), id = `molina-${name}`;
     const annotation = join(annotations, name + ".GroundTruth.txt");
     if (!existsSync(annotation)) { leaveOut(out, id); skipped++; continue; }
