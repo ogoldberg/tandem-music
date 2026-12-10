@@ -15,6 +15,17 @@ measured before and after. It is a development tool: nothing here is served or s
   yourself and pass its folder with `--csd`. Songs 1 to 20 are the set `csd-dev`; the rest are `csd-test`, held out:
   tune on `csd-dev` and the hums only, and read `csd-test` once, at the end. One trained singer singing words: it
   says nothing about untrained voices, humming, phones' microphones or rooms.
+- **Untrained singing and humming** (`molina-<name>`, 38 takes): Molina et al.'s cross-annotated recordings of
+  children and adults. The annotations give onset, offset and fractional MIDI pitch for each sung note. The first
+  9 child, 8 adult male and 7 adult female takes by name are `molina-dev` (24 takes). The remaining 14 are held out
+  as `molina-test` for the final evaluation. [University of Málaga dataset record](https://hdl.handle.net/10630/28486)
+
+  Download the Molina dataset yourself for a local, non-commercial benchmark and keep its audio and annotations out
+  of the repository. The repository record lists CC BY-NC-ND 4.0, and the dataset's Readme permits free non-commercial
+  use only and prohibits redistribution and modification. The adults' recordings come from MTG-QBH, which permits
+  internal non-commercial use only and prohibits redistribution or modification. The importer copies the WAVs byte
+  for byte and keeps the original annotation files untouched. Share only aggregate scores.
+  [MTG-QBH conditions of use](https://www.upf.edu/web/mtg/mtg-qbh)
 
 ## Running it
 
@@ -27,12 +38,20 @@ node tools/hum-bench/bench.mjs --out "$OUT" --sets hum-,csd-dev --save before
 node tools/hum-bench/bench.mjs --out "$OUT" --sets hum-,csd-dev --against before
 ```
 
+For Molina, set `MOLINA` to the downloaded `ATIC_DataBase_Singing` directory.
+
+```bash
+node tools/hum-bench/clips.mjs --out "$OUT" --molina "$MOLINA"
+.venv/bin/python tools/hum-bench/model.py --out "$OUT" --only molina-
+node tools/hum-bench/bench.mjs --out "$OUT" --sets molina-dev
+```
+
 `model.py` runs the vendored model the studio runs, in the browser, and keeps its outputs, each with the SHA-256 of
 the WAV it was made from (`wav`), so a clip made again under its name, or one whose output is not whole (the checks `bench.mjs` makes), is run again and `bench.mjs` runs the
 rest of the path in Node in seconds: `transcription.js` `melodyFromModel` (what Transcribe writes), `groove.js`
 `estimateTempo` and `quantizeProject`, `harmony.js` `detectKey`, `notation.js` `partMeasures`. `--sets` names sets by
-the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`) and without it `hum-,csd-dev` are read; the held-out
-takes are scored only when `csd-test` itself is named (`csd-` does not reach them); a chosen clip with no model output
+the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`) and without it `hum-,csd-dev` are read.
+Each held-out set (`csd-test` or `molina-test`) is scored only when named exactly in `--sets`. A chosen clip with no model output
 stops the run unless `--partial` is given, and one whose model output is not as long as its frames, has no length in
 time, has another number of frames than that length gives, or is of another recording than the WAV now in `clips/`
 (or names none) always stops it, saying to run the model on it again; `--against` prints a change only for a set that
@@ -47,6 +66,9 @@ their SHA-256 (a run saved before the benchmark kept those shows no change: save
   COnPOff: and offset within the larger of 50 ms and 20% of the note. Precision, recall and F per clip, averaged
   over clips. Errors per 100 true notes by kind (semitone, octave, other pitch, merged, early, late, missed; split
   and extra for transcribed notes).
+- **Molina errors**: per 100 true notes, OBOn is wrong onset only, OBP is wrong pitch only, and OBOff is wrong
+  offset only. The report uses the same note tolerances and one-to-one matching within each kind.
+  [Molina et al., ISMIR 2014, §3.2.4](https://archives.ismir.net/ismir2014/paper/000298.pdf)
 - **Tempo**: found with no count-in, right within 4%, or at double or half speed.
 - **Key**: right, or relative, a fifth away or parallel. The sung takes have no key of their own: theirs is the key
   the true notes give.
@@ -54,3 +76,6 @@ their SHA-256 (a run saved before the benchmark kept those shows no change: save
   score written the same way: F of notes with the right start and pitch on the sixteenth grid (`on`), with the right
   length too (`len`), how often the bar lines are in the wrong place, and symbols written per symbol in the tune's
   score. "timed" uses the take's true tempo (as after a count-in), "free" the tempo found.
+
+Molina takes contribute to the note, error and key measures. Tempo and written-score cells show `-` when a set
+has no references for those measures.

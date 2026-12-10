@@ -32,14 +32,30 @@ const prf = (hits, truths, guesses) => {
 const onsetOk = (a, b) => Math.abs(a.t - b.t) <= ONSET_TOLERANCE + 1e-9;
 const pitchOk = (a, b) => Math.abs(a.m - b.m) <= PITCH_TOLERANCE;
 const offsetOk = (truth, guess) => Math.abs(truth.t + truth.d - guess.t - guess.d) <= Math.max(OFFSET_MIN, OFFSET_RATIO * truth.d) + 1e-9;
+const fullMatch = (a, b) => onsetOk(a, b) && pitchOk(a, b) && offsetOk(a, b);
+const matchNotes = (truth, guess, ok) => matching(truth.map(a => guess.flatMap((b, j) => (ok(a, b) ? [j] : []))), guess.length);
 
 // Precision, recall and F for the three note measures: {con, conp, conpoff}, each {p, r, f}, and the COnP pairs.
 export function noteScores(truth, guess) {
-  const run = ok => matching(truth.map(a => guess.flatMap((b, j) => (ok(a, b) ? [j] : []))), guess.length);
-  const con = run(onsetOk), conp = run((a, b) => onsetOk(a, b) && pitchOk(a, b)), conpoff = run((a, b) => onsetOk(a, b) && pitchOk(a, b) && offsetOk(a, b));
+  const run = ok => matchNotes(truth, guess, ok);
+  const con = run(onsetOk), conp = run((a, b) => onsetOk(a, b) && pitchOk(a, b)), conpoff = run(fullMatch);
   return {
     con: prf(con.size, truth.length, guess.length), conp: prf(conp.size, truth.length, guess.length),
     conpoff: prf(conpoff.size, truth.length, guess.length), pairs: conp.pairs,
+  };
+}
+
+// Molina et al. (ISMIR 2014, §3.2.4): errors in just one dimension, per 100 true notes.
+export function molinaErrors(truth, guess) {
+  const { pairs } = matchNotes(truth, guess, fullMatch);
+  const correctTruth = new Set(pairs.map(([i]) => i)), correctGuess = new Set(pairs.map(([, j]) => j));
+  const unmatchedTruth = truth.filter((_, i) => !correctTruth.has(i));
+  const unmatchedGuess = guess.filter((_, j) => !correctGuess.has(j));
+  const rate = ok => 100 * matchNotes(unmatchedTruth, unmatchedGuess, ok).size / (truth.length || 1);
+  return {
+    OBOn: rate((a, b) => !onsetOk(a, b) && pitchOk(a, b) && offsetOk(a, b)),
+    OBP: rate((a, b) => onsetOk(a, b) && !pitchOk(a, b) && offsetOk(a, b)),
+    OBOff: rate((a, b) => onsetOk(a, b) && pitchOk(a, b) && !offsetOk(a, b)),
   };
 }
 

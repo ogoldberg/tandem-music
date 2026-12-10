@@ -1,9 +1,41 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matching, noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMatch } from "../tools/hum-bench/score.mjs";
+import * as scoring from "../tools/hum-bench/score.mjs";
+
+const { matching, noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMatch } = scoring;
 
 const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const note = (m, t, d = 0.4) => ({ m, t, d });
+
+test("Molina ground truth keeps fractional sung pitches and rounds times and key notes", async () => {
+  const { molinaTruth } = await import("../tools/hum-bench/clips.mjs");
+  const truth = molinaTruth("child3", [
+    "  0.1424   0.3882  57.184", "0.61\t0.9417\t61.717", "1.453 1.512 64.5", "2.00 2.101 62.498",
+    "", "bad line", "2.1 2.2 Infinity", "2.3 2.3 60", "2.5 2.4 60", "3 4 60 extra",
+  ].join("\r\n"), 3.1234);
+  assert.deepEqual(truth, {
+    sung: [note(57.18, 0.142, 0.246), note(61.72, 0.61, 0.332), note(64.5, 1.453, 0.059), note(62.5, 2, 0.101)],
+    notes: [note(57, 0.142, 0.246), note(62, 0.61, 0.332), note(65, 1.453, 0.059), note(62, 2, 0.101)],
+    score: null, bpm: null, origin: null, key: null, timed: false, seconds: 3.123, set: "molina-dev",
+    about: "child3, a child singing (Molina et al. 2014)",
+  });
+  assert.equal(molinaTruth("amale2", "", 0).about, "amale2, an adult singing (Molina et al. 2014; audio from MTG-QBH)");
+});
+
+test("Molina holds out the later takes in each singer group", async () => {
+  const { molinaSet } = await import("../tools/hum-bench/clips.mjs");
+  for (const name of ["child9", "amale8", "afemale7"]) assert.equal(molinaSet(name), "molina-dev");
+  for (const name of ["child10", "amale9", "afemale8"]) assert.equal(molinaSet(name), "molina-test");
+});
+
+test("Molina errors count a single bad dimension and match each guess once per kind", () => {
+  const { molinaErrors } = scoring;
+  const truth = [note(60.4, 0), note(63.49, 1), note(65.5, 2), note(67, 3)];
+  const guess = [note(60, 0.1, 0.3), note(64, 1), note(65, 2, 0.6), note(67, 3)];
+  assert.deepEqual(molinaErrors(truth, guess), { OBOn: 25, OBP: 25, OBOff: 25 });
+  assert.deepEqual(molinaErrors([truth[0], truth[0]], [guess[0]]), { OBOn: 50, OBP: 0, OBOff: 0 });
+  assert.deepEqual(molinaErrors([truth[3]], [guess[3], note(68, 3)]), { OBOn: 0, OBP: 0, OBOff: 0 });
+});
 
 test("matching finds the largest pairing, not the first one that fits", () => {
   // Left 0 may take either right; left 1 only right 0: a greedy pairing of 0 with 0 would leave 1 alone.
@@ -122,22 +154,42 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
   close(scoreMatch(ref, ref.map((n, i) => (i === 3 ? { ...n, m: n.m + 1 } : n))).on, 7 / 8);
 });
 
-// The command itself, over a folder of clips whose model output is empty (no frames): which takes it reads.
+test("the summary excludes absent references and preserves the existing metrics", async () => {
+  const { summarize } = await import("../tools/hum-bench/bench.mjs");
+  const scored = {
+    truthNotes: 2, con: 1, conp: 0.8, conpoff: 0.6, conpP: 0.8, conpR: 0.8, errors: { missed: 1 },
+    tempo: "right", key: "right", timed: { on: 0.9, len: 0.7, phase: 0, symbols: 1.25 },
+    free: { on: 0.6, shifted: 0.8, phase: 2 },
+  };
+  const without = { ...scored, tempo: "unknown", timed: null, free: null };
+  const expected = {
+    clips: 1, con: 1, conp: 0.8, conpoff: 0.6, precision: 0.8, recall: 0.8, errors: { missed: 50 },
+    tempoRight: 1, tempoOctave: 0, keyRight: 1, keyClose: 0,
+    timedOn: 0.9, timedLen: 0.7, timedPhase: 0, timedSymbols: 1.25, freeOn: 0.6, freeShifted: 0.8, freePhase: 1,
+  };
+  assert.deepEqual(summarize([scored]), expected);
+  assert.equal(JSON.stringify(summarize([scored])), JSON.stringify(expected));
+  assert.deepEqual(summarize([scored, without]), { ...expected, clips: 2 });
+  const unavailable = Object.fromEntries(Object.keys(expected).filter(k => /^(tempo|timed|free)/.test(k)).map(k => [k, NaN]));
+  assert.deepEqual(summarize([without]), { ...expected, ...unavailable });
+});
+
+// The command itself, over a folder of clips with synthetic model output: which takes it reads.
 {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync } = await import("node:fs");
+  const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync } = await import("node:fs");
   const { spawnSync } = await import("node:child_process");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const bench = new URL("../tools/hum-bench/bench.mjs", import.meta.url).pathname;
-  // A clip is [name, set, modelled, model]: `model` is {frames, data (a Float32Array), duration (1.16 s unless given)},
+  // A clip is [name, set, modelled, model, reference]: `model` is {frames, data (a Float32Array), duration (1.16 s unless given)},
   // else the output for 1.16 s in which the model heard nothing.
   const SILENT = { frames: 100, data: new Float32Array(100 * 440) };
   const inFolder = (clips, use) => {
     const out = mkdtempSync(join(tmpdir(), "humbench-"));
     try {
       mkdirSync(join(out, "clips")); mkdirSync(join(out, "model"));
-      for (const [name, set, modelled = true, model = SILENT] of clips) {
-        writeFileSync(join(out, "clips", name + ".truth.json"), JSON.stringify({ set, bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }], score: [{ m: 60, at: 0, length: 4 }] }));
+      for (const [name, set, modelled = true, model = SILENT, reference = {}] of clips) {
+        writeFileSync(join(out, "clips", name + ".truth.json"), JSON.stringify({ set, bpm: 100, notes: [{ m: 60, t: 0, d: 0.5 }], score: [{ m: 60, at: 0, length: 4 }], ...reference }));
         if (modelled) { writeFileSync(join(out, "model", name + ".json"), JSON.stringify({ frames: model.frames, duration: "duration" in model ? model.duration : 1.16, ...(model.wav ? { wav: model.wav } : {}) })); writeFileSync(join(out, "model", name + ".f32"), Buffer.from(model.data.buffer)); }
       }
       return use((...args) => spawnSync(process.execPath, [bench, "--out", out, ...args], { encoding: "utf8" }), out);
@@ -159,6 +211,38 @@ test("a written part is matched by start and pitch, whole bars free, and wrong b
     assert.doesNotMatch(wide.stdout, /^csd-test\s/m);
     assert.match(wide.stdout, /^csd-\*\s+1 \|/m);
     assert.doesNotMatch(run(clips, ["--sets", "c"]).stdout, /csd-test/);
+  });
+
+  test("the benchmark selects Molina holdouts by exact set and reports takes without written scores", () => {
+    const clips = [
+      ["dev", "molina-dev", true, SILENT, { bpm: null }],
+      ["held", "molina-test", true, SILENT, { score: null }],
+    ];
+    inFolder(clips, (bench, out) => {
+      assert.doesNotMatch(bench().stdout, /molina-/);
+      for (const prefix of ["molina-", "m"]) {
+        const wide = bench("--sets", prefix);
+        assert.equal(wide.status, 0, wide.stderr);
+        assert.doesNotMatch(wide.stdout, /molina-test/);
+        assert.match(wide.stdout, /^molina-\*\s+1 \|/m);
+      }
+      const both = bench("--sets", "molina-,molina-test", "--save", "check");
+      assert.equal(both.status, 0, both.stderr);
+      assert.match(both.stdout, /^molina-test\s+1 \|/m);
+      assert.match(both.stdout, /^molina-\*\s+2 \|/m);
+      assert.match(both.stdout, /^molina-dev\s+1 \|.*\|\s+-\s+-\s+-\s+-\s+\|\s+-\s+-\s+-\s*$/m);
+      assert.match(both.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-\*\s+OBOn 0  OBP 0  OBOff 0/);
+      const saved = JSON.parse(readFileSync(join(out, "results", "check.json"), "utf8"));
+      for (const row of saved.rows) {
+        assert.equal(row.tempo, "unknown");
+        assert.equal(row.timed, null);
+        assert.equal(row.free, null);
+        assert.equal(row.conp, 0);
+        assert.equal(row.errors.missed, 1);
+        assert.deepEqual(row.molinaErrors, { OBOn: 0, OBP: 0, OBOff: 0 });
+      }
+      assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 0, OBP: 0, OBOff: 0 });
+    });
   });
 
   test("the benchmark refuses a model output shorter than its frames, by the clip's name", () => {

@@ -12,25 +12,23 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { melodyFromModel } from "../../transcription.js";
 import { estimateTempo, quantizeProject } from "../../groove.js";
 import { detectKey } from "../../harmony.js";
 import { partMeasures } from "../../notation.js";
 import { fromBarLine } from "../../bars.js";
 import { BEAT_STYLES } from "../../guide.js";
-import { noteScores, noteErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMatch } from "./score.mjs";
+import { noteScores, noteErrors, molinaErrors, tempoVerdict, keyVerdict, writtenNotes, scoreMatch } from "./score.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
-if (!args.out) throw Error("--out <folder> is needed");
-const clipsDir = join(args.out, "clips"), modelDir = join(args.out, "model");
-// Without --sets the synthetic and development sets are scored: the held-out takes (csd-test) only when named.
-const sets = (args.sets || "hum-,csd-dev").split(",").filter(Boolean);
+const clipsDir = join(args.out ?? "", "clips"), modelDir = join(args.out ?? "", "model");
 // --sung '{"strikeMin":0.6}' tries other contour.js sungNotes settings.
 const SUNG = args.sung ? JSON.parse(args.sung) : {};
 // --tuning null reads every take against concert pitch (HUM.3 off); --tuning '{"margin":0.1}' tries other
 // contour.js takeTuning settings.
 const TUNING = args.tuning ? JSON.parse(args.tuning) : {};
-const HELD_OUT = "csd-test";
+const HELD_OUT = ["csd-test", "molina-test"];
 
 // The model output is `frames` rows each of the contour (264 wide), the note activations (88) and the onsets (88), as
 // 32-bit floats, for `duration` seconds of audio. Anything else is refused by name, never scored as a bad transcription:
@@ -78,18 +76,24 @@ export function scoreClip(name) {
   const errors = noteErrors(sung, notes, ns.pairs);
   const bpm = estimateTempo(notes.map(n => n.t), { current: 100 });
   const key = detectKey(notes), trueKey = truth.key || detectKey(truth.notes);
-  // The reference score is the tune as written (truth.score); what counts as a symbol is read from notation.js.
-  const ref = { notes: truth.score, ...(({ symbols, fussy }) => ({ symbols, fussy }))(writtenNotes(partMeasures(truth.score.map(n => ({ m: n.m, t: n.at * 15 / truth.bpm, d: n.length * 15 / truth.bpm })), truth.bpm))) };
-  const timed = written(notes, truth.bpm), free = bpm ? written(notes, bpm) : null;
-  const tv = tempoVerdict(truth.bpm, bpm);
-  // At double or half speed the same notes are written with other values: a different score, scored as it is.
+  let timed = null, free = null, tempo = "unknown";
+  if (truth.score && truth.bpm) {
+    // The reference is the tune as written; notation.js counts its symbols.
+    const refNotes = truth.score.map(n => ({ m: n.m, t: n.at * 15 / truth.bpm, d: n.length * 15 / truth.bpm }));
+    const ref = writtenNotes(partMeasures(refNotes, truth.bpm));
+    const atTrueBpm = written(notes, truth.bpm);
+    timed = { ...scoreMatch(truth.score, atTrueBpm.notes), symbols: atTrueBpm.symbols / ref.symbols, fussy: atTrueBpm.fussy, refFussy: ref.fussy };
+    tempo = tempoVerdict(truth.bpm, bpm);
+    // At double or half speed the same notes are written with other values and scored as written.
+    const atEstimatedBpm = bpm ? written(notes, bpm) : null;
+    free = atEstimatedBpm ? { ...scoreMatch(truth.score, atEstimatedBpm.notes), symbols: atEstimatedBpm.symbols / ref.symbols } : { on: 0, len: 0, shifted: 0, phase: -1, symbols: 0 };
+  }
   return {
     // What was scored: the truth file and the recording the model heard. A saved run is compared only like with like.
     name, set: truth.set, inputs: { truth: sha256(truthText), wav: model.wav, model: model.output }, truthNotes: sung.length, notes: notes.length,
-    con: ns.con.f, conp: ns.conp.f, conpoff: ns.conpoff.f, conpP: ns.conp.p, conpR: ns.conp.r, errors,
-    tempo: tv, bpm, trueBpm: truth.bpm, key: trueKey ? keyVerdict(trueKey, key) : "none", keyKnown: !!truth.key,
-    timed: { ...scoreMatch(ref.notes, timed.notes), symbols: timed.symbols / ref.symbols, fussy: timed.fussy, refFussy: ref.fussy },
-    free: free ? { ...scoreMatch(ref.notes, free.notes), symbols: free.symbols / ref.symbols } : { on: 0, len: 0, shifted: 0, phase: -1, symbols: 0 },
+    con: ns.con.f, conp: ns.conp.f, conpoff: ns.conpoff.f, conpP: ns.conp.p, conpR: ns.conp.r, errors, molinaErrors: molinaErrors(sung, notes),
+    tempo, bpm, trueBpm: truth.bpm, key: trueKey ? keyVerdict(trueKey, key) : "none", keyKnown: !!truth.key,
+    timed, free,
     transcribed: notes,
   };
 }
@@ -102,22 +106,37 @@ export function summarize(rows) {
   const truths = rows.reduce((s, r) => s + r.truthNotes, 0), errors = {};
   for (const r of rows) for (const [k, v] of Object.entries(r.errors)) errors[k] = (errors[k] || 0) + v;
   for (const k of Object.keys(errors)) errors[k] = +(100 * errors[k] / truths).toFixed(1);
+  const tempo = rows.filter(r => r.tempo != null && r.tempo !== "unknown");
+  const timed = rows.flatMap(r => r.timed == null ? [] : [r.timed]);
+  const free = rows.flatMap(r => r.free == null ? [] : [r.free]);
   return {
     clips: rows.length, con: mean(rows.map(r => r.con)), conp: mean(rows.map(r => r.conp)), conpoff: mean(rows.map(r => r.conpoff)),
     precision: mean(rows.map(r => r.conpP)), recall: mean(rows.map(r => r.conpR)), errors,
-    tempoRight: share(rows, r => r.tempo === "right"), tempoOctave: share(rows, r => r.tempo === "double" || r.tempo === "half"),
+    tempoRight: share(tempo, r => r.tempo === "right"), tempoOctave: share(tempo, r => r.tempo === "double" || r.tempo === "half"),
     keyRight: share(rows, r => r.key === "right"), keyClose: share(rows, r => ["relative", "fifth", "parallel"].includes(r.key)),
-    timedOn: mean(rows.map(r => r.timed.on)), timedLen: mean(rows.map(r => r.timed.len)), timedPhase: share(rows, r => r.timed.phase !== 0),
-    timedSymbols: mean(rows.map(r => r.timed.symbols)),
-    freeOn: mean(rows.map(r => r.free.on)), freeShifted: mean(rows.map(r => r.free.shifted)), freePhase: share(rows, r => r.free.phase !== 0),
+    timedOn: mean(timed.map(r => r.on)), timedLen: mean(timed.map(r => r.len)), timedPhase: share(timed, r => r.phase !== 0),
+    timedSymbols: mean(timed.map(r => r.symbols)),
+    freeOn: mean(free.map(r => r.on)), freeShifted: mean(free.map(r => r.shifted)), freePhase: share(free, r => r.phase !== 0),
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  // --sets names sets by the start of the truth file's `set` (hum-, csd-dev), never by a clip's name. The held-out
-  // takes are only read when csd-test itself is named: a wider start (csd-, c) does not reach them.
+function summarizeMolinaErrors(rows) {
+  const truthNotes = rows.reduce((sum, r) => sum + r.truthNotes, 0), totals = {};
+  for (const r of rows) {
+    for (const [kind, rate] of Object.entries(r.molinaErrors)) {
+      const count = Math.round(rate * r.truthNotes / 100);
+      totals[kind] = (totals[kind] || 0) + count;
+    }
+  }
+  return Object.fromEntries(Object.entries(totals).map(([kind, count]) => [kind, +(100 * count / truthNotes).toFixed(1)]));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!args.out) throw Error("--out <folder> is needed");
+  // --sets matches the truth file's set prefix. Held-out sets require their exact name.
+  const sets = (args.sets || "hum-,csd-dev").split(",").filter(Boolean);
   const setOf = n => JSON.parse(readFileSync(join(clipsDir, n + ".truth.json"), "utf8")).set;
-  const asked = set => (set === HELD_OUT ? sets.includes(HELD_OUT) : sets.some(s => set.startsWith(s)));
+  const asked = set => (HELD_OUT.includes(set) ? sets.includes(set) : sets.some(s => set.startsWith(s)));
   const chosen = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
     .filter(n => asked(setOf(n)) && (!args.clip || n === args.clip)).sort();
   // A clip the model has not been run on would change which takes a result is about: refused unless --partial.
@@ -135,9 +154,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }
   const bySet = new Map();
   for (const r of rows) bySet.set(r.set, [...(bySet.get(r.set) || []), r]);
-  const groups = [...bySet.entries()].map(([set, rs]) => [set, summarize(rs)]);
-  const all = prefix => { const rs = rows.filter(r => r.set.startsWith(prefix)); return rs.length ? [[prefix + "*", summarize(rs)]] : []; };
-  const table = [...groups, ...all("hum-"), ...all("csd-")];
+  for (const prefix of ["hum-", "csd-", "molina-"]) {
+    const group = rows.filter(r => r.set.startsWith(prefix));
+    if (group.length) bySet.set(prefix + "*", group);
+  }
+  const table = [...bySet].map(([set, group]) => [set, summarize(group)]);
+  const molinaTable = [...bySet].map(([set, group]) => [set, summarizeMolinaErrors(group)]);
   // A change is only printed for a set whose clips are the same ones as in the saved run, with the same truth, the same
   // recording (a clip made again under its id) and the same model output: anything else is another measurement, not a
   // change in the code. A clip whose recording is not known (a model output that does not name it, read with no WAV
@@ -153,20 +175,22 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const differ = saved ? table.map(([set]) => set).filter(set => !sameClips(set)) : [];
   const cell = (set, key, v) => {
     const was = before?.[set]?.[key];
-    return pct(v) + (was == null || Math.abs(was - v) < 5e-4 ? "       " : ` (${(v - was >= 0 ? "+" : "") + (100 * (v - was)).toFixed(1)})`.padEnd(7));
+    return pct(v) + (!Number.isFinite(v) || was == null || Math.abs(was - v) < 5e-4 ? "       " : ` (${(v - was >= 0 ? "+" : "") + (100 * (v - was)).toFixed(1)})`.padEnd(7));
   };
   console.log("set               clips |  COn   COnP  COnPOff   P     R   | tempo ok  x2,/2 | key ok close | timed: on   len  barsoff sym | free: on  shifted barsoff");
   for (const [set, s] of table) {
     console.log(set.padEnd(18) + String(s.clips).padStart(4) + " | " + ["con", "conp", "conpoff", "precision", "recall"].map(k => cell(set, k, s[k])).join(" ") + " | "
       + cell(set, "tempoRight", s.tempoRight) + cell(set, "tempoOctave", s.tempoOctave) + " | " + cell(set, "keyRight", s.keyRight) + cell(set, "keyClose", s.keyClose) + " | "
-      + cell(set, "timedOn", s.timedOn) + cell(set, "timedLen", s.timedLen) + cell(set, "timedPhase", s.timedPhase) + s.timedSymbols.toFixed(2).padStart(5) + " | "
+      + cell(set, "timedOn", s.timedOn) + cell(set, "timedLen", s.timedLen) + cell(set, "timedPhase", s.timedPhase) + (Number.isFinite(s.timedSymbols) ? s.timedSymbols.toFixed(2).padStart(5) : pct(s.timedSymbols)) + " | "
       + cell(set, "freeOn", s.freeOn) + cell(set, "freeShifted", s.freeShifted) + cell(set, "freePhase", s.freePhase));
   }
   if (differ.length) console.log(`\nno change is shown for ${differ.join(", ")}: not the same clips, recordings, model output and truth as in "${args.against}".`);
   console.log("\nerrors per 100 true notes:");
   for (const [set, s] of table) console.log(set.padEnd(18) + Object.entries(s.errors).map(([k, v]) => `${k} ${v}`).join("  "));
+  console.log("\nMolina errors per 100 true notes:");
+  for (const [set, errors] of molinaTable) console.log(set.padEnd(18) + Object.entries(errors).map(([k, v]) => `${k} ${v}`).join("  "));
   if (args.save) {
     mkdirSync(join(args.out, "results"), { recursive: true });
-    writeFileSync(join(args.out, "results", args.save + ".json"), JSON.stringify({ summary: Object.fromEntries(table), rows: rows.map(({ transcribed, ...r }) => r) }, null, 1));
+    writeFileSync(join(args.out, "results", args.save + ".json"), JSON.stringify({ summary: Object.fromEntries(table), molinaErrors: Object.fromEntries(molinaTable), rows: rows.map(({ transcribed, ...r }) => r) }, null, 1));
   }
 }
