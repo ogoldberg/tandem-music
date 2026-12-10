@@ -164,6 +164,22 @@ export function madeComment(project, options = {}) {
   return ["Made with Tandem. Who made each part:", ...madeEntries(project, options).map(e => `${e.name}: ${e.made}`)].join(" ");
 }
 
+// PROV.1: the comment of a recording downloaded on its own (Download music, Download polished vocal, Download tuned
+// voice), or null for one that is only the person's voice. The music is Demucs' separation of the take; the polished
+// and tuned voice are made from the take the studio works on (`take()`), which is Demucs' separated vocal when the
+// take was separated (separating, or going back to the full recording, clears them), and then say so first.
+const DOWNLOAD_STEPS = {
+  polished: ["Your voice, cleaned up", "cleaned up by Tandem (EQ, noise gate and compression, no AI model)"],
+  tuned: ["Your voice, pitch-corrected", "pitch-corrected by Tandem (the WORLD vocoder, no AI model)"],
+};
+export function downloadComment(slot, { separated = false } = {}) {
+  const heading = "Made with Tandem. Who made each part:";
+  if (slot === "accompaniment") return `${heading} The music behind your voice: Separated from your recording by an AI model (Demucs).`;
+  const step = DOWNLOAD_STEPS[slot];
+  if (!step || !separated) return null;
+  return `${heading} ${step[0]}: Your recording, separated from the music behind it by an AI model (Demucs), then ${step[1]}.`;
+}
+
 // made.txt: a heading, a line a part, and what the words mean.
 export function madeText(project, options = {}) {
   const lines = madeEntries(project, options).map(e => `${e.name}: ${e.made}`);

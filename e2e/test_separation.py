@@ -21,6 +21,7 @@ from tandem_desktop.ai_keys import AISettings
 from tandem_desktop.projects import ProjectFolders
 from test_desktop import Dialogs, MemoryKeys, free_port, open_app
 from test_studio import IDB_DRAFT, draft_audio, wait_for_draft_audio
+from test_made import icmt
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tests"))
 import separation_fixture as fx  # noqa: E402
@@ -145,6 +146,25 @@ def test_a_song_is_separated_and_transcribed_from_its_voice(page, app, tmp_path)
         page.click("#exportstems")
     names = zipfile.ZipFile(info.value.path()).namelist()
     assert {"vocal-original.wav", "vocal-separated.wav", "accompaniment.wav"} <= set(names), names
+    # PROV.1: Download music says Demucs separated it, and keeps the separated audio as it was stored.
+    with page.expect_download() as info:
+        page.click("#downloadband")
+    music = open(info.value.path(), "rb").read()
+    assert icmt(music) == ("Made with Tandem. Who made each part: The music behind your voice: "
+                           "Separated from your recording by an AI model (Demucs).")
+    stored = bytes(page.evaluate("""async id => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('recordings');
+      const file = await (await dir.getFileHandle(id)).getFile();
+      return [...new Uint8Array(await file.arrayBuffer())]; }""", links["accompaniment"]["id"]))
+    assert music[8:len(stored)] == stored[8:], "the music's own bytes are kept, the comment added after them"
+    # A voice polished after separating is the separated vocal, and its download says so first.
+    page.click("#polish")
+    expect(page.locator("#status")).to_have_text("Vocal polished. Compare Original and Polished.")
+    with page.expect_download() as info:
+        page.click("#downloadvocal")
+    assert icmt(open(info.value.path(), "rb").read()) == (
+        "Made with Tandem. Who made each part: Your voice, cleaned up: Your recording, separated from the music behind it "
+        "by an AI model (Demucs), then cleaned up by Tandem (EQ, noise gate and compression, no AI model).")
     # A reload restores the separation from the draft.
     page.reload()
     page.wait_for_function("document.getElementById('notecount').textContent !== ''")

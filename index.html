@@ -53,11 +53,11 @@ import {takeLatency,saveLatency,latencyText,deviceKeyFor,browserEstimate,measure
 import {startPitchGuide,guideReading,hzToMidi,drawPitchStrip} from './pitch.js';
 import {GROOVES,grooveById,grooveHits,barsToCover,withBeat,FILLS,fillById,withFills} from './beats.js';
 import {createIdeaStore,ideaTitle} from './ideas.js';
-import {readBundle,isBundle,writeBundle,toWav,encodeWav,ideaProject,bundleFileName,songFileName,BUNDLE_TYPE} from './bundle.js';
+import {readBundle,isBundle,writeBundle,toWav,encodeWav,withWavComment,ideaProject,bundleFileName,songFileName,BUNDLE_TYPE} from './bundle.js';
 import {midiFile,exportKey,arrangementSeconds,monoOf,stemsZip,levelExport,levelLine,STEM_RATE,PROGRAMS} from './daw.js';
 import {musicXml} from './notation.js';
 import {songSheet} from './sheet.js';
-import {dawProject} from './dawproject.js'; import {MADE_PARTS,cleanMade,trackMade,madeText,madeComment,chatMarks} from './made.js';
+import {dawProject} from './dawproject.js'; import {MADE_PARTS,cleanMade,trackMade,madeText,madeComment,chatMarks,downloadComment} from './made.js';
 import {tuneInChunks,sectionLimits,harmonyTargets,keepSpans,harmonyFingerprint,HARMONY_LOWEST,HARMONY_HIGHEST} from './tuning.js';
 import {STEPS,HELPERS,PITCH_AMOUNTS,BEAT_STYLES,normalizeSettings,readSettings,writeSettings,afterTake,stepSummaries,speedText,pitchAmountName,nextStep,previousStep,isChords,planSentence,layerSentence,takeReport,VIEWS,VIEW_GROUPS,viewById,nextView,previousView,playsText,beforeText,viewSummaries,suggestNext,songLines,MOVES,studioPart,guidedPlace,resumeCard,intoLine} from './guide.js';
 import {levelOf,noteLevels} from './levels.js';
@@ -969,6 +969,8 @@ async function renderParts(p,minFrames=0,{voice=true}={}){status('Loading instru
 // the render does not drop its synthesized voice from the status.
 // MIX.2: Export WAV, Share and Export stems level the mix and the stems by one gain (`levelExport`), so they agree.
 // PROV.1: what made.txt and the WAVs' ICMT comment list: the parts and recordings the export holds.
+// PROV.1: a recording downloaded on its own carries downloadComment's line when Tandem or an AI model had a hand in it.
+async function downloadMade(blob,slot){const comment=downloadComment(slot,{separated:!!vocal});download(comment?new Blob([withWavComment(new Uint8Array(await blob.arrayBuffer()),comment)],{type:'audio/wav'}):blob,fileFor(slot==='accompaniment'?'music':slot))}
 const madeOptions=(parts,layers=[],vocals={})=>({recordings:[...Object.keys(parts),...layers.map(l=>l.key).filter(Boolean),...Object.keys(vocals)],voiceFrom:tuned?'tuned':polished?'polished':vocal?'vocal':'original',heard:true});
 // PROV.1: the mix Export WAV and Share the song send says who made each part it holds in its ICMT comment.
 async function renderAudio(){const p=structuredClone(state),{parts,frames,layers,note}=await renderParts(p),l=levelExport({parts,layers},frames);return {blob:new Blob([encodeWav(l.mix,STEM_RATE,{comment:madeComment(p,madeOptions(l.parts))})],{type:'audio/wav'}),note,gain:l.gain,level:levelLine(l.gain,l.peak)}}
@@ -1304,8 +1306,8 @@ $('playvoice2sung').onclick=()=>{const b=sungBlob();if(b)playBlob(b).catch(e=>st
 $('voice2sungmute').onchange=()=>{const on=$('voice2sungmute').checked;edit(on?'Mute sung harmony':'Unmute sung harmony',()=>{if(state.voice2_sung)state.voice2_sung={...state.voice2_sung,muted:on}})};
 $('removevoice2sung').onclick=()=>edit('Remove sung harmony',()=>{state.voice2_sung=null;dropPlaced('voice2_sung')});
 $('playtuned').onclick=()=>playBlob(tuned).catch(e=>status(e.message));
-$('downloadtuned').onclick=()=>download(tuned,fileFor('tuned'));
-$('original').onclick=()=>playBlob(audio).catch(e=>status(e.message));$('polished').onclick=()=>playBlob(polished).catch(e=>status(e.message));$('downloadvocal').onclick=()=>download(polished,fileFor('polished'));
+$('downloadtuned').onclick=()=>downloadMade(tuned,'tuned');
+$('original').onclick=()=>playBlob(audio).catch(e=>status(e.message));$('polished').onclick=()=>playBlob(polished).catch(e=>status(e.message));$('downloadvocal').onclick=()=>downloadMade(polished,'polished');
 function apiUrl(path){const base=$('api').value.trim().replace(/\/+$/,'');return (base||window.location.origin)+path}
 // DESK.2: the Mac app's launcher gives its own window a per-launch secret (window.tandemLaunch); every
 // request to the app's own server carries it in a header, and it is never sent to another server.
@@ -1575,7 +1577,7 @@ $('separate').onclick=async()=>{
   finally{separating=null;cancelSeparation=false;$('separate').textContent='Separate voice from music';showSeparation(vocal,accompaniment)}
 };
 $('playvocal').onclick=()=>playBlob(vocal).catch(e=>status(e.message));$('playband').onclick=()=>playBlob(accompaniment).catch(e=>status(e.message));
-$('downloadband').onclick=()=>download(accompaniment,fileFor('music'));
+$('downloadband').onclick=()=>downloadMade(accompaniment,'accompaniment');
 $('usefull').onclick=()=>{clearDerived(false,{thisComp:true});showSeparation(null,null);saveDraftAudio();$('separateinfo').textContent='Using the full recording again: Transcribe, Polish and Tune work on all of it.';status($('separateinfo').textContent)};
 if(launch){canSeparate=true;showSeparation(vocal,accompaniment)}
 // GEN.2: in the Mac app's own window, Generate band sends the melody (the melody notes rendered with their instrument, or

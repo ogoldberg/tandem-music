@@ -4,12 +4,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   MADE_PARTS, MAKERS, UNKNOWN, CHAT_ACTIONS, cleanMade, trackMade, chatMarks, makersLine, partMadeLine, madeEntries,
-  madeText, madeComment, MADE_FILE,
+  madeText, madeComment, MADE_FILE, downloadComment,
 } from "../made.js";
 import { midiFile, stemsZip } from "../daw.js";
 import { musicXml } from "../notation.js";
 import { projectXml, dawProject } from "../dawproject.js";
-import { encodeWav, wavComment, unzipFiles } from "../bundle.js";
+import { encodeWav, wavComment, withWavComment, unzipFiles } from "../bundle.js";
 import { projectFromState } from "../versions.js";
 import { madeSong, madeDrums, madeOutputs, MADE_AUDIO } from "./fixtures/make_made_fixture.mjs";
 
@@ -216,4 +216,37 @@ test("the Tandem file carries made.txt when the writer gives it, and opens as be
   assert.deepEqual(back.project.made, project.made);
   assert.deepEqual([...(await unzipFiles(writeBundle({ name: "Song", project, recordings: { original } }))).keys()],
     ["tandem.json", "project.json", "original.wav"], "without made, the file is as before");
+});
+
+test("a recording downloaded on its own: the music names Demucs, the polished or tuned voice only when made from the separated vocal", () => {
+  const music = downloadComment("accompaniment");
+  assert.equal(music, "Made with Tandem. Who made each part: The music behind your voice: Separated from your recording by an AI model (Demucs).");
+  assert.equal(downloadComment("accompaniment", { separated: true }), music);
+  assert.equal(downloadComment("polished"), null, "the person's own voice, cleaned up, carries no comment");
+  assert.equal(downloadComment("tuned", { separated: false }), null);
+  assert.equal(downloadComment("polished", { separated: true }), "Made with Tandem. Who made each part: Your voice, cleaned up: Your recording, "
+    + "separated from the music behind it by an AI model (Demucs), then cleaned up by Tandem (EQ, noise gate and compression, no AI model).");
+  assert.match(downloadComment("tuned", { separated: true }), /^Made with Tandem\. Who made each part: Your voice, pitch-corrected: Your recording, separated from the music behind it by an AI model \(Demucs\), then pitch-corrected by Tandem \(the WORLD vocoder, no AI model\)\.$/);
+  assert.equal(downloadComment("original", { separated: true }), null);
+});
+
+test("withWavComment adds the comment to a WAV made elsewhere and leaves its audio as it was", () => {
+  for (const n of [101, 100]) {
+    const plain = encodeWav(Float32Array.from({ length: n }, (_, i) => Math.sin(i) * 0.5), 8000);
+    // A chunk of odd length after the data, as another writer may leave, so the LIST chunk needs a pad byte first.
+    const extra = new Uint8Array(plain.length + 9), v = new DataView(extra.buffer);
+    extra.set(plain); extra.set([..."junk"].map(c => c.charCodeAt(0)), plain.length); v.setUint32(plain.length + 4, 1, true);
+    v.setUint32(4, extra.length - 8, true);
+    for (const wav of [plain, extra]) {
+      const comment = downloadComment("accompaniment"), out = withWavComment(wav, comment);
+      assert.deepEqual(out.subarray(8, wav.length), wav.subarray(8), "every byte after the RIFF size is kept");
+      assert.equal(new DataView(out.buffer).getUint32(4, true), out.length - 8);
+      assert.equal(out.length % 2, 0);
+      assert.equal(wavComment(out), comment);
+    }
+  }
+  const notWav = new Uint8Array([1, 2, 3]);
+  assert.equal(withWavComment(notWav, "x"), notWav);
+  const plain = encodeWav(new Float32Array(10), 8000);
+  assert.equal(withWavComment(plain, null), plain);
 });

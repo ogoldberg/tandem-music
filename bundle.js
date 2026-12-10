@@ -168,6 +168,22 @@ export function encodeWav(samples, sampleRate, { comment = null } = {}) {
   return out;
 }
 
+// PROV.1: a WAV made elsewhere (a Demucs stem, a polished or tuned voice) with `comment` added as a LIST/INFO ICMT
+// chunk after its own chunks; the audio is not decoded or written again. Bytes that are not a WAV, or no comment,
+// come back as they were.
+export function withWavComment(bytes, comment) {
+  if (!comment || !isWav(bytes)) return bytes;
+  const text = new TextEncoder().encode(comment), icmt = text.length + 1, info = 4 + 8 + icmt + (icmt & 1);
+  const pad = bytes.length & 1, out = new Uint8Array(bytes.length + pad + 8 + info), v = new DataView(out.buffer);
+  const tag = (o, s) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  out.set(bytes);
+  const at = bytes.length + pad;
+  tag(at, "LIST"); v.setUint32(at + 4, info, true); tag(at + 8, "INFO");
+  tag(at + 12, "ICMT"); v.setUint32(at + 16, icmt, true); out.set(text, at + 20);
+  v.setUint32(4, out.length - 8, true);
+  return out;
+}
+
 // PROV.1: the ICMT comment of a WAV encodeWav wrote with one, else null.
 export function wavComment(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
