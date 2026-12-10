@@ -47,9 +47,11 @@ const key = n => JSON.stringify(n);
 // the makers in order, of each part a generator or the chat wrote in this edit ({harmony: "tandem"},
 // {drums: ["tandem", "ai"]}); any other part that changed was changed
 // by the person. A part none of whose earlier notes is left was replaced, so its maker starts again; otherwise the
-// maker is added to the part's makers ("unknown" first when nobody knew who made it). A part marked "keep" was
-// changed in a way that is not authorship (a new tempo moves every note) and keeps its makers. An emptied part has
-// no entry, and a part of unknown origin left as it was keeps none.
+// maker is added to the part's makers ("unknown" first when nobody knew who made it). A part marked "edit" had its
+// own notes changed (moved, transposed, resized, quantized), so it is never read as replaced, even when every note
+// moved: its makers stay and the editor is added. A part marked "keep" was changed in a way that is not authorship
+// (a new tempo moves every note) and keeps its makers. An emptied part has no entry, and a part of unknown origin
+// left as it was keeps none.
 export function trackMade(before, after, marks = {}) {
   const was = cleanMade(before?.made);
   const out = {};
@@ -61,7 +63,7 @@ export function trackMade(before, after, marks = {}) {
     if (key(old) !== key(now) && !(named.includes("keep") && !writers.length && old.length)) {
       const who = writers.length ? [...new Set(writers)] : ["person"];
       const kept = new Set(old.map(key));
-      const replaced = !old.length || !now.some(n => kept.has(key(n)));
+      const replaced = !old.length || (!named.includes("edit") && !now.some(n => kept.has(key(n))));
       list = replaced ? who : [...list, ...who.filter(m => !list.includes(m))];
     }
     if (list.length && !(list.length === 1 && list[0] === UNKNOWN)) out[part] = list;
@@ -75,7 +77,7 @@ export function trackMade(before, after, marks = {}) {
 const CHAT_MAKERS = {
   set_tempo: () => Object.fromEntries(MADE_PARTS.map(p => [p, "keep"])),
   set_instrument: () => ({}),
-  transpose: () => ({ notes: "ai" }),
+  transpose: () => ({ notes: ["ai", "edit"] }),
   add_note: () => ({ notes: "ai" }),
   add_hit: () => ({ drums: "ai" }),
   remove_track: a => (a?.track === "rhythm" ? { drums: "ai" } : { notes: "ai" }),
@@ -92,7 +94,7 @@ export function chatMarks(actions) {
   const marks = {};
   for (const a of Array.isArray(actions) ? actions : []) {
     const named = Object.hasOwn(CHAT_MAKERS, a?.type) ? CHAT_MAKERS[a.type](a) : {};
-    for (const [part, who] of Object.entries(named)) (marks[part] ??= []).push(who);
+    for (const [part, who] of Object.entries(named)) (marks[part] ??= []).push(...[].concat(who));
   }
   return marks;
 }
@@ -118,12 +120,18 @@ export function partMadeLine(project, part) {
 const BAND_MODELS = { "musicgen-melody": "MusicGen-Melody", mrt2_small: "Magenta RealTime 2" };
 const BAND_FOLLOWS = { melody: "your melody", recording: "your recording", notes: "the song's melody and chords notes" };
 const TIMBRE_NAMES = { sax: "a soprano sax", guitar: "an electric guitar", organ: "a church organ" };
-const VOICE_FROM = {
-  original: "Your recording, as you sang it.",
-  polished: "Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model).",
-  tuned: "Your recording, pitch-corrected by Tandem (the WORLD vocoder, no AI model).",
-  vocal: "Your recording, separated from the music behind it by an AI model (Demucs).",
-};
+const CLEANED = "cleaned up by Tandem (EQ, noise gate and compression, no AI model)";
+const CORRECTED = "pitch-corrected by Tandem (the WORLD vocoder, no AI model)";
+const SEPARATED = "separated from the music behind it by an AI model (Demucs)";
+// What made a voice recording. The polished and tuned voice are made from the take the studio works on (`take()`),
+// which is Demucs' separated vocal when the take was separated (separating, or going back to the full recording,
+// clears them), and then say so first.
+function voiceMade(from, separated) {
+  if (from === "vocal") return `Your recording, ${SEPARATED}.`;
+  const step = from === "polished" ? CLEANED : from === "tuned" ? CORRECTED : null;
+  if (!step) return "Your recording, as you sang it.";
+  return separated ? `Your recording, ${SEPARATED}, then ${step}.` : `Your recording, ${step}.`;
+}
 
 // Every part and recording the export holds, each {name, made}: the note parts that have notes, then the recordings
 // named in `recordings` (the stem names the export holds: "voice" with `voiceFrom` naming the recording it is,
@@ -131,16 +139,17 @@ const VOICE_FROM = {
 // With `heard`, a note part is listed only when `recordings` holds its stem (melody, harmony, voice2, drums), as a mix
 // or stems export holds only the parts the mixer lets through; without it every note part with notes is.
 const STEM_OF = { notes: "melody", harmony: "harmony", voice2: "voice2", drums: "drums" };
-export function madeEntries(project, { recordings = [], voiceFrom = "original", heard = false } = {}) {
-  const made = cleanMade(project?.made), has = new Set(recordings), out = [];
+// `separated` says the take was separated (by default: when `recordings` holds the separated vocal).
+export function madeEntries(project, { recordings = [], voiceFrom = "original", heard = false, separated = null } = {}) {
+  const made = cleanMade(project?.made), has = new Set(recordings), out = [], split = separated ?? has.has("vocal");
   for (const part of MADE_PARTS) {
     if (Array.isArray(project?.[part]) && project[part].length && (!heard || has.has(STEM_OF[part]))) out.push({ name: PART_NAMES[part], made: makersLine(made[part]) });
   }
-  if (has.has("voice")) out.push({ name: "Your voice", made: VOICE_FROM[voiceFrom] ?? VOICE_FROM.original });
-  if (has.has("original")) out.push({ name: "Your voice as recorded", made: VOICE_FROM.original });
-  if (has.has("polished")) out.push({ name: "Your voice, cleaned up", made: VOICE_FROM.polished });
-  if (has.has("tuned")) out.push({ name: "Your voice, pitch-corrected", made: VOICE_FROM.tuned });
-  if (has.has("vocal")) out.push({ name: "Your voice, separated", made: VOICE_FROM.vocal });
+  if (has.has("voice")) out.push({ name: "Your voice", made: voiceMade(voiceFrom, split) });
+  if (has.has("original")) out.push({ name: "Your voice as recorded", made: voiceMade("original", split) });
+  if (has.has("polished")) out.push({ name: "Your voice, cleaned up", made: voiceMade("polished", split) });
+  if (has.has("tuned")) out.push({ name: "Your voice, pitch-corrected", made: voiceMade("tuned", split) });
+  if (has.has("vocal")) out.push({ name: "Your voice, separated", made: voiceMade("vocal", split) });
   if (has.has("accompaniment")) out.push({ name: "The music behind your voice", made: "Separated from your recording by an AI model (Demucs)." });
   if (has.has("band") && project?.band) {
     const b = project.band;
@@ -168,16 +177,12 @@ export function madeComment(project, options = {}) {
 // voice), or null for one that is only the person's voice. The music is Demucs' separation of the take; the polished
 // and tuned voice are made from the take the studio works on (`take()`), which is Demucs' separated vocal when the
 // take was separated (separating, or going back to the full recording, clears them), and then say so first.
-const DOWNLOAD_STEPS = {
-  polished: ["Your voice, cleaned up", "cleaned up by Tandem (EQ, noise gate and compression, no AI model)"],
-  tuned: ["Your voice, pitch-corrected", "pitch-corrected by Tandem (the WORLD vocoder, no AI model)"],
-};
+const DOWNLOAD_NAMES = { polished: "Your voice, cleaned up", tuned: "Your voice, pitch-corrected" };
 export function downloadComment(slot, { separated = false } = {}) {
   const heading = "Made with Tandem. Who made each part:";
   if (slot === "accompaniment") return `${heading} The music behind your voice: Separated from your recording by an AI model (Demucs).`;
-  const step = DOWNLOAD_STEPS[slot];
-  if (!step || !separated) return null;
-  return `${heading} ${step[0]}: Your recording, separated from the music behind it by an AI model (Demucs), then ${step[1]}.`;
+  if (!DOWNLOAD_NAMES[slot] || !separated) return null;
+  return `${heading} ${DOWNLOAD_NAMES[slot]}: ${voiceMade(slot, true)}`;
 }
 
 // made.txt: a heading, a line a part, and what the words mean.

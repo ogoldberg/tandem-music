@@ -90,8 +90,9 @@ export const HANDLERS = Object.freeze({
 // Runs the server's validated actions in order; an action this studio does not know is skipped, and one that
 // cannot run on this song (chords without a melody) is skipped with its reason pushed to `problems`, leaving the
 // project as the earlier actions left it. context.key is the key the studio's key menu chose (null: the melody's).
-// Returns how many ran.
-export function applyActions(project, actions, { key = null, problems = [], bars = null, reports = [] } = {}) {
+// context.step, when given, is called after each action the studio knows, with the action and a copy of the project
+// as it was before it (PROV.1 credits each action's own change). Returns how many ran.
+export function applyActions(project, actions, { key = null, problems = [], bars = null, reports = [], step = null } = {}) {
   let ran = 0;
   // set_tempo changes the tempo and leaves the hits, so a starter beat stops reading as one (isStarterBeat is at the
   // project's tempo). The drums as they last were a starter beat are remembered, and a later set_feel is told when
@@ -104,8 +105,10 @@ export function applyActions(project, actions, { key = null, problems = [], bars
   for (const a of Array.isArray(actions) ? actions : []) {
     const run = a && Object.hasOwn(HANDLERS, a.type) ? HANDLERS[a.type] : null;
     if (!run) continue;
+    const was = step ? structuredClone(project) : null;
     try { run(project, a, { key, bars, reports, starter: starter !== null && JSON.stringify(project.drums) === starter }); ran++; }
     catch (e) { problems.push({ type: a.type, message: e.message }); }
+    if (step) step(a, was);
     starter = read() ?? starter;
   }
   return ran;

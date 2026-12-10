@@ -74,7 +74,7 @@ test("every chat action is classified: the model's own notes are the AI's, a gen
   assert.deepEqual([...CHAT_ACTIONS].sort(), registry.actions.map(a => a.name).sort());
   assert.deepEqual(chatMarks([{ type: "add_note" }, { type: "generate_harmony" }]), { notes: ["ai"], harmony: ["tandem"] });
   assert.deepEqual(chatMarks([{ type: "add_beat" }, { type: "add_hit" }]), { drums: ["tandem", "ai"] });
-  assert.deepEqual(chatMarks([{ type: "replace_drums" }, { type: "replace_notes" }, { type: "transpose" }]), { drums: ["ai"], notes: ["ai", "ai"] });
+  assert.deepEqual(chatMarks([{ type: "replace_drums" }, { type: "replace_notes" }, { type: "transpose" }]), { drums: ["ai"], notes: ["ai", "ai", "edit"] });
   assert.deepEqual(chatMarks([{ type: "set_feel" }]), { harmony: ["tandem"], drums: ["tandem"] });
   assert.deepEqual(chatMarks([{ type: "remove_track", track: "rhythm" }]), { drums: ["ai"] });
   assert.deepEqual(chatMarks([{ type: "set_genre" }, { type: "set_instrument" }, { type: "nonsense" }, null]), {});
@@ -186,7 +186,7 @@ test("partMadeLine and madeEntries: a line only for a part someone else had a ha
   assert.deepEqual(names, [
     "Melody: Made by you.",
     "Chords: Written by Tandem's own generator (written rules, no AI model).",
-    "Your voice: Your recording, pitch-corrected by Tandem (the WORLD vocoder, no AI model).",
+    "Your voice: Your recording, separated from the music behind it by an AI model (Demucs), then pitch-corrected by Tandem (the WORLD vocoder, no AI model).",
     "Your voice, separated: Your recording, separated from the music behind it by an AI model (Demucs).",
     "The music behind your voice: Separated from your recording by an AI model (Demucs).",
     "Voice as instrument: Your pitch-corrected voice played as a soprano sax by an AI model (RAVE).",
@@ -249,4 +249,38 @@ test("withWavComment adds the comment to a WAV made elsewhere and leaves its aud
   assert.equal(withWavComment(notWav, "x"), notWav);
   const plain = encodeWav(new Float32Array(10), 8000);
   assert.equal(withWavComment(plain, null), plain);
+});
+
+test("a person's edit of a part's own notes keeps who wrote them, even when every note moves", () => {
+  const ai = song({ notes: [N(60, 0), N(64, 1)], made: { notes: ["ai"] } });
+  const octave = { ...ai, notes: [N(72, 0), N(76, 1)] };
+  assert.deepEqual(trackMade(ai, octave, { notes: "edit" }), { notes: ["ai", "person"] }, "moved up an octave by the person");
+  assert.deepEqual(trackMade(ai, octave), { notes: ["person"] }, "without the mark every note new is a replacement");
+  const mine = song({ notes: [N(60, 0)], made: { notes: ["person"] } });
+  assert.deepEqual(trackMade(mine, { ...mine, notes: [N(62, 0)] }, chatMarks([{ type: "transpose", semitones: 2 }])),
+    { notes: ["person", "ai"] }, "the chat's transpose keeps the person's credit");
+  assert.deepEqual(trackMade(ai, { ...ai, notes: [N(62, 0.5)] }, { notes: "edit" }), { notes: ["ai", "person"] });
+});
+
+test("the chat's actions are credited one by one: a beat replaced by the model's own hit is the AI's", async () => {
+  const { applyActions } = await import("../actions.js");
+  const p = song({ notes: [N(60, 0), N(62, 1), N(64, 2), N(65, 3)], made: { notes: ["person"] } });
+  const steps = [];
+  applyActions(p, [{ type: "add_beat", groove: "straight", bars: 4 }, { type: "replace_drums", drums: [{ k: "snare", t: 0.5 }] }],
+    { step: (a, was) => { steps.push(a.type); p.made = trackMade(was, p, chatMarks([a])); } });
+  assert.deepEqual(steps, ["add_beat", "replace_drums"]);
+  assert.deepEqual(p.drums, [{ k: "snare", t: 0.5 }]);
+  assert.deepEqual(p.made, { notes: ["person"], drums: ["ai"] });
+});
+
+test("the polished or tuned voice in a mix names Demucs first when the take was separated", () => {
+  const p = song({ notes: [N(60, 0)], made: { notes: ["person"] } });
+  for (const [from, step] of [["polished", "cleaned up by Tandem"], ["tuned", "pitch-corrected by Tandem"]]) {
+    const split = madeComment(p, { recordings: ["voice"], voiceFrom: from, separated: true, heard: true });
+    assert.match(split, new RegExp(`Your voice: Your recording, separated from the music behind it by an AI model \\(Demucs\\), then ${step}`));
+    const whole = madeComment(p, { recordings: ["voice"], voiceFrom: from, heard: true });
+    assert.doesNotMatch(whole, /Demucs/);
+  }
+  const stems = madeText(p, { recordings: ["polished", "vocal", "accompaniment"] });
+  assert.match(stems, /Your voice, cleaned up: Your recording, separated .*\(Demucs\), then cleaned up by Tandem/);
 });
