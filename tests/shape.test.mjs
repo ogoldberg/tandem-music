@@ -472,3 +472,28 @@ test("a new part is refused off the bar grid, past 600 s or the section limit, a
   const { grid, ...free } = verse();
   assert.ok(addPart(free, 0, { bars: 4 }).grid);
 });
+
+test("parts added one after another at a speed whose bar is not a whole number of milliseconds stay on the bar lines", () => {
+  // 137 bpm: a bar is 1.75182... s, so four bars rounded to the millisecond drift off the grid if their lengths are added up.
+  const bar = 240 / 137;
+  let p = { bpm: 137, grid: { origin: 0 }, notes: [], harmony: [], voice2: [], drums: [], sections: [{ name: "Verse", from: 0, to: 7.007 }] };
+  for (let k = 1; k <= 12; k++) {
+    p = { ...p, ...addPart(p, p.sections.length - 1, { bars: 4, name: "P" + k }) };
+    const last = p.sections.at(-1);
+    assert.ok(Math.abs(last.to - (k + 1) * 4 * bar) <= 0.001, `part ${k} ends at ${last.to}, not on bar ${(k + 1) * 4}`);
+  }
+});
+
+test("a drum hit played just before the next block's first beat moves with that block", () => {
+  const p = {
+    bpm: 120, grid: { origin: 0 }, notes: [], harmony: [], voice2: [],
+    drums: [{ k: "kick", t: 0 }, { k: "kick", t: 2 }, { k: "kick", t: 3.995 }, { k: "snare", t: 5 }],
+    sections: [{ name: "Verse", from: 0, to: 4 }, { name: "Chorus", from: 4, to: 8 }],
+  };
+  const r = addPart(p, 0, { bars: 2 * 2 });
+  const kicks = r.drums.filter(h => h.k === "kick").map(h => h.t);
+  assert.ok(kicks.includes(11.995), "the early kick is moved with the Chorus");
+  assert.ok(!kicks.includes(3.995), "the early kick is not left before the new part");
+  assert.equal(kicks.filter(t => Math.abs(t - 4) < 0.02).length, 1, "the new part's first beat has one kick, the one carried on");
+  assert.ok(kicks.includes(4), "the bar before's kick is carried on");
+});
