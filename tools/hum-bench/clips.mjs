@@ -6,7 +6,7 @@
 // Synthetic hums: the six public-domain tunes of tests/fixtures/tunes.mjs, each hummed in several ways a real
 // person does (see VARIANTS). Real singing: the English half of the Children's Song Dataset (CC BY-NC-SA 4.0,
 // research only, never in the repository), the first `seconds` of each 4/4 take, cut in a silence.
-import { copyFileSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TUNES } from "../../tests/fixtures/tunes.mjs";
@@ -174,11 +174,16 @@ function hum(name, variantName, seed) {
   return { x, truth };
 }
 
+// A take left out now loses the clip an earlier import wrote for it, so a reused output folder never scores it.
+function leaveOut(out, id) {
+  for (const file of [id + ".wav", id + ".truth.json"]) rmSync(join(out, file), { force: true });
+}
+
 function writeCsdClips(folder, out, limit) {
   const meta = JSON.parse(readFileSync(join(folder, "metadata.json"), "utf8"));
   let kept = 0, skipped = 0;
   for (const [id, info] of Object.entries(meta)) {
-    if (info.time_signature !== "4/4") { skipped++; continue; }
+    if (info.time_signature !== "4/4") { leaveOut(out, `csd-${id}`); skipped++; continue; }
     const rows = readFileSync(join(folder, "csv", id + ".csv"), "utf8").trim().split("\n").slice(1).map(l => l.split(","));
     const all = rows.map(r => ({ m: Number(r[2]), t: Number(r[0]), d: Number(r[1]) - Number(r[0]) })).filter(n => Number.isFinite(n.m) && n.d > 0);
     // Cut in the last silence of at least 150 ms before the limit, so no note is cut.
@@ -188,11 +193,11 @@ function writeCsdClips(folder, out, limit) {
       if (end > limit) break;
       if (gap >= 0.15) cut = end + Math.min(0.3, gap / 2);
     }
-    if (cut === null) { skipped++; continue; }
+    if (cut === null) { leaveOut(out, `csd-${id}`); skipped++; continue; }
     const notes = all.filter(n => n.t + n.d <= cut);
     // The score: the dataset's MIDI file, whose notes are the csv's in order; a take whose two do not agree is left out.
     const midi = midiScore(join(folder, "mid", id + ".mid"));
-    if (midi.length !== all.length || midi.some((n, i) => n.m !== all[i].m)) { skipped++; continue; }
+    if (midi.length !== all.length || midi.some((n, i) => n.m !== all[i].m)) { leaveOut(out, `csd-${id}`); skipped++; continue; }
     const { samples, rate } = readWav(join(folder, "wav", id + ".wav"));
     const x = samples.subarray(0, Math.round(cut * rate));
     writeFileSync(join(out, `csd-${id}.wav`), wavBytes(x, rate));
@@ -214,12 +219,12 @@ function writeMolinaClips(folder, out) {
   for (const file of readdirSync(audio).filter(file => file.endsWith(".wav")).sort()) {
     const name = file.slice(0, -4), id = `molina-${name}`;
     const annotation = join(annotations, name + ".GroundTruth.txt");
-    if (!existsSync(annotation)) { skipped++; continue; }
+    if (!existsSync(annotation)) { leaveOut(out, id); skipped++; continue; }
     const wav = join(audio, file);
     const { samples, rate } = readWav(wav);
     const truth = molinaTruth(name, readFileSync(annotation, "utf8"), samples.length / rate);
     // A take whose annotation has no note in it is left out, by its name: its zero scores would count in the mean.
-    if (!truth.sung.length) { console.error(`${name}: ${annotation} has no note in it, left out`); skipped++; continue; }
+    if (!truth.sung.length) { console.error(`${name}: ${annotation} has no note in it, left out`); leaveOut(out, id); skipped++; continue; }
     copyFileSync(wav, join(out, id + ".wav"));
     writeFileSync(join(out, id + ".truth.json"), JSON.stringify(truth));
     kept++;

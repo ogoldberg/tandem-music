@@ -421,3 +421,32 @@ test("the summary excludes absent references and preserves the existing metrics"
     assert.equal(run([["ready", "csd-dev"], ["held", "csd-test", false]]).status, 0);
   });
 }
+
+test("a Molina take left out on a new import loses the clip an earlier import wrote, so a reused folder never scores it", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { molinaTruth, wavBytes } = await import("../tools/hum-bench/clips.mjs");
+  const clips = new URL("../tools/hum-bench/clips.mjs", import.meta.url).pathname;
+  const d = mkdtempSync(join(tmpdir(), "humbench-molina-"));
+  try {
+    const wav = wavBytes(new Float32Array(44100), 44100), out = join(d, "out"), folder = join(out, "clips");
+    for (const dir of ["Audios", "Groundtruth_And_SotaTranscriptions", "out/clips"]) mkdirSync(join(d, dir), { recursive: true });
+    for (const name of ["child1", "child2"]) writeFileSync(join(d, "Audios", name + ".wav"), wav);
+    // An earlier import kept both takes.
+    for (const name of ["child1", "child2"]) {
+      writeFileSync(join(folder, `molina-${name}.wav`), wav);
+      writeFileSync(join(folder, `molina-${name}.truth.json`), JSON.stringify(molinaTruth(name, "0.01 0.51 60.25", 1)));
+    }
+    // Now child1's annotation has no note in it, and child2's is fine.
+    writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child1.GroundTruth.txt"), "invalid row\n");
+    writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child2.GroundTruth.txt"), "0.01 0.51 60.25\n");
+    const r = spawnSync(process.execPath, [clips, "--out", out, "--molina", d], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /1 sung takes from Molina/);
+    assert.equal(existsSync(join(folder, "molina-child1.wav")), false);
+    assert.equal(existsSync(join(folder, "molina-child1.truth.json")), false);
+    assert.equal(existsSync(join(folder, "molina-child2.truth.json")), true);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
