@@ -263,3 +263,54 @@ def test_a_new_song_starts_with_the_whole_idea_not_only_the_tune(browser, server
                 page.check("#gideafit")
                 expect(page.locator("#sections .secblock small")).to_have_text("1 bar")
                 page.click("#gviewback")
+
+
+# GROW.6a: a two-bar Verse at 120 bpm (2 s bars) with a tune, chords and a beat whose second bar differs from its first.
+VERSE = {"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano", "melody_locked": True,
+         "notes": [{"m": 60, "t": 0, "d": 1}, {"m": 62, "t": 2, "d": 1}, {"m": 64, "t": 3, "d": 1.5}],
+         "harmony": [{"m": 48, "t": 0, "d": 2}, {"m": 52, "t": 0, "d": 2}, {"m": 43, "t": 2, "d": 2}],
+         "drums": [{"k": "kick", "t": 0}, {"k": "snare", "t": 1}, {"k": "kick", "t": 2}, {"k": "hat", "t": 2.5}, {"k": "snare", "t": 3}],
+         "sections": [{"name": "Verse", "from": 0, "to": 4}]}
+
+
+def test_add_a_new_part_is_an_empty_block_with_the_beat_carried_on_and_the_chords_asked_for(browser, server_url, tmp_path):
+    path = tmp_path / "verse.json"
+    path.write_text(json.dumps(VERSE))
+    with guided_page(browser, server_url) as page:
+        page.set_input_files("#projectfile", str(path))
+        wait_until(page, "() => document.getElementById('notecount').textContent.startsWith('3')", "the verse opened")
+        open_view(page, "sections")
+        page.click('#sections .secblock[data-section="0"]')
+        expect(page.locator("#addpart")).to_be_visible()
+        assert page.evaluate("document.scrollingElement.scrollWidth") <= 390
+        page.select_option("#partbars", "4")
+        page.select_option("#partchords", "0")
+        before = project(page)
+        page.click("#addpart")
+        expect(page.locator("#gstatus")).to_have_text(
+            "Added Chorus, 4 bars, after Verse: empty for you to sing, with the beat carried on and the chords of Verse 1. Choose its name from the menu.")
+        p = project(page)
+        assert [(b["name"], b["from"], b["to"]) for b in blocks(page)] == [("Verse", 0, 4), ("Chorus", 4, 12)]
+        part = {"from": 4, "to": 12}
+        # No melody in the new part: the held last note stops at its start.
+        assert in_block(p["notes"], part) == []
+        assert p["notes"][-1] == {"m": 64, "t": 3, "d": 1}
+        # The second bar's hits in each of its four bars, and the Verse's chords round twice.
+        for b in range(4):
+            assert in_block(p["drums"], {"from": 4 + 2 * b, "to": 6 + 2 * b}) == [(0, "kick"), (0.5, "hat"), (1, "snare")]
+        assert in_block(p["harmony"], part) == [(0, 48), (0, 52), (2, 43), (4, 48), (4, 52), (6, 43)]
+        assert p["grid"] == {"origin": 0}
+        # The new block is the chosen one, and the name menu names it.
+        expect(page.locator('#sections .secblock[data-section="1"]')).to_have_attribute("aria-pressed", "true")
+        page.select_option("#sectionrename", "Bridge")
+        assert [b["name"] for b in blocks(page)] == ["Verse", "Bridge"]
+        assert page.evaluate("document.scrollingElement.scrollWidth") <= 390
+        page.screenshot(path=str(SHOTS / "grow6a-new-part.png"), full_page=True)
+        # Undo takes the name, then the part, off; Redo brings the part back.
+        page.click("#gundo")
+        page.click("#gundo")
+        after = project(page)
+        for k in ("notes", "harmony", "drums", "sections"):
+            assert after[k] == before[k], k
+        page.click("#gredo")
+        assert [(b["name"], b["to"]) for b in blocks(page)] == [("Verse", 4), ("Chorus", 12)]

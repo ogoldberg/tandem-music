@@ -135,6 +135,13 @@ export function shiftClips(clips, by, key = "voice") {
   return mapClips(clips, [{ from: 0, to: Infinity, shifts: [by] }], key);
 }
 
+// GROW.6a: a gap of `len` seconds opened at song time `at` (a new part put there): what plays from `at` on plays
+// later by `len`, a clip across `at` is split there, and nothing plays in the gap.
+export function insertClips(clips, at, len, key = "voice") {
+  if (!(len > 0)) throw Error("A gap needs a length above zero.");
+  return mapClips(clips, [{ from: 0, to: at, shifts: [0] }, { from: at, to: Infinity, shifts: [len] }], key);
+}
+
 // Sections a and b (a before b) swapped; the stretch between them keeps its length and stays between them.
 export function moveClips(clips, a, b, key = "voice") {
   const lenA = a.to - a.from, lenB = b.to - b.from;
