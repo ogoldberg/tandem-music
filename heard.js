@@ -134,7 +134,18 @@ function settled(runs, o) {
     let start = end - 1;
     while (start > 0 && to - run[start].from < o.settle - EPS) start--;
     if (to - run[start].from < o.settle - EPS || !stable(run, start, end)) return null;
-    while (start > 0 && stable(run, start - 1, end)) start--;
+    // Grown back a thirty-second of its length at a time until a step is not settled, then that
+    // step is halved down to one frame, so a long hold costs a few hundred comparisons, not one a frame.
+    let bad = -1;
+    while (start > 0) {
+      const next = Math.max(0, start - Math.max(1, Math.floor((end - start) / 32)));
+      if (!stable(run, next, end)) { bad = next; break; }
+      start = next;
+    }
+    while (start - bad > 1) {
+      const mid = (start + bad) >> 1;
+      if (stable(run, mid, end)) start = mid; else bad = mid;
+    }
     return run.slice(start);
   };
   // An ending shorter than the smoothing can reach is kept when it held one pitch (moving by no

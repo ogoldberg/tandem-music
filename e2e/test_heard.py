@@ -1,5 +1,6 @@
 """TRANS.3 feedback from the real, on-device Basic Pitch model."""
 import base64
+import re
 import wave
 
 import numpy as np
@@ -38,6 +39,9 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
     expect(toggle).to_have_attribute("aria-pressed", "true")
     line = page.locator("#melodyroll svg.heardline")
     expect(line).to_be_visible()
+    note = page.locator("#melodyroll .note").first
+    expect(page.locator("#melodyroll")).to_have_class(re.compile(r"\bheardon\b"))
+    expect(note).to_have_css("opacity", "0.82")
     mark = page.locator('#melodyroll .heardmark[data-kind="unwritten"]').first
     words = "You held about D♯7 here; no note was written for it."
     expect(mark).to_have_attribute("title", words)
@@ -46,6 +50,8 @@ def test_transcription_feedback_plays_its_stretch_and_goes_after_an_edit(studio,
     assert 1.05 < start < 1.3 and 1.65 < end < 1.95
     toggle.click()
     expect(line).to_have_count(0)
+    expect(page.locator("#melodyroll")).not_to_have_class(re.compile(r"\bheardon\b"))
+    expect(note).to_have_css("opacity", "1")
     expect(page.locator("#heardinfo")).to_be_hidden()
     toggle.click()
     # A polished copy is now the best take; the preview must still play the take that was transcribed.

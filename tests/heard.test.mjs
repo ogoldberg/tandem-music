@@ -101,6 +101,17 @@ test("a long hold is compared without scanning the whole hold for every frame", 
   assert.ok(scans < 128, `whole-hold passes: ${scans}`);
 });
 
+test("a long in-tune hold with vibrato copies a bounded number of frames in all", () => {
+  const t = Array.from({ length: 5167 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => 60 + 0.1 * Math.sin(10 * Math.PI * v)) };
+  const notes = sungNotes(pitch, () => 1);
+  let copies = 0;
+  const { slice } = Array.prototype;
+  Array.prototype.slice = function (...args) { const out = slice.apply(this, args); if (this[0]?.from !== undefined) copies += out.length; return out; };
+  try { assert.deepEqual(heardMarks(notes, pitch), []); } finally { Array.prototype.slice = slice; }
+  assert.ok(copies < 100 * t.length, `frames copied: ${copies}`);
+});
+
 test("a note that starts sharp and settles in tune matches", () => {
   assert.deepEqual(heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.5 ? 60.62 : 60)), []);
 });
