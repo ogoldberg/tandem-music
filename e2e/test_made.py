@@ -225,15 +225,9 @@ def test_a_tuned_voice_for_a_take_that_changed_while_it_was_tuned_is_not_kept(st
     expect(page.locator("#playtuned")).to_be_disabled()
 
 
-def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio, tmp_path):
-    """#198 review round 4: Sing it in my voice on a separated take records `separated` in voice2_sung, and Export stems'
-    made.txt says the sung harmony came from Demucs' separated voice. #198 round 7: it keeps who made the line it was sung
-    on (voice2_sung.made), and made.txt names them after the harmony voice has changed. The Mac app's desktop routes are
-    answered by the test (separation runs no model here); the singing is the real server's WORLD tuning."""
-    from test_sung_harmony import project_file, sung_take
-    from test_studio import import_recording
-    page = studio
-    take = sung_take(tmp_path / "take.wav")
+def fake_separation(page, vocal):
+    """The Mac app's desktop routes, answered by the test (separation runs no model here): Separate gives `vocal` as
+    the separated voice and a tone as the music."""
     page.add_init_script("window.tandemLaunch = {header: 'x-tandem-launch', secret: 's'}")
 
     def desktop(route):
@@ -249,7 +243,7 @@ def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio
             body = {"state": "done", "progress": 1}
         elif path.startswith("separate/j/"):
             return route.fulfill(status=200, content_type="audio/wav",
-                                 body=take.read_bytes() if path.endswith("vocal.wav") else tone())
+                                 body=vocal if path.endswith("vocal.wav") else tone())
         else:
             raise AssertionError("unexpected desktop request " + path)
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
@@ -257,6 +251,18 @@ def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio
     page.route("**/api/desktop/**", desktop)
     page.reload()
     page.wait_for_function("() => document.getElementById('notecount').textContent !== ''")
+
+
+def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio, tmp_path):
+    """#198 review round 4: Sing it in my voice on a separated take records `separated` in voice2_sung, and Export stems'
+    made.txt says the sung harmony came from Demucs' separated voice. #198 round 7: it keeps who made the line it was sung
+    on (voice2_sung.made), and made.txt names them after the harmony voice has changed. The Mac app's desktop routes are
+    answered by the test (separation runs no model here); the singing is the real server's WORLD tuning."""
+    from test_sung_harmony import project_file, sung_take
+    from test_studio import import_recording
+    page = studio
+    take = sung_take(tmp_path / "take.wav")
+    fake_separation(page, take.read_bytes())
     import_recording(page, take)
     song = project_file(tmp_path / "song.json")
     song.write_text(json.dumps({**json.loads(song.read_text()), "made": {"voice2": ["ai", "person"]}}))
@@ -283,6 +289,69 @@ def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio
     assert ("Sung harmony: Your recording, separated from the music behind it by an AI model (Demucs), then moved onto "
             "the harmony voice's notes by Tandem (the WORLD vocoder, no AI model). The notes it follows: Written by the "
             "AI chat (a language model), then changed by you.") in lines, lines
+
+
+
+def test_how_it_grew_credits_demucs_for_the_voice_it_rendered_when_the_take_goes_back_while_it_renders(studio, tmp_path):
+    """#198 review round 12: Export how it grew renders the separated, polished voice it started with, and its comment
+    says Demucs separated it even when Use the full recording comes in before the render is written."""
+    from test_studio import import_recording, tone_wav
+    page = studio
+    take = tone_wav(tmp_path / "take.wav")
+    fake_separation(page, take.read_bytes())
+    page.click("#demo")  # notes, so the render has a part to hold after it has chosen the voices
+    import_recording(page, take)
+    show_part(page, "voice")
+    page.click("#separate")
+    expect(page.locator("#status")).to_contain_text("Separated the voice from the music.")
+    page.click("#polish")
+    expect(page.locator("#status")).to_contain_text("Vocal polished.")
+    page.evaluate("""() => { const o = OfflineAudioContext.prototype.startRendering; let armed = true;
+      window.releaseRender = null;
+      OfflineAudioContext.prototype.startRendering = function () {
+        if (!armed) return o.call(this);
+        armed = false;
+        return new Promise(r => { window.releaseRender = () => r(o.call(this)); }); }; }""")
+    with page.expect_download(timeout=60_000) as info:
+        page.click("#exportevolution")
+        page.wait_for_function("() => !!window.releaseRender")
+        page.click("#usefull")
+        page.wait_for_function("() => document.getElementById('usefull').disabled")
+        page.evaluate("() => window.releaseRender()")
+    with open(info.value.path(), "rb") as f:
+        comment = icmt(f.read())
+    assert re.search(r"Your voice, cleaned up: Your recording, separated .*Demucs.*then cleaned up", comment), comment
+
+
+def test_how_it_grew_does_not_credit_a_separated_voice_that_ends_before_its_section(studio, tmp_path):
+    """#198 review round 12: a one-second separated voice is silent in its own section (the melody comes in later), so
+    Export how it grew plays nothing there and its comment does not name Demucs."""
+    import numpy as np
+    from test_studio import import_recording
+    page = studio
+    take = tmp_path / "take.wav"
+    take.write_bytes(tone(seconds=1.0))
+    fake_separation(page, tone(seconds=1.0, hz=330))
+    import_recording(page, take)
+    open_project(page, tmp_path, {"notes": [{"m": 60 + 2 * i, "t": 4 + i * 0.5, "d": 0.4} for i in range(4)],
+                                  "drums": []})
+    expect(page.locator("#notecount")).to_contain_text("4")
+    show_part(page, "voice")
+    page.click("#separate")
+    expect(page.locator("#status")).to_contain_text("Separated the voice from the music.")
+    wav = download(page, "#exportevolution")
+    expect(page.locator("#status")).to_contain_text("Exported how the song grew")
+    status = page.locator("#status").text_content()
+    comment = icmt(wav)
+    assert "Demucs" not in comment and "Melody:" in comment, (comment, status)
+    import wave
+    with wave.open(io.BytesIO(wav)) as w:
+        rate = w.getframerate()
+        x = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float64) / 32767
+    # The take ends at 1 s; the separated voice's section (2 to 4 s of a 6 s song in three) is silent; the melody
+    # comes in from 4 s.
+    assert np.max(np.abs(x[int(1.05 * rate):int(3.95 * rate)])) < 1e-3, status
+    assert np.max(np.abs(x[int(4.2 * rate):int(5.8 * rate)])) > 0.01, status
 
 
 def open_project(page, tmp_path, fields, name="song.json"):
