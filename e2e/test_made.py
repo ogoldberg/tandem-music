@@ -9,6 +9,8 @@ import json
 import re
 import zipfile
 
+import pytest
+
 from playwright.sync_api import expect
 
 from conftest import show_part
@@ -469,3 +471,47 @@ def test_make_it_a_song_credits_tandem_for_the_ending_it_writes_when_the_beat_ge
         p = json.loads(page.evaluate(RAW_DRAFT))
         assert len(p["drums"]) < 17 and any(h["k"] == "snare" for h in p["drums"]), p["drums"]
         assert p["made"]["drums"] == ["ai", "tandem"], p["made"]
+
+
+
+@pytest.mark.parametrize("stem", ["vocal", "accompaniment"])
+def test_a_song_reopened_with_one_separated_stem_keeps_it_and_its_demucs_credit(studio, tmp_path, stem):
+    """#198 review rounds 13 and 14: a Tandem file holding one of the separated stems (vocal.wav or accompaniment.wav)
+    but not the other, opened through Open project, keeps the one it has: the polished voice made from the separated
+    voice and the mix still say Demucs separated it, Download music is there with the music, and the next Save song
+    keeps the stem."""
+    from test_sections import SONG3
+    page = studio
+    project = {"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano", "melody_locked": True,
+               **SONG3, "made": {"notes": ["person"]}}
+    bundle = tmp_path / "one-stem.tandem.zip"
+    with zipfile.ZipFile(bundle, "w") as z:
+        z.writestr("tandem.json", json.dumps({"format": "tandem-bundle", "version": 1, "name": "One stem"}))
+        z.writestr("project.json", json.dumps(project))
+        z.writestr("original.wav", tone(hz=330))
+        z.writestr("polished.wav", tone(hz=330))
+        z.writestr(stem + ".wav", tone(hz=330 if stem == "vocal" else 220))
+    page.set_input_files("#projectfile", str(bundle))
+    expect(page.locator("#status")).to_have_text("Opened One stem with its recordings.")
+    show_part(page, "voice")
+    music = stem == "accompaniment"
+    expect(page.locator("#separateinfo")).to_contain_text(
+        "Restored the separated " + ("music (the separated voice was not there)" if music
+                                     else "voice (the separated music was not there)"))
+    if music:
+        expect(page.locator("#downloadband")).to_be_enabled()
+        expect(page.locator("#playvocal")).to_be_disabled()
+        assert icmt(download(page, "#downloadband")) == ("Made with Tandem. Who made each part: The music behind your "
+                                                         "voice: Separated from your recording by an AI model (Demucs).")
+    else:
+        expect(page.locator("#playvocal")).to_be_enabled()
+        expect(page.locator("#downloadband")).to_be_disabled()
+    demucs = ("Your recording, separated from the music behind it by an AI model (Demucs), then cleaned up by Tandem "
+              "(EQ, noise gate and compression, no AI model).")
+    assert icmt(download(page, "#downloadvocal")) == "Made with Tandem. Who made each part: Your voice, cleaned up: " + demucs
+    page.click("#mute-voice")  # the voice is in the mix once heard
+    comment = icmt(download(page, "#exportwav"))
+    assert "Your voice: " + demucs in comment, comment
+    names = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle"))).namelist()
+    other = "vocal.wav" if music else "accompaniment.wav"
+    assert stem + ".wav" in names and other not in names, names

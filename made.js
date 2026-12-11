@@ -57,7 +57,9 @@ const start = n => (n && typeof n === "object" ? JSON.stringify([n.m ?? n.k, n.t
 // maker is added to the part's makers ("unknown" first when nobody knew who made it). A part marked "edit" had its
 // own notes changed (moved, transposed, resized, quantized), so it is never read as replaced, even when every note
 // moved: its makers stay and the editor is added. A part marked "keep" was changed in a way that is not authorship
-// (a new tempo moves every note) and keeps its makers. A part marked "replace" was written anew as a whole (the chat's
+// (a new tempo moves every note) and keeps its makers. A part marked "wrote" had notes written in this edit even if
+// they match the notes they took the place of (a drawn line over notes at the same pitch and time, #198 review round
+// 14), so its makers take the writer even when the part is note for note as it was. A part marked "replace" was written anew as a whole (the chat's
 // replace_notes and replace_drums, Generate, a starter beat that does not keep the drums), so its makers start again
 // even when a note matches one it had, or the new part is the old one note for note. An emptied part has
 // no entry, and a part of unknown origin left as it was keeps none.
@@ -72,7 +74,7 @@ export function trackMade(before, after, marks = {}) {
     // UNKNOWN names a maker only first (a part copied from one of unknown origin, copiedMakers), as in cleanMade.
     const writers = named.filter((m, i) => MAKERS.includes(m) || (m === UNKNOWN && i === 0));
     if (named.includes("replace") && writers.length) list = [...new Set(writers)];
-    else if (key(old) !== key(now) && !(named.includes("keep") && !writers.length && old.length)) {
+    else if ((key(old) !== key(now) || named.includes("wrote")) && !(named.includes("keep") && !writers.length && old.length)) {
       const who = writers.length ? [...new Set(writers)] : ["person"];
       const kept = new Set(old.map(start));
       const replaced = !old.length || named.includes("replace") || (!named.includes("edit") && !now.some(n => kept.has(start(n))));

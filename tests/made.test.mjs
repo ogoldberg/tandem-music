@@ -610,11 +610,13 @@ test("#198 review round 9: a recording with no clips on the timeline is not in t
 
 test("#198 review round 9: Download tuned voice names Demucs only when the tuned voice was made from the separated vocal", async () => {
   const tunedWav = new Blob([encodeWav(Float32Array.from({ length: 100 }, (_, i) => Math.sin(i) * 0.4), 8000)], { type: "audio/wav" });
-  for (const separated of [false, true]) {
+  // #198 review round 14: a take whose separated music alone was kept (vocal.wav missing from the file) was separated.
+  for (const [separated, music] of [[false, false], [true, false], [true, true]]) {
     const { els, $ } = controls();
     let got = null;
-    studio(["async function downloadMade(", "$('downloadtuned').onclick"], {
-      $, tuned: tunedWav, vocal: separated ? new Blob(["vocal"]) : null, downloadComment, withWavComment,
+    studio(["const wasSeparated=", "async function downloadMade(", "$('downloadtuned').onclick"], {
+      $, tuned: tunedWav, vocal: separated && !music ? new Blob(["vocal"]) : null, accompaniment: music ? new Blob(["music"]) : null,
+      downloadComment, withWavComment,
       download: (blob, name) => { got = { blob, name }; }, fileFor: k => k + ".wav" });
     await els.downloadtuned.onclick();
     assert.equal(got?.name, "tuned.wav");
@@ -683,8 +685,8 @@ test("#198 review round 10: a recording placed nowhere is in neither Hear how it
   const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 2 }], harmony: [], voice2: [], drums: [], placed: { voice: [] },
     made: { notes: ["person"] } };
   const laid = (s, slot, p) => placeSamples(p.placed?.[placeKey(slot)] ?? null, s, STEM_RATE);
-  const render = studio(["async function renderEvolution("], {
-    state, audio: wav, vocal: wav, polished: null, tuned: null, laid, vocalStem: async () => samples, evolutionPlan, mixEvolution,
+  const render = studio(["async function renderEvolution(", "const wasSeparated="], {
+    state, audio: wav, vocal: wav, accompaniment: null, polished: null, tuned: null, laid, vocalStem: async () => samples, evolutionPlan, mixEvolution,
     contentSeconds, madeComment, STEM_RATE, EVO_MIXING: "",
     renderParts: async () => ({ parts: { melody: samples }, frames: samples.length, note: "" }) }, "return renderEvolution;");
   const evo = await render();
@@ -764,4 +766,47 @@ test("#198 review round 13: the separated voice is restored without the separate
   assert.equal(els.playband.disabled, true);
   assert.equal(els.downloadband.disabled, true);
   assert.match(downloadComment("polished", { separated: !!after.vocal }), /Demucs/);
+});
+
+// #198 review round 14: notes written in an edit are the writer's even when they are note for note the ones they took
+// the place of; a part marked "wrote" takes the writer, and an unmarked edit that leaves a part as it was changes nothing.
+test("#198 review round 14: a part marked wrote takes its writer even when its notes are as they were", () => {
+  const notes = [{ m: 60, t: 0.3, d: 0.3 }, { m: 62, t: 1.2, d: 0.3 }];
+  const before = { notes, made: { notes: ["ai"] } }, after = { notes: notes.map(n => ({ ...n })) };
+  assert.deepEqual(trackMade(before, after, { notes: ["person", "wrote"] }).notes, ["ai", "person"]);
+  assert.deepEqual(trackMade(before, after).notes, ["ai"]);
+});
+
+// #198 review round 14: a drawn line laid over one of the AI's notes at the same pitch and time is the person's line,
+// added to the melody's makers; the AI's other note keeps its credit.
+test("#198 review round 14: a drawn note that matches the note it replaces is still the person's", () => {
+  const notes = [{ m: 60, t: 0.3, d: 0.3 }, { m: 62, t: 1.2, d: 0.3 }], drawn = [{ ...notes[0] }];
+  const state = { notes, made: { notes: ["ai"] } };
+  const result = { ...withLine(notes, drawn), drawn };
+  assert.deepEqual(result.notes, notes, "the drawn line leaves the melody note for note as it was");
+  const keep = studio(["function keepLine("], { state, sel: {} },
+    "let keepSel,drawnLine;return r=>{drawnLine={done:true,result:r};keepLine()}");
+  keep(result);
+  assert.deepEqual(state.made.notes, ["ai", "person"]);
+});
+
+// #198 review round 14: a project reopened with the separated music but without the separated voice keeps the music,
+// shows its controls, and still credits Demucs for the polished voice made from the separated voice.
+test("#198 review round 14: the separated music is restored without the separated voice, and still credits Demucs", () => {
+  const { els, $ } = controls();
+  const got = { accompaniment: { a: 1 }, polished: { p: 1 } };
+  const live = studio(["function restoreDerived(", "function showSeparation(", "const wasSeparated="], { $, files: got, renderSung: () => {} },
+    "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1};"
+    + "return ()=>{restoreDerived(files,'from the file');return {vocal,accompaniment,polished,separated:wasSeparated()}}");
+  const after = live();
+  assert.equal(after.vocal, null);
+  assert.equal(after.accompaniment, got.accompaniment);
+  assert.equal(els.separaterow.hidden, false, "the separation row shows on the web too");
+  assert.equal(els.playband.disabled, false);
+  assert.equal(els.downloadband.disabled, false);
+  assert.equal(els.playvocal.disabled, true);
+  assert.equal(els.usefull.disabled, false, "the full recording can be chosen again");
+  assert.equal(els.separate.disabled, false, "the voice can be separated again");
+  assert.match(els.separateinfo.textContent, /^Restored the separated music \(the separated voice was not there\) from the file\./);
+  assert.match(downloadComment("polished", { separated: after.separated }), /Demucs/);
 });
