@@ -17,6 +17,7 @@ import { harmonyFingerprint, harmonyTargets, keepSpans, HARMONY_LOWEST, HARMONY_
 import { addEnding, SECTION_PARTS } from "../sections.js";
 import { isLayerKey } from "../layers.js";
 import { barGrid } from "../bars.js";
+import { withLine } from "../drawline.js";
 import { barPattern, toggleStep, scopeBars, withPattern, tapFields } from "../steps.js";
 import { placeSamples, placeKey, isPlaced } from "../placement.js";
 import { mixGains, channel, scaled, dbToGain } from "../mixer.js";
@@ -728,4 +729,39 @@ test("#198 review round 11: a layer whose clips were all removed is credited in 
   const removed = await run({ "layer-l1": [] });
   assert.doesNotMatch(removed.stem, /Unused Layer/, "a layer placed nowhere is silent, so its stem names nothing");
   assert.doesNotMatch(removed.made, /Unused Layer/);
+});
+
+// #198 review round 13: Draw a melody line that takes every note out is the person's alone, even when a drawn note
+// starts where an old one did; a line that leaves one, cut shorter or not, keeps the melody's makers with the person's.
+test("#198 review round 13: a drawn line that replaces every melody note makes the melody the person's", () => {
+  const run = (notes, drawn) => {
+    const state = { notes, made: { notes: ["ai"] } };
+    const keep = studio(["function keepLine("], { state, sel: {} },
+      "let keepSel,drawnLine;return r=>{drawnLine={done:true,result:r};keepLine()}");
+    keep({ ...withLine(state.notes, drawn), drawn });
+    return state;
+  };
+  assert.deepEqual(run([{ m: 60, t: 0, d: 0.25 }, { m: 62, t: 0.25, d: 0.25 }], [{ m: 60, t: 0, d: 0.5 }]).made.notes, ["person"]);
+  // A note before the line is cut at its start and stays: the AI's note is still in the melody.
+  assert.deepEqual(run([{ m: 60, t: 0, d: 0.5 }, { m: 62, t: 0.5, d: 0.25 }], [{ m: 64, t: 0.25, d: 0.5 }]).made.notes, ["ai", "person"]);
+  // A note after the line stays as it was.
+  assert.deepEqual(run([{ m: 60, t: 0, d: 0.25 }, { m: 62, t: 1, d: 0.25 }], [{ m: 60, t: 0, d: 0.5 }]).made.notes, ["ai", "person"]);
+});
+
+// #198 review round 13: a project reopened with its separated voice but without the separated music still has the voice
+// its polished and tuned recordings were made from, so their downloads and the mix credit Demucs as before.
+test("#198 review round 13: the separated voice is restored without the separated music, and the polished voice still credits Demucs", () => {
+  const { els, $ } = controls();
+  const got = { vocal: { v: 1 }, polished: { p: 1 } };
+  const live = studio(["function restoreDerived(", "function showSeparation("], { $, files: got, renderSung: () => {} },
+    "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1};"
+    + "return ()=>{restoreDerived(files,'from the file');return {vocal,accompaniment,polished}}");
+  const after = live();
+  assert.equal(after.vocal, got.vocal);
+  assert.equal(after.accompaniment, null);
+  assert.equal(els.playvocal.disabled, false);
+  assert.equal(els.usefull.disabled, false, "the full recording can be chosen again");
+  assert.equal(els.playband.disabled, true);
+  assert.equal(els.downloadband.disabled, true);
+  assert.match(downloadComment("polished", { separated: !!after.vocal }), /Demucs/);
 });
