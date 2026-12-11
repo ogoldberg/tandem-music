@@ -41,6 +41,8 @@ RECORDINGS = ("original.wav", "polished.wav", "tuned.wav", "vocal.wav", "accompa
 # PROV.1: who made each part, for people and other apps; the studio writes it with every save and never reads it.
 MADE = "made.txt"
 MAX_MADE = 64 * 1024
+# made.js madeText's first line: a made.txt that starts with it is Tandem's own, which a save replaces or removes.
+MADE_HEADING = b"Who made each part of this song\n"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -180,6 +182,16 @@ def prepare_save_folder(path):
     return path
 
 
+def _is_tandem_made(path):
+    """Whether the folder's made.txt is one Tandem wrote (#198 review round 15): a plain file, no larger than Tandem
+    writes, starting with madeText's heading. Anything else under that name is the person's and is never replaced or
+    removed."""
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MADE:
+        return False
+    with open(path, "rb") as f:
+        return f.read(len(MADE_HEADING)) == MADE_HEADING
+
+
 def write_folder(folder, files):
     """Write a project's files into its folder. Each file is written beside its final name and moved
     into place, recordings first and the project last; Tandem's files the project no longer has (a
@@ -193,6 +205,12 @@ def write_folder(folder, files):
     for name in dict.fromkeys([*order, *RECORDINGS, MADE]):
         if (folder / name).is_dir() and not (folder / name).is_symlink():
             raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
+    # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
+    # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
+    made_here = (folder / MADE).exists() or (folder / MADE).is_symlink()
+    ours = made_here and _is_tandem_made(folder / MADE)
+    if MADE in files and made_here and not ours:
+        raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
     for name in order:
         tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
         try:
@@ -203,9 +221,11 @@ def write_folder(folder, files):
             os.replace(tmp, folder / name)
         finally:
             tmp.unlink(missing_ok=True)
-    for name in (*RECORDINGS, MADE):
+    for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)
+    if MADE not in files and ours:
+        (folder / MADE).unlink(missing_ok=True)
     # A layer or take the project no longer has: its recording goes too. Only plain files named like one.
     for path in folder.iterdir():
         if _extra(path.name) and path.name not in files and path.is_file() and not path.is_symlink():

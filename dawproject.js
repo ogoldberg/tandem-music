@@ -129,8 +129,9 @@ export function metadataXml({ title = "Tandem", key = null, credits = "" } = {})
 
 // The .dawproject file. `audio` maps track slots (AUDIO_TRACKS, and each recorded layer's key) to {samples (mono Float32Array at
 // `rate`, the recording as it is), gain, muted}; vocal takes other than audibleVocal are muted. Each is laid out by its
-// channel's clips in project.placed, so every file starts at the song's zero.
-export function dawProject({ project, audio = {}, rate, key = null, title = "Tandem", date }) {
+// channel's clips in project.placed, so every file starts at the song's zero. `madeFrom` is made.js madeEntries' own: what
+// the polished and tuned voice were each made from, as each recording says.
+export function dawProject({ project, audio = {}, rate, key = null, title = "Tandem", date, madeFrom = {} }) {
   const laid = {};
   for (const [slot, a] of Object.entries(audio)) if (a && a.samples) laid[slot] = { ...a, samples: placeSamples(project?.placed?.[placeKey(slot)] ?? null, a.samples, rate) };
   const slots = audioTracks(project).map(t => t.slot).filter(s => laid[s] && laid[s].samples.length);
@@ -144,9 +145,9 @@ export function dawProject({ project, audio = {}, rate, key = null, title = "Tan
   const encoder = new TextEncoder();
   return zipFiles([
     { name: DAWPROJECT_FILES.project, data: encoder.encode(projectXml(project, { audio: info, rate })) },
-    { name: DAWPROJECT_FILES.metadata, data: encoder.encode(metadataXml({ title, key, credits: madeComment(project, { recordings: slots }) })) },
+    { name: DAWPROJECT_FILES.metadata, data: encoder.encode(metadataXml({ title, key, credits: madeComment(project, { recordings: slots, madeFrom }) })) },
     ...files,
     // PROV.1: who made each track.
-    { name: MADE_FILE, data: encoder.encode(madeText(project, { recordings: slots })) },
+    { name: MADE_FILE, data: encoder.encode(madeText(project, { recordings: slots, madeFrom })) },
   ], date ? { date } : undefined);
 }

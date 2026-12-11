@@ -53,11 +53,11 @@ import {takeLatency,saveLatency,latencyText,deviceKeyFor,browserEstimate,measure
 import {startPitchGuide,guideReading,hzToMidi,drawPitchStrip} from './pitch.js';
 import {GROOVES,grooveById,grooveHits,barsToCover,withBeat,FILLS,fillById,withFills} from './beats.js';
 import {createIdeaStore,ideaTitle} from './ideas.js';
-import {readBundle,isBundle,writeBundle,toWav,encodeWav,withWavComment,ideaProject,bundleFileName,songFileName,BUNDLE_TYPE} from './bundle.js';
+import {readBundle,isBundle,writeBundle,toWav,encodeWav,withWavComment,wavComment,ideaProject,bundleFileName,songFileName,BUNDLE_TYPE} from './bundle.js';
 import {midiFile,exportKey,arrangementSeconds,monoOf,stemsZip,levelExport,levelLine,STEM_RATE,PROGRAMS} from './daw.js';
 import {musicXml} from './notation.js';
 import {songSheet} from './sheet.js';
-import {dawProject} from './dawproject.js'; import {MADE_PARTS,cleanMade,trackMade,madeText,madeComment,chatMarks,downloadComment,copiedMakers,validSungMakers,UNKNOWN} from './made.js';
+import {dawProject} from './dawproject.js'; import {MADE_PARTS,cleanMade,trackMade,madeText,madeComment,chatMarks,downloadComment,recordingComment,recordingMadeFrom,copiedMakers,validSungMakers,UNKNOWN} from './made.js';
 import {tuneInChunks,sectionLimits,harmonyTargets,keepSpans,harmonyFingerprint,HARMONY_LOWEST,HARMONY_HIGHEST} from './tuning.js';
 import {STEPS,HELPERS,PITCH_AMOUNTS,BEAT_STYLES,normalizeSettings,readSettings,writeSettings,afterTake,stepSummaries,speedText,pitchAmountName,nextStep,previousStep,isChords,planSentence,layerSentence,takeReport,VIEWS,VIEW_GROUPS,viewById,nextView,previousView,playsText,beforeText,viewSummaries,suggestNext,songLines,MOVES,studioPart,guidedPlace,resumeCard,intoLine} from './guide.js';
 import {levelOf,noteLevels} from './levels.js';
@@ -903,7 +903,7 @@ $('clearloop').onclick=()=>{const wasLooping=!!playing?.loop,t=songNow();loopZon
 // FIX.1 (review of #90): every stage is mixed before it plays, about two seconds for a three-minute song (longer on a
 // phone), so the status says so while it does.
 const EVO_MIXING='Mixing each stage of how the song grew; a long song takes a few seconds.';
-async function renderEvolution(){status(EVO_MIXING);const p=structuredClone(state),stems={},separated=wasSeparated();let longest=0;for(const [k,blob] of [['original',audio],['vocal',vocal],['polished',polished],['tuned',tuned]])if(blob){const s=laid(await vocalStem(blob),k,p);if(s.length){stems[k]=s;longest=Math.max(longest,s.length)}}const {parts,frames,note}=await renderParts(p,longest,{voice:false});status(EVO_MIXING);Object.assign(stems,parts);const plan=evolutionPlan(Object.keys(stems),contentSeconds(p,longest/STEM_RATE,Object.keys(stems)),{length:frames/STEM_RATE});if(!plan.stages.length)throw Error('Nothing to play yet: record a take or add notes.');const heard=[],samples=mixEvolution(plan,stems,frames,STEM_RATE,heard);return {plan,samples,note,comment:madeComment(p,{recordings:heard,heard:true,separated})}}
+async function renderEvolution(){status(EVO_MIXING);const p=structuredClone(state),stems={},src=voiceSource();let longest=0;for(const [k,blob] of [['original',audio],['vocal',vocal],['polished',polished],['tuned',tuned]])if(blob){const s=laid(await vocalStem(blob),k,p);if(s.length){stems[k]=s;longest=Math.max(longest,s.length)}}const {parts,frames,note}=await renderParts(p,longest,{voice:false});status(EVO_MIXING);Object.assign(stems,parts);const plan=evolutionPlan(Object.keys(stems),contentSeconds(p,longest/STEM_RATE,Object.keys(stems)),{length:frames/STEM_RATE});if(!plan.stages.length)throw Error('Nothing to play yet: record a take or add notes.');const heard=[],samples=mixEvolution(plan,stems,frames,STEM_RATE,heard);return {plan,samples,note,comment:madeComment(p,{recordings:heard,heard:true,...await src})}}
 const evolutionLine=plan=>plan.stages.map(s=>s.label).join(', then ');
 $('evolution').onclick=async()=>{try{stop();const ac=context();await ac.resume();const {plan,samples,note}=await renderEvolution();if(ctx!==ac)return;const buf=ac.createBuffer(1,samples.length,STEM_RATE);buf.copyToChannel(samples,0);const src=ac.createBufferSource();src.buffer=buf;src.connect(ac.destination);const now=ac.currentTime+.06;src.start(now);playing={ac,zero:now,from:0,loop:null,evolution:plan};if(!headFrame)headFrame=requestAnimationFrame(drawHeads);renderScale();status('Playing how the song grew: '+evolutionLine(plan)+note)}catch(e){status('How it grew failed: '+e.message)}};
 $('exportevolution').onclick=async()=>{try{const {plan,samples,note,comment}=await renderEvolution();download(new Blob([encodeWav(samples,STEM_RATE,{comment})],{type:'audio/wav'}),fileFor('evolution'));status('Exported how the song grew: '+evolutionLine(plan)+note)}catch(e){status('How it grew export failed: '+e.message)}};
@@ -971,18 +971,27 @@ async function renderPart(p,part,frames){const ac=new OfflineAudioContext(1,fram
 const fitted=(x,frames,gain)=>{const out=new Float32Array(frames);for(let i=0;i<Math.min(frames,x.length);i++)out[i]=x[i]*gain;return out};
 async function renderParts(p,minFrames=0,{voice=true}={}){const take=voice?bestTake():null,voiceSrc=voiceSource();status('Loading instruments');await loadWithin(samples,sampleParts(),EXPORT_WAIT_MS);const note=sampleNote(sampleParts()),gen={};for(const k of GEN_KEYS){const b=p[k]?generated.get(p[k].id):null;if(b)gen[k]=b}const noteParts=[['melody',p.notes],['harmony',p.harmony],['voice2',gen.voice2_sung&&!p.voice2_sung.muted?[]:p.voice2],['drums',p.drums]],held=Object.entries(layerAudio(p));const gains=mixGains(p,[...(take?['voice']:[]),...noteParts.filter(([,e])=>e.length).map(([k])=>k),...Object.keys(gen),...held.map(([k])=>k)]);const voiceSamples=take&&gains.voice>0&&isPlaced(p.placed,'voice')?await withRoom(laid(await vocalStem(take),'voice',p),channel(p,'voice').room):null,layerSamples={};for(const [k,b] of held)layerSamples[k]=laid(await vocalStem(b),k,p);const frames=Math.max(Math.ceil(arrangementSeconds(p)*STEM_RATE),minFrames,voiceSamples?.length||0,...held.filter(([k])=>gains[k]>0).map(([k])=>layerSamples[k].length)),parts={};if(voiceSamples)parts.voice=fitted(voiceSamples,frames,gains.voice);for(const [part,events] of noteParts)if(events.length&&gains[part]>0){const x=await renderPart(p,part,frames);parts[part]=gains[part]===1?x:scaled(x,gains[part])}for(const [k,b] of Object.entries(gen))if(gains[k]>0&&isPlaced(p.placed,placeKey(k)))parts[k]=fitted(laid(await vocalStem(b),k,p),frames,GEN_GAINS[k]*gains[k]);
  // TRACK.1: every layer is a stem of its own at its level (layers, muted or not); the ones the mixer lets through are parts, so Export WAV has them. PROV.1: a layer placed nowhere is a silent stem with no key, so it is credited nowhere (#198 review round 11).
- const layers=held.map(([k])=>{const level=dbToGain(channel(p,k).level);return{key:layerSamples[k].length?k:null,file:layerStemFile(p.layers,layerIdOf(k)),name:p.layers.find(l=>layerKey(l.id)===k).name,samples:level===1?layerSamples[k]:scaled(layerSamples[k],level)}});for(const [k] of held)if(gains[k]>0&&isPlaced(p.placed,k))parts[k]=fitted(layerSamples[k],frames,gains[k]);return {parts,frames,layers,note,voiceSrc}}
+ const layers=held.map(([k])=>{const level=dbToGain(channel(p,k).level);return{key:layerSamples[k].length?k:null,file:layerStemFile(p.layers,layerIdOf(k)),name:p.layers.find(l=>layerKey(l.id)===k).name,samples:level===1?layerSamples[k]:scaled(layerSamples[k],level)}});for(const [k] of held)if(gains[k]>0&&isPlaced(p.placed,k))parts[k]=fitted(layerSamples[k],frames,gains[k]);return {parts,frames,layers,note,voiceSrc:await voiceSrc}}
 // #46: `note` names the voices that were not ready when the render started, so a sample finishing its load during
 // the render does not drop its synthesized voice from the status.
 // MIX.2: Export WAV, Share and Export stems level the mix and the stems by one gain (`levelExport`), so they agree.
 // PROV.1: what made.txt and the WAVs' ICMT comment list: the parts and recordings the export holds.
 // PROV.1: a recording downloaded on its own carries downloadComment's line when Tandem or an AI model had a hand in it.
 // #198 review round 14: a take separated earlier still is when only its music was kept (a file missing vocal.wav).
-const wasSeparated=()=>!!(vocal||accompaniment);
-async function downloadMade(blob,slot){const comment=downloadComment(slot,{separated:wasSeparated()});download(comment?new Blob([withWavComment(new Uint8Array(await blob.arrayBuffer()),comment)],{type:'audio/wav'}):blob,fileFor(slot==='accompaniment'?'music':slot))}
+// #198 review round 15: a polished or tuned voice keeps what it was made from in its own WAV (made.js recordingComment,
+// written by Polish and Tune); one made before Tandem kept it is read by the rule kept until then (recordingMadeFrom):
+// made from the separated vocal when one was there with it (`hadVocal`, taken when the export or download starts).
+async function madeFromVocal(blob,hadVocal){return recordingMadeFrom(wavComment(new Uint8Array(await blob.arrayBuffer())))??hadVocal}
+// The polished and tuned voice as they are now, taken at once, and whether each was made from the separated vocal.
+function madeFromNow(){const pl=polished,tu=tuned,v=!!vocal;return (async()=>({polished:pl?await madeFromVocal(pl,v):null,tuned:tu?await madeFromVocal(tu,v):null}))()}
+// A recording that already says what made it is downloaded as it is; an older one gets the comment its rule gives.
+async function downloadMade(blob,slot){const hadVocal=!!vocal,bytes=new Uint8Array(await blob.arrayBuffer()),comment=recordingMadeFrom(wavComment(bytes))===null?downloadComment(slot,{separated:hadVocal}):null;download(comment?new Blob([withWavComment(bytes,comment)],{type:'audio/wav'}):blob,fileFor(slot==='accompaniment'?'music':slot))}
+// A new polished or tuned voice as a WAV that says what it was made from.
+const madeWav=(slot,samples,rate,separated)=>new Blob([encodeWav(samples,rate,{comment:recordingComment(slot,{separated})})],{type:'audio/wav'});
 // The voice the export renders (bestTake()) and whether the take was separated, read when the export starts with the take
 // it renders, so a recording chosen or cleared while it renders cannot change what its comment says (#198 review).
-const voiceSource=()=>({voiceFrom:tuned?'tuned':polished?'polished':vocal?'vocal':'original',separated:tuned||polished?wasSeparated():!!vocal});
+// It is a promise taken at once: what each recording was made from is read from the recording itself.
+const voiceSource=()=>{const tu=tuned,pl=polished,v=!!vocal;return madeFromNow().then(madeFrom=>({voiceFrom:tu?'tuned':pl?'polished':v?'vocal':'original',separated:tu?madeFrom.tuned:pl?madeFrom.polished:v,madeFrom}))};
 const madeOptions=(src,parts,layers=[],vocals={})=>({recordings:[...Object.keys(parts),...layers.map(l=>l.key).filter(Boolean),...Object.keys(vocals)],...src,heard:true});
 // PROV.1: the mix Export WAV and Share the song send says who made each part it holds in its ICMT comment.
 async function renderAudio(){const p=structuredClone(state),{parts,frames,layers,note,voiceSrc}=await renderParts(p),l=levelExport({parts,layers},frames);return {blob:new Blob([encodeWav(l.mix,STEM_RATE,{comment:madeComment(p,madeOptions(voiceSrc,l.parts))})],{type:'audio/wav'}),note,gain:l.gain,level:levelLine(l.gain,l.peak)}}
@@ -1010,7 +1019,7 @@ $('sheetclose').onclick=closeSheet;
 // While the sheet is open keys stay on it, wherever the focus is, so Space or Undo do not change the song under it; Esc closes it.
 document.addEventListener('keydown',e=>{if($('sheetview').hidden)return;if(e.key==='Escape'){e.preventDefault();closeSheet()}e.stopPropagation()},true);
 // EXP.3: one DAWproject file: the parts as note tracks and every recording the studio holds as an audio track from zero.
-$('exportdawproject').onclick=async()=>{try{const p=structuredClone(state),audioIn={};for(const [slot,blob] of [['original',audio],['polished',polished],['tuned',tuned],['vocal',vocal],['accompaniment',accompaniment]])if(blob)audioIn[slot]={samples:await vocalStem(blob)};for(const k of GEN_KEYS){const b=p[k]?generated.get(p[k].id):null;if(b)audioIn[k]={samples:await vocalStem(b),gain:GEN_GAINS[k],muted:!!p[k].muted}}for(const [k,b] of Object.entries(layerAudio(p)))audioIn[k]={samples:await vocalStem(b)};status('Writing the DAWproject file');download(new Blob([dawProject({project:p,audio:audioIn,rate:STEM_RATE,key:exportKey(p,$('harmonykey').value)})],{type:'application/zip'}),fileFor('dawproject'));const n=Object.keys(audioIn).length;status('Exported the DAWproject file'+(n?' with '+n+' audio track'+(n===1?'':'s'):''))}catch(e){status('DAWproject export failed: '+e.message)}};
+$('exportdawproject').onclick=async()=>{try{const p=structuredClone(state),audioIn={},madeFrom=madeFromNow();for(const [slot,blob] of [['original',audio],['polished',polished],['tuned',tuned],['vocal',vocal],['accompaniment',accompaniment]])if(blob)audioIn[slot]={samples:await vocalStem(blob)};for(const k of GEN_KEYS){const b=p[k]?generated.get(p[k].id):null;if(b)audioIn[k]={samples:await vocalStem(b),gain:GEN_GAINS[k],muted:!!p[k].muted}}for(const [k,b] of Object.entries(layerAudio(p)))audioIn[k]={samples:await vocalStem(b)};status('Writing the DAWproject file');download(new Blob([dawProject({project:p,audio:audioIn,rate:STEM_RATE,key:exportKey(p,$('harmonykey').value),madeFrom:await madeFrom})],{type:'application/zip'}),fileFor('dawproject'));const n=Object.keys(audioIn).length;status('Exported the DAWproject file'+(n?' with '+n+' audio track'+(n===1?'':'s'):''))}catch(e){status('DAWproject export failed: '+e.message)}};
 // Recorded vocals are decoded at STEM_RATE (decodeAudioData resamples to its context's rate) and start at zero, like the notes transcribed from them.
 async function vocalStem(blob){return monoOf(await new OfflineAudioContext(1,1,STEM_RATE).decodeAudioData(await blob.arrayBuffer()))}
 // GROW.3: a recording slot's stem laid out where it plays in project p (the take's slots by the voice's clips), so every
@@ -1280,7 +1289,7 @@ $('tune').onclick=async()=>{if(allTargetsRemoved()){status('Every vocal target w
  const from=take(),result=await tuneBlob(from,{strength:Number($('tunestrength').value)/100,notes:vocalNotes,label:'Correcting singing pitch'});
  // PROV.1: the tuned voice is credited with the take it was made from, so a result for a take no longer current is dropped.
  if(take()!==from){status('The recording changed while it was being tuned, so the result was not kept. Tune it again.');return}
- tuned=wavBlob(result.samples,result.rate);
+ tuned=madeWav('tuned',result.samples,result.rate,!!vocal&&from===vocal);
  const count=result.corrected;
  $('playtuned').disabled=$('downloadtuned').disabled=false;saveDraftAudio();
  $('tuneinfo').textContent=count>0?'Corrected '+count+' voiced frames using the open-source WORLD vocoder '+(result.onDevice?'on this device':'on the server')+'. Compare Original and Tuned; audio quality is experimental.':'No confident correctable notes detected. Try a sustained solo vocal without accompaniment.';
@@ -1401,7 +1410,7 @@ $('polish').onclick=async()=>{
     const from=take(),buf=await decoded(from),mono=new Float32Array(buf.length);
     if(take()!==from){status('The recording changed while it was being polished, so the result was not kept. Polish it again.');return}
     for(let ch=0;ch<buf.numberOfChannels;ch++){const a=buf.getChannelData(ch);for(let i=0;i<mono.length;i++)mono[i]+=a[i]/buf.numberOfChannels}
-    polished=wavBlob(polishSamples(mono,buf.sampleRate,$('polishstyle').value),buf.sampleRate);
+    polished=madeWav('polished',polishSamples(mono,buf.sampleRate,$('polishstyle').value),buf.sampleRate,!!vocal&&from===vocal);
     $('polished').disabled=$('downloadvocal').disabled=false;saveDraftAudio();
     const before=rmsLevel(await decoded(take())),after=rmsLevel(await decoded(polished));
     const delta=20*Math.log10(Math.max(after,1e-8)/Math.max(before,1e-8));
@@ -1515,7 +1524,7 @@ if(launch){$('savefolder').hidden=$('openfolder').hidden=false}
 const projectSnapshot=()=>({name:projectName,project:JSON.parse(JSON.stringify(projectFromState(state))),blobs:currentAudio()});
 async function projectFile(snap=projectSnapshot()){const recs={};
   for(const s of Object.keys(snap.blobs))if(snap.blobs[s])recs[s]=await toWav(snap.blobs[s],b=>context().decodeAudioData(b));
-  return writeBundle({name:snap.name,savedAt:Date.now(),project:snap.project,recordings:recs,made:madeText(snap.project,{recordings:Object.keys(recs)})})}
+  return writeBundle({name:snap.name,savedAt:Date.now(),project:snap.project,recordings:recs,made:madeText(snap.project,{recordings:Object.keys(recs),madeFrom:Object.fromEntries(['polished','tuned'].map(s=>[s,recs[s]?recordingMadeFrom(wavComment(recs[s]))??!!recs.vocal:null]))})})}
 // FIX.6: a recording the device could not keep is downloaded with its project as a Tandem file (Open project reads it).
 // FIX.8: the warning is cleared only if the file still holds the project and every recording as they are when it is ready.
 $('audiorescue').onclick=async()=>{try{status('Preparing the Tandem file…');const snap=projectSnapshot(),file=await projectFile(snap);download(new Blob([file],{type:BUNDLE_TYPE}),bundleFileName(snap.name));
@@ -1706,7 +1715,7 @@ function renderTimbre(){
 $('gentimbre').onclick=async()=>{
   if(timbreJob){cancelTimbre=true;if(timbreJob!=='starting')folderRequest('/api/desktop/jobs/'+timbreJob,{method:'DELETE'}).catch(()=>{});return}
   const info=t=>{$('timbrestatus').textContent=t;status(t)},pct=j=>' '+Math.round(j.progress*100)+'%',instrument=$('timbreinstrument').value,id='rave-'+instrument;
-  const source=tuned?'tuned':'take',voice=tuned??(audio?take():null),split=tuned?wasSeparated():!!vocal;
+  const source=tuned?'tuned':'take',voice=tuned??(audio?take():null),split=tuned?await madeFromVocal(tuned,!!vocal):!!vocal;
   if(!voice){info('Record or import your voice first, then play it on the instrument.');return}
   let label='Play my voice on it';const epoch=projectEpoch,startedIn=$('guide').hidden?null:gview;timbreJob='starting';cancelTimbre=false;$('gentimbre').textContent='Cancel';
   const wait=async(job,show)=>{timbreJob=job;if(cancelTimbre)folderRequest('/api/desktop/jobs/'+job,{method:'DELETE'}).catch(()=>{});for(;;){const j=await(await folderRequest('/api/desktop/jobs/'+job)).json();if(j.state==='done')return j;if(j.state==='cancelled')throw Object.assign(Error('Cancelled.'),{cancelled:true});if(j.state==='failed')throw Error(j.error);show(j);await new Promise(r=>setTimeout(r,300))}};

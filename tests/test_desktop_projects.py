@@ -536,6 +536,42 @@ def test_a_folder_named_like_a_tandem_file_stops_the_save_before_anything_is_wri
     assert (folder / "original.wav").read_bytes() == old_wav
 
 
+def test_a_made_txt_tandem_did_not_write_is_never_replaced_or_removed(tmp_path):
+    """#198 review round 15: a project folder saved before PROV.1 may hold the person's own made.txt. A save with
+    Tandem's made.txt stops before anything is written, a save without one leaves it alone, and Tandem's own made.txt
+    is still replaced and removed."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old_wav, new_wav = wav_bytes(0.1), wav_bytes(0.2)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": old_wav})))
+    (folder / "made.txt").write_text("Session notes")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    ours = b"Who made each part of this song\n\nMelody: Made by you.\n"
+    with pytest.raises(pj.ProjectError, match="made.txt in Song was not written by Tandem"):
+        pj.write_folder(pj.prepare_save_folder(folder), pj.files_from_bundle(bundle({"original.wav": new_wav, "made.txt": ours})))
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav})))
+    assert (folder / "made.txt").read_text() == "Session notes"
+    assert (folder / "original.wav").read_bytes() == new_wav
+    # A link named made.txt is not Tandem's either: neither it nor what it points to is touched.
+    (folder / "made.txt").unlink()
+    elsewhere = tmp_path / "notes.txt"
+    elsewhere.write_text("Elsewhere")
+    (folder / "made.txt").symlink_to(elsewhere)
+    with pytest.raises(pj.ProjectError, match="was not written by Tandem"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav, "made.txt": ours})))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav})))
+    assert (folder / "made.txt").is_symlink() and elsewhere.read_text() == "Elsewhere"
+    # Tandem's own is replaced, then removed by a save without it.
+    (folder / "made.txt").unlink()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav, "made.txt": ours})))
+    newer = ours + b"Drums: Made by you.\n"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav, "made.txt": newer})))
+    assert (folder / "made.txt").read_bytes() == newer
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav})))
+    assert not (folder / "made.txt").exists()
+
+
 def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):
     """PROV.1: a song whose parts have different makers comes back from Save to folder and Open folder with every maker
     as it was: the record is project.json's own `made`, and made.txt is only written beside it."""

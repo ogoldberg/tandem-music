@@ -508,10 +508,83 @@ def test_a_song_reopened_with_one_separated_stem_keeps_it_and_its_demucs_credit(
         expect(page.locator("#downloadband")).to_be_disabled()
     demucs = ("Your recording, separated from the music behind it by an AI model (Demucs), then cleaned up by Tandem "
               "(EQ, noise gate and compression, no AI model).")
-    assert icmt(download(page, "#downloadvocal")) == "Made with Tandem. Who made each part: Your voice, cleaned up: " + demucs
+    whole = "Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model)."
+    # #198 review round 15: a polished voice that does not say what it was made from (made before Tandem kept that) was
+    # made from the separated voice when the file has it; beside the separated music alone it was made from the full
+    # recording, which is the take the studio works on without a separated voice.
+    if music:
+        assert icmt(download(page, "#downloadvocal")) is None
+    else:
+        assert icmt(download(page, "#downloadvocal")) == "Made with Tandem. Who made each part: Your voice, cleaned up: " + demucs
     page.click("#mute-voice")  # the voice is in the mix once heard
     comment = icmt(download(page, "#exportwav"))
-    assert "Your voice: " + demucs in comment, comment
+    assert "Your voice: " + (whole if music else demucs) in comment, comment
     names = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle"))).namelist()
     other = "vocal.wav" if music else "accompaniment.wav"
     assert stem + ".wav" in names and other not in names, names
+
+
+def one_song_file(tmp_path, name, recordings):
+    from test_sections import SONG3
+    project = {"format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano", "melody_locked": True,
+               **SONG3, "made": {"notes": ["person"]}}
+    path = tmp_path / (name + ".tandem.zip")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("tandem.json", json.dumps({"format": "tandem-bundle", "version": 1, "name": name}))
+        z.writestr("project.json", json.dumps(project))
+        for file, data in recordings.items():
+            z.writestr(file, data)
+    return path
+
+
+SPLIT_POLISHED = ("Your voice, cleaned up: Your recording, separated from the music behind it by an AI model (Demucs), "
+                  "then cleaned up by Tandem (EQ, noise gate and compression, no AI model).")
+WHOLE_POLISHED = "Your voice, cleaned up: Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model)."
+
+
+def test_polish_beside_only_the_separated_music_credits_no_demucs(studio, tmp_path):
+    """#198 review round 15: with only the separated music kept, Polish works on the full recording (take()), so the
+    polished voice, its download and the mix do not say Demucs separated it."""
+    page = studio
+    path = one_song_file(tmp_path, "Music only", {"original.wav": tone(hz=330), "accompaniment.wav": tone(hz=220)})
+    page.set_input_files("#projectfile", str(path))
+    expect(page.locator("#status")).to_have_text("Opened Music only with its recordings.")
+    page.click("#polish")
+    expect(page.locator("#status")).to_contain_text("Vocal polished.")
+    assert icmt(download(page, "#downloadvocal")) == "Made with Tandem. Who made each part: " + WHOLE_POLISHED
+    show_part(page, "voice")
+    page.click("#mute-voice")
+    comment = icmt(download(page, "#exportwav"))
+    assert "Your voice: " + WHOLE_POLISHED.split(": ", 1)[1] in comment and "Demucs" not in comment, comment
+    made_txt = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle"))).read("made.txt").decode()
+    assert WHOLE_POLISHED in made_txt, made_txt
+    assert "The music behind your voice: Separated from your recording by an AI model (Demucs)." in made_txt, made_txt
+
+
+def test_a_voice_polished_from_the_separated_voice_keeps_its_demucs_credit_without_it(studio, tmp_path):
+    """#198 review round 15: a voice polished from the separated voice, saved, and opened again from a file without
+    vocal.wav still says Demucs separated it: in its download, Save song's made.txt and the DAWproject's made.txt and
+    metadata."""
+    page = studio
+    path = one_song_file(tmp_path, "Split", {"original.wav": tone(hz=330), "vocal.wav": tone(hz=330)})
+    page.set_input_files("#projectfile", str(path))
+    expect(page.locator("#status")).to_have_text("Opened Split with its recordings.")
+    page.click("#polish")
+    expect(page.locator("#status")).to_contain_text("Vocal polished.")
+    saved = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle")))
+    assert SPLIT_POLISHED in saved.read("made.txt").decode()
+    without = tmp_path / "Split without vocal.tandem.zip"
+    with zipfile.ZipFile(without, "w") as z:
+        for name in saved.namelist():
+            if name != "vocal.wav":
+                z.writestr(name, saved.read(name))
+    page.set_input_files("#projectfile", str(without))
+    expect(page.locator("#status")).to_contain_text("Opened Split with its recordings.")
+    expect(page.locator("#polished")).to_be_enabled()
+    assert icmt(download(page, "#downloadvocal")) == "Made with Tandem. Who made each part: " + SPLIT_POLISHED
+    again = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle")))
+    assert "vocal.wav" not in again.namelist()
+    assert SPLIT_POLISHED in again.read("made.txt").decode()
+    daw = zipfile.ZipFile(io.BytesIO(download(page, "#exportdawproject")))
+    assert SPLIT_POLISHED in daw.read("made.txt").decode()
+    assert "Demucs" in daw.read("metadata.xml").decode()

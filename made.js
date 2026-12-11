@@ -178,16 +178,19 @@ function voiceMade(from, separated) {
 // With `heard`, a note part is listed only when `recordings` holds its stem (melody, harmony, voice2, drums), as a mix
 // or stems export holds only the parts the mixer lets through; without it every note part with notes is.
 const STEM_OF = { notes: "melody", harmony: "harmony", voice2: "voice2", drums: "drums" };
-// `separated` says the take was separated (by default: when `recordings` holds the separated vocal).
-export function madeEntries(project, { recordings = [], voiceFrom = "original", heard = false, separated = null } = {}) {
+// `separated` says the take was separated (by default: when `recordings` holds the separated vocal); `madeFrom` says, for
+// the polished and tuned recordings, whether each was made from the separated vocal, as each recording itself says
+// (recordingMadeFrom), and overrides `separated` for it (#198 review round 15).
+export function madeEntries(project, { recordings = [], voiceFrom = "original", heard = false, separated = null, madeFrom = {} } = {}) {
   const made = cleanMade(project?.made), has = new Set(recordings), out = [], split = separated ?? has.has("vocal");
+  const from = slot => typeof madeFrom?.[slot] === "boolean" ? madeFrom[slot] : split;
   for (const part of MADE_PARTS) {
     if (Array.isArray(project?.[part]) && project[part].length && (!heard || has.has(STEM_OF[part]))) out.push({ name: PART_NAMES[part], made: makersLine(made[part]) });
   }
   if (has.has("voice")) out.push({ name: "Your voice", made: voiceMade(voiceFrom, split) });
   if (has.has("original")) out.push({ name: "Your voice as recorded", made: voiceMade("original", split) });
-  if (has.has("polished")) out.push({ name: "Your voice, cleaned up", made: voiceMade("polished", split) });
-  if (has.has("tuned")) out.push({ name: "Your voice, pitch-corrected", made: voiceMade("tuned", split) });
+  if (has.has("polished")) out.push({ name: "Your voice, cleaned up", made: voiceMade("polished", from("polished")) });
+  if (has.has("tuned")) out.push({ name: "Your voice, pitch-corrected", made: voiceMade("tuned", from("tuned")) });
   if (has.has("vocal")) out.push({ name: "Your voice, separated", made: voiceMade("vocal", split) });
   if (has.has("accompaniment")) out.push({ name: "The music behind your voice", made: "Separated from your recording by an AI model (Demucs)." });
   if (has.has("band") && project?.band) {
@@ -236,11 +239,29 @@ export function madeComment(project, options = {}) {
 // and tuned voice are made from the take the studio works on (`take()`), which is Demucs' separated vocal when the
 // take was separated (separating, or going back to the full recording, clears them), and then say so first.
 const DOWNLOAD_NAMES = { polished: "Your voice, cleaned up", tuned: "Your voice, pitch-corrected" };
+const HEADING = "Made with Tandem. Who made each part:";
 export function downloadComment(slot, { separated = false } = {}) {
-  const heading = "Made with Tandem. Who made each part:";
-  if (slot === "accompaniment") return `${heading} The music behind your voice: Separated from your recording by an AI model (Demucs).`;
+  if (slot === "accompaniment") return `${HEADING} The music behind your voice: Separated from your recording by an AI model (Demucs).`;
   if (!DOWNLOAD_NAMES[slot] || !separated) return null;
-  return `${heading} ${DOWNLOAD_NAMES[slot]}: ${voiceMade(slot, true)}`;
+  return `${HEADING} ${DOWNLOAD_NAMES[slot]}: ${voiceMade(slot, true)}`;
+}
+
+// #198 review round 15: the polished and tuned voice keep what they were made from in their own WAV, as this ICMT
+// comment, written when each is made; it goes with the recording into the draft, versions, Tandem files and project
+// folders, and is what its download, the mix, made.txt and the DAWproject credit say.
+export function recordingComment(slot, { separated = false } = {}) {
+  return DOWNLOAD_NAMES[slot] ? `${HEADING} ${DOWNLOAD_NAMES[slot]}: ${voiceMade(slot, separated)}` : null;
+}
+
+// Whether a polished or tuned voice was made from Demucs' separated vocal, read from the comment recordingComment
+// wrote into it; null for a recording with no such comment (made before Tandem kept it), which the studio then reads
+// by the rule Tandem kept until then: separating, or going back to the full recording, dropped the polished and tuned
+// voice, so one beside a separated vocal was made from it and one without was not.
+export function recordingMadeFrom(comment) {
+  if (typeof comment !== "string" || !comment.startsWith(HEADING)) return null;
+  const entry = comment.slice(HEADING.length).trim();
+  if (!Object.values(DOWNLOAD_NAMES).some(n => entry.startsWith(`${n}: `))) return null;
+  return entry.includes(SEPARATED);
 }
 
 // made.txt: a heading, a line a part, and what the words mean.

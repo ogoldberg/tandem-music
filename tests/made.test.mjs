@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import {
   MADE_PARTS, MAKERS, UNKNOWN, CHAT_ACTIONS, cleanMade, trackMade, chatMarks, makersLine, partMadeLine, madeEntries,
-  madeText, madeComment, MADE_FILE, downloadComment, copiedMakers, wroteNew,
+  madeText, madeComment, MADE_FILE, downloadComment, recordingComment, recordingMadeFrom, copiedMakers, wroteNew,
 } from "../made.js";
 import { midiFile, stemsZip, levelExport, levelLine, STEM_RATE } from "../daw.js";
 import { musicXml } from "../notation.js";
@@ -609,20 +609,27 @@ test("#198 review round 9: a recording with no clips on the timeline is not in t
 });
 
 test("#198 review round 9: Download tuned voice names Demucs only when the tuned voice was made from the separated vocal", async () => {
-  const tunedWav = new Blob([encodeWav(Float32Array.from({ length: 100 }, (_, i) => Math.sin(i) * 0.4), 8000)], { type: "audio/wav" });
-  // #198 review round 14: a take whose separated music alone was kept (vocal.wav missing from the file) was separated.
-  for (const [separated, music] of [[false, false], [true, false], [true, true]]) {
+  const pcm = Float32Array.from({ length: 100 }, (_, i) => Math.sin(i) * 0.4);
+  const older = new Blob([encodeWav(pcm, 8000)], { type: "audio/wav" });
+  const said = separated => new Blob([encodeWav(pcm, 8000, { comment: recordingComment("tuned", { separated }) })], { type: "audio/wav" });
+  // #198 review round 15: a tuned voice made before Tandem kept its source is read by the rule kept until then (made from
+  // the separated vocal when one is there, not from the separated music alone); one that says what made it says that.
+  for (const [tuned, vocal, music, demucs] of [[older, false, false, false], [older, true, false, true], [older, false, true, false],
+    [said(true), false, false, true], [said(true), false, true, true], [said(false), true, false, false]]) {
     const { els, $ } = controls();
     let got = null;
-    studio(["const wasSeparated=", "async function downloadMade(", "$('downloadtuned').onclick"], {
-      $, tuned: tunedWav, vocal: separated && !music ? new Blob(["vocal"]) : null, accompaniment: music ? new Blob(["music"]) : null,
-      downloadComment, withWavComment,
+    studio(["async function downloadMade(", "$('downloadtuned').onclick"], {
+      $, tuned, vocal: vocal ? new Blob(["vocal"]) : null, accompaniment: music ? new Blob(["music"]) : null,
+      downloadComment, withWavComment, wavComment, recordingMadeFrom,
       download: (blob, name) => { got = { blob, name }; }, fileFor: k => k + ".wav" });
     await els.downloadtuned.onclick();
     assert.equal(got?.name, "tuned.wav");
     const comment = wavComment(new Uint8Array(await got.blob.arrayBuffer()));
-    if (separated) assert.equal(comment, downloadComment("tuned", { separated: true }), "the tuned voice from the separated vocal names Demucs");
-    else assert.equal(comment, null, "the person's own voice, tuned, carries no comment");
+    if (demucs) assert.equal(comment, downloadComment("tuned", { separated: true }), "the tuned voice from the separated vocal names Demucs");
+    else if (tuned === older) assert.equal(comment, null, "the person's own voice, tuned, carries no comment");
+    else assert.doesNotMatch(comment, /Demucs/, "a tuned voice that says it was made from the full recording");
+    if (tuned !== older) assert.deepEqual(new Uint8Array(await got.blob.arrayBuffer()), new Uint8Array(await tuned.arrayBuffer()),
+      "a recording that says what made it is downloaded byte for byte as it is");
   }
 });
 
@@ -685,8 +692,8 @@ test("#198 review round 10: a recording placed nowhere is in neither Hear how it
   const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 2 }], harmony: [], voice2: [], drums: [], placed: { voice: [] },
     made: { notes: ["person"] } };
   const laid = (s, slot, p) => placeSamples(p.placed?.[placeKey(slot)] ?? null, s, STEM_RATE);
-  const render = studio(["async function renderEvolution(", "const wasSeparated="], {
-    state, audio: wav, vocal: wav, accompaniment: null, polished: null, tuned: null, laid, vocalStem: async () => samples, evolutionPlan, mixEvolution,
+  const render = studio(["async function renderEvolution(", "async function madeFromVocal(", "function madeFromNow(", "const voiceSource="], {
+    state, audio: wav, vocal: wav, wavComment, recordingMadeFrom, accompaniment: null, polished: null, tuned: null, laid, vocalStem: async () => samples, evolutionPlan, mixEvolution,
     contentSeconds, madeComment, STEM_RATE, EVO_MIXING: "",
     renderParts: async () => ({ parts: { melody: samples }, frames: samples.length, note: "" }) }, "return renderEvolution;");
   const evo = await render();
@@ -790,23 +797,77 @@ test("#198 review round 14: a drawn note that matches the note it replaces is st
   assert.deepEqual(state.made.notes, ["ai", "person"]);
 });
 
-// #198 review round 14: a project reopened with the separated music but without the separated voice keeps the music,
-// shows its controls, and still credits Demucs for the polished voice made from the separated voice.
-test("#198 review round 14: the separated music is restored without the separated voice, and still credits Demucs", () => {
-  const { els, $ } = controls();
-  const got = { accompaniment: { a: 1 }, polished: { p: 1 } };
-  const live = studio(["function restoreDerived(", "function showSeparation(", "const wasSeparated="], { $, files: got, renderSung: () => {} },
-    "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1};"
-    + "return ()=>{restoreDerived(files,'from the file');return {vocal,accompaniment,polished,separated:wasSeparated()}}");
-  const after = live();
-  assert.equal(after.vocal, null);
-  assert.equal(after.accompaniment, got.accompaniment);
-  assert.equal(els.separaterow.hidden, false, "the separation row shows on the web too");
-  assert.equal(els.playband.disabled, false);
-  assert.equal(els.downloadband.disabled, false);
-  assert.equal(els.playvocal.disabled, true);
-  assert.equal(els.usefull.disabled, false, "the full recording can be chosen again");
-  assert.equal(els.separate.disabled, false, "the voice can be separated again");
-  assert.match(els.separateinfo.textContent, /^Restored the separated music \(the separated voice was not there\) from the file\./);
-  assert.match(downloadComment("polished", { separated: after.separated }), /Demucs/);
+// #198 review round 14: a project reopened with the separated music but without the separated voice keeps the music and
+// shows its controls. Round 15: its polished voice credits Demucs only when the recording says it was made from the
+// separated voice; an older one without that is read as made from the full recording, which take() gives without a vocal.
+test("#198 review round 14: the separated music is restored without the separated voice; the polished voice says its own source", async () => {
+  const pcm = new Float32Array(64).fill(0.2);
+  for (const [polished, demucs] of [[new Blob([encodeWav(pcm, 8000)]), false],
+    [new Blob([encodeWav(pcm, 8000, { comment: recordingComment("polished", { separated: true }) })]), true]]) {
+    const { els, $ } = controls();
+    const got = { accompaniment: { a: 1 }, polished };
+    const live = studio(["function restoreDerived(", "function showSeparation(", "async function madeFromVocal("],
+      { $, files: got, renderSung: () => {}, wavComment, recordingMadeFrom },
+      "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1};"
+      + "return async()=>{restoreDerived(files,'from the file');return {vocal,accompaniment,polished,separated:await madeFromVocal(polished,!!vocal)}}");
+    const after = await live();
+    assert.equal(after.vocal, null);
+    assert.equal(after.accompaniment, got.accompaniment);
+    assert.equal(els.separaterow.hidden, false, "the separation row shows on the web too");
+    assert.equal(els.playband.disabled, false);
+    assert.equal(els.downloadband.disabled, false);
+    assert.equal(els.playvocal.disabled, true);
+    assert.equal(els.usefull.disabled, false, "the full recording can be chosen again");
+    assert.equal(els.separate.disabled, false, "the voice can be separated again");
+    assert.match(els.separateinfo.textContent, /^Restored the separated music \(the separated voice was not there\) from the file\./);
+    assert.equal(after.separated, demucs);
+  }
+});
+
+// #198 review round 15: the polished and tuned voice say in their own WAV what they were made from, and every credit
+// of them reads it from there, not from what else the studio holds when it exports.
+test("#198 review round 15: a polished or tuned voice's own comment says whether Demucs separated it first", () => {
+  for (const slot of ["polished", "tuned"]) {
+    const split = recordingComment(slot, { separated: true }), whole = recordingComment(slot, { separated: false });
+    assert.equal(split, downloadComment(slot, { separated: true }), "the same line its download carried before");
+    assert.match(split, /Demucs/);
+    assert.doesNotMatch(whole, /Demucs/);
+    assert.equal(recordingMadeFrom(split), true);
+    assert.equal(recordingMadeFrom(whole), false);
+  }
+  assert.equal(recordingComment("vocal"), null);
+  assert.equal(recordingComment("original"), null);
+  for (const other of [null, "", "Recorded live", downloadComment("accompaniment"), madeComment({ notes: [{ m: 60, t: 0, d: 1 }], made: { notes: ["person"] } })])
+    assert.equal(recordingMadeFrom(other), null, `no source is read from ${JSON.stringify(other)}`);
+});
+
+test("#198 review round 15: made.txt credits each processed voice by its own source, whatever else is in the file", () => {
+  const p = { bpm: 120, notes: [], drums: [] };
+  const line = (opts, name) => madeEntries(p, opts).find(e => e.name === name)?.made;
+  // A polished voice made from the separated vocal, saved without that vocal: still Demucs.
+  assert.match(line({ recordings: ["original", "polished"], madeFrom: { polished: true } }, "Your voice, cleaned up"), /Demucs/);
+  // Polish on a file with only the separated music works on the full recording: no Demucs.
+  assert.doesNotMatch(line({ recordings: ["original", "accompaniment", "polished"], madeFrom: { polished: false } }, "Your voice, cleaned up"), /Demucs/);
+  // Each recording keeps its own: a tuned voice made from the full recording beside a separated vocal.
+  const both = { recordings: ["original", "vocal", "polished", "tuned"], madeFrom: { polished: true, tuned: false } };
+  assert.match(line(both, "Your voice, cleaned up"), /Demucs/);
+  assert.doesNotMatch(line(both, "Your voice, pitch-corrected"), /Demucs/);
+  // With no record of it, the rule before: separated when the vocal is there.
+  assert.match(line({ recordings: ["vocal", "tuned"] }, "Your voice, pitch-corrected"), /Demucs/);
+  assert.doesNotMatch(line({ recordings: ["tuned"] }, "Your voice, pitch-corrected"), /Demucs/);
+});
+
+test("#198 review round 15: the DAWproject's made.txt and metadata credit the polished voice by its own source", async () => {
+  const s = Float32Array.from({ length: 400 }, (_, i) => Math.sin(i) * 0.3);
+  const p = { bpm: 120, notes: [], harmony: [], voice2: [], drums: [] };
+  const read = async madeFrom => {
+    const files = await unzipFiles(dawProject({ project: p, audio: { original: { samples: s }, polished: { samples: s } }, rate: 8000, madeFrom }));
+    return { made: new TextDecoder().decode(files.get(MADE_FILE)), meta: new TextDecoder().decode(files.get("metadata.xml")) };
+  };
+  const split = await read({ polished: true });
+  assert.match(split.made, /cleaned up: Your recording, separated from the music behind it by an AI model \(Demucs\)/);
+  assert.match(split.meta, /Demucs/);
+  const whole = await read({ polished: false });
+  assert.doesNotMatch(whole.made, /Demucs/);
+  assert.doesNotMatch(whole.meta, /Demucs/);
 });
