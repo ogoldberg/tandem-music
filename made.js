@@ -14,6 +14,8 @@
 // Recordings need no tracking: what made each is known from its slot (the band, the voice as an instrument, the
 // separated stems, the polished, tuned and sung recordings), so `madeEntries` reads them from the project.
 
+import { harmonyFingerprint } from "./tuning.js";
+
 export const MADE_PARTS = Object.freeze(["notes", "harmony", "voice2", "drums"]);
 export const MAKERS = Object.freeze(["person", "tandem", "ai"]);
 // "unknown" may only open a list: the part was there before Tandem kept track of who made it.
@@ -26,16 +28,20 @@ const MAKER_WORDS = {
   ai: "the AI chat (a language model)",
 };
 
+// Whether `list` names makers once each, "unknown" only first and never alone (one part's entry in `made`).
+export function validMakers(list) {
+  return Array.isArray(list) && list.length > 0 && list.length <= MAKERS.length + 1
+    && list.every((m, i) => MAKERS.includes(m) || (m === UNKNOWN && i === 0)) && new Set(list).size === list.length
+    && !(list.length === 1 && list[0] === UNKNOWN);
+}
+
 export function cleanMade(made) {
   if (made == null) return {};
   if (typeof made !== "object" || Array.isArray(made)) throw Error("Invalid project: made must be an object");
   const out = {};
   for (const [part, list] of Object.entries(made)) {
     if (!MADE_PARTS.includes(part)) throw Error(`Invalid project: made names an unknown part, ${part}`);
-    const valid = Array.isArray(list) && list.length && list.length <= MAKERS.length + 1
-      && list.every((m, i) => MAKERS.includes(m) || (m === UNKNOWN && i === 0)) && new Set(list).size === list.length
-      && !(list.length === 1 && list[0] === UNKNOWN);
-    if (!valid) throw Error(`Invalid project: made.${part} must list makers once each`);
+    if (!validMakers(list)) throw Error(`Invalid project: made.${part} must list makers once each`);
     out[part] = [...list];
   }
   return out;
@@ -69,7 +75,9 @@ export function trackMade(before, after, marks = {}) {
       const who = writers.length ? [...new Set(writers)] : ["person"];
       const kept = new Set(old.map(key));
       const replaced = !old.length || named.includes("replace") || (!named.includes("edit") && !now.some(n => kept.has(key(n))));
-      list = replaced ? who : [...list, ...who.filter(m => m !== UNKNOWN && !list.includes(m))];
+      const added = [...list, ...who.filter(m => m !== UNKNOWN && !list.includes(m))];
+      // Notes of unknown origin copied in (copiedMakers) keep the part partly unknown: "unknown" opens its list.
+      list = replaced ? who : who.includes(UNKNOWN) && !added.includes(UNKNOWN) ? [UNKNOWN, ...added] : added;
     }
     if (list.length && !(list.length === 1 && list[0] === UNKNOWN)) out[part] = list;
   }
@@ -77,14 +85,16 @@ export function trackMade(before, after, marks = {}) {
 }
 
 // The makers of `part` in `project`, for a part copied from it (Duplicate melody into the harmony voice): its own list,
-// unknown when it has notes nobody knew the maker of, none when it is empty. #198 review round 5.
+// unknown when it has notes nobody knew the maker of, none when it is empty; copied into a part with makers of its own,
+// unknown then opens that part's list (trackMade). #198 review rounds 5 and 7.
 export function copiedMakers(project, part) {
   const list = cleanMade(project?.made)[part];
   return list ? [...list] : (Array.isArray(project?.[part]) && project[part].length ? [UNKNOWN] : []);
 }
 
 // Whether `after` holds a note or hit `before` did not: an edit that copies or writes notes, even one that also cuts
-// the part shorter (Make it a song repeats a verse, writes an ending and cuts what ran on after it). #198 review round 5.
+// the part shorter. #198 review round 5. Make it a song no longer reads it (a part only moved later holds notes it did
+// not, at new times): its proposal lists the parts it writes (shape.js proposeShapes' `wrote`, #198 round 7).
 export function wroteNew(before, after) {
   const had = new Set((Array.isArray(before) ? before : []).map(key));
   return (Array.isArray(after) ? after : []).some(n => !had.has(key(n)));
@@ -188,12 +198,23 @@ export function madeEntries(project, { recordings = [], voiceFrom = "original", 
   if (has.has("voice2_sung")) {
     // `separated`: sung from Demucs' separated vocal, recorded when it was sung (a later separation does not change it).
     const split = project?.voice2_sung?.separated === true ? `, ${SEPARATED}, then` : ",";
-    out.push({ name: "Sung harmony", made: `Your recording${split} moved onto the harmony voice's notes by Tandem (the WORLD vocoder, no AI model).` });
+    out.push({ name: "Sung harmony", made: `Your recording${split} moved onto the harmony voice's notes by Tandem (the WORLD vocoder, no AI model). The notes it follows: ${makersLine(sungLineMakers(project))}` });
   }
   for (const l of Array.isArray(project?.layers) ? project.layers : []) {
     if (has.has(`layer-${l.id}`)) out.push({ name: l.name, made: "Your recording." });
   }
   return out;
+}
+
+// The makers of the harmony voice line the sung harmony was sung on: those kept with it when it was sung
+// (voice2_sung.made), else the harmony voice's while it is still that line (its fingerprint, `line`), else none
+// (unknown: the line has changed since and nobody kept who made the one it followed). #198 review round 7.
+export function sungLineMakers(project) {
+  const sung = project?.voice2_sung;
+  if (!sung) return null;
+  if (validMakers(sung.made)) return [...sung.made];
+  const line = Array.isArray(project?.voice2) ? project.voice2 : [];
+  return line.length && harmonyFingerprint(line) === sung.line ? cleanMade(project?.made).voice2 ?? null : null;
 }
 
 export const MADE_FILE = "made.txt";

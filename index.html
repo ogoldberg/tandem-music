@@ -57,7 +57,7 @@ import {readBundle,isBundle,writeBundle,toWav,encodeWav,withWavComment,ideaProje
 import {midiFile,exportKey,arrangementSeconds,monoOf,stemsZip,levelExport,levelLine,STEM_RATE,PROGRAMS} from './daw.js';
 import {musicXml} from './notation.js';
 import {songSheet} from './sheet.js';
-import {dawProject} from './dawproject.js'; import {MADE_PARTS,cleanMade,trackMade,madeText,madeComment,chatMarks,downloadComment,copiedMakers,wroteNew} from './made.js';
+import {dawProject} from './dawproject.js'; import {MADE_PARTS,cleanMade,trackMade,madeText,madeComment,chatMarks,downloadComment,copiedMakers,validMakers} from './made.js';
 import {tuneInChunks,sectionLimits,harmonyTargets,keepSpans,harmonyFingerprint,HARMONY_LOWEST,HARMONY_HIGHEST} from './tuning.js';
 import {STEPS,HELPERS,PITCH_AMOUNTS,BEAT_STYLES,normalizeSettings,readSettings,writeSettings,afterTake,stepSummaries,speedText,pitchAmountName,nextStep,previousStep,isChords,planSentence,layerSentence,takeReport,VIEWS,VIEW_GROUPS,viewById,nextView,previousView,playsText,beforeText,viewSummaries,suggestNext,songLines,MOVES,studioPart,guidedPlace,resumeCard,intoLine} from './guide.js';
 import {levelOf,noteLevels} from './levels.js';
@@ -681,8 +681,8 @@ const an=n=>(/^[aeiou]/.test(n)?'an ':'a ')+n;
 function checkTimbre(t){if(t==null)return;if(typeof t!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(t.id)||!Object.hasOwn(TIMBRE_INSTRUMENTS,t.instrument)||!['take','tuned'].includes(t.source)||!Number.isFinite(t.seconds)||t.seconds<=0||t.seconds>600||(t.muted!=null&&typeof t.muted!=='boolean')||(t.model!=null&&t.model!=='rave')||(t.separated!=null&&typeof t.separated!=='boolean'))throw Error('Invalid instrument part')}
 const timbrePart=p=>({timbre:p.timbre?{id:p.timbre.id,instrument:p.timbre.instrument,source:p.timbre.source,seconds:p.timbre.seconds,muted:p.timbre.muted===true,model:'rave',...(p.timbre.separated===true?{separated:true}:{})}:null});
 // HARM.3: the take sung on the harmony voice (its audio is the voice2_sung recording). Same rules as ProjectSungHarmony in tandem_backend.py.
-function checkSung(v){if(v==null)return;if(typeof v!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(v.id)||!Number.isFinite(v.seconds)||v.seconds<=0||v.seconds>600||(v.muted!=null&&typeof v.muted!=='boolean')||typeof v.line!=='string'||!/^[0-9a-f]{8}$/.test(v.line)||(v.separated!=null&&typeof v.separated!=='boolean'))throw Error('Invalid sung harmony')}
-const sungPart=p=>({voice2_sung:p.voice2_sung?{id:p.voice2_sung.id,seconds:p.voice2_sung.seconds,muted:p.voice2_sung.muted===true,line:p.voice2_sung.line,...(p.voice2_sung.separated===true?{separated:true}:{})}:null});
+function checkSung(v){if(v==null)return;if(typeof v!=='object'||!/^[A-Za-z0-9-]{1,64}$/.test(v.id)||!Number.isFinite(v.seconds)||v.seconds<=0||v.seconds>600||(v.muted!=null&&typeof v.muted!=='boolean')||typeof v.line!=='string'||!/^[0-9a-f]{8}$/.test(v.line)||(v.separated!=null&&typeof v.separated!=='boolean')||(v.made!=null&&!validMakers(v.made)))throw Error('Invalid sung harmony')}
+const sungPart=p=>({voice2_sung:p.voice2_sung?{id:p.voice2_sung.id,seconds:p.voice2_sung.seconds,muted:p.voice2_sung.muted===true,line:p.voice2_sung.line,...(p.voice2_sung.separated===true?{separated:true}:{}),...(validMakers(p.voice2_sung.made)?{made:[...p.voice2_sung.made]}:{})}:null});
 // MIX.1: the mixer's levels, mutes and solos (mixer.js), only what differs from the defaults.
 const mixPart=p=>({mix:cleanMix(p.mix)}),layersPart=p=>({layers:cleanLayers(p.layers)}),takesPart=p=>({takes:cleanTakes(p.takes)}),sectionsPart=p=>({sections:cleanSections(p.sections)}),lyricsPart=p=>({lyrics:cleanLyrics(p.lyrics)}),genrePart=p=>({genre:cleanGenre(p.genre)}),gridPart=p=>({grid:cleanGrid(p.grid,p.bpm||100)}),placedPart=p=>({placed:cleanPlaced(p.placed)}),madePart=p=>({made:cleanMade(p.made)}); const bandPart=p=>({band:p.band?{id:p.band.id,style:p.band.style,follows:p.band.follows,seconds:p.band.seconds,muted:p.band.muted===true,model:p.band.model??'musicgen-melody',...(p.band.drums!=null?{drums:p.band.drums}:{})}:null});
 // Named versions (EDIT.2): kept in IndexedDB by versions.js (STORE.2a); restoring is an undoable edit.
@@ -841,7 +841,7 @@ function renderShapeTry(){const x=shapeTry?shapeTry.list[shapeTry.i]:null;$('sha
 function showShape(){const x=shapeTry.list[shapeTry.i];renderScale();playback().then(t=>{if(t!=null&&shapeTry&&!midiOutput())status('Playing '+x.name+': not kept yet')}).catch(e=>status('Playback failed: '+e.message))}
 $('makesong').onclick=()=>{if(keyTake)stop();let list;try{const b=state.sections.length?null:ideaBlock(state,{end:contentSeconds(state,audio&&audioDuration>0?audioDuration:0),tune:tuneEnd(),asSung:ideaFit});const lengths=recordingLengths(),gains=mixGains(state,presentParts());list=proposeShapes(state,{idea:b,key:shownKey(),lengths,heard:Object.fromEntries(Object.entries(lengths).filter(([k])=>gains[k]>0)),groove:$('groove').value})}catch(e){status(e.message);return}stop();if(lineTry){lineTry=null;update()}selSection=-1;loopZone=null;loopOn=false;shapeTry={list,i:0};showShape()};
 $('shapenext').onclick=()=>{if(!shapeTry)return;shapeTry.i=(shapeTry.i+1)%shapeTry.list.length;showShape()};
-$('shapekeep').onclick=()=>{if(!shapeTry)return;stop();if(!shapeTry)return;const x=shapeTry.list[shapeTry.i],label='Make it a song: '+x.name.toLowerCase();selSection=-1;loopZone=null;loopOn=false;if(edit(label,()=>{for(const k of SECTION_PARTS)madeBy(k,wroteNew(state[k],x.project[k])?['tandem','edit']:'keep');for(const k of SECTION_PARTS)state[k]=x.project[k];state.sections=x.project.sections;state.placed=x.project.placed;if(x.project.grid)state.grid=x.project.grid}))status([label+'.',shapeReport(x)].filter(Boolean).join(' '))};
+$('shapekeep').onclick=()=>{if(!shapeTry)return;stop();if(!shapeTry)return;const x=shapeTry.list[shapeTry.i],label='Make it a song: '+x.name.toLowerCase();selSection=-1;loopZone=null;loopOn=false;if(edit(label,()=>{for(const k of SECTION_PARTS)madeBy(k,x.wrote.includes(k)?['tandem','edit']:'keep');for(const k of SECTION_PARTS)state[k]=x.project[k];state.sections=x.project.sections;state.placed=x.project.placed;if(x.project.grid)state.grid=x.project.grid}))status([label+'.',shapeReport(x)].filter(Boolean).join(' '))};
 $('shapecancel').onclick=()=>{if(!shapeTry)return;stop();shapeTry=null;renderScale();status(SHAPE_LEFT)};
 $('gpartwords').replaceChildren(...Object.entries(PART_WORDS).flatMap(([name,words])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=name;dd.textContent=words;return [dt,dd]}));
 function chooseSection(i){const x=blocks()[i];if(!x)return;selSection=selSection===i?-1:i;if(selSection>=0){loopZone={start:x.from,end:x.to};loopOn=true}else if(loopZone&&Math.abs(loopZone.start-x.from)<1e-3&&Math.abs(loopZone.end-x.to)<1e-3){loopZone=null;loopOn=false}renderTimeline();refreshCompare();if(selSection>=0)status(x.name+' chosen: Play loops it')}
@@ -1296,7 +1296,7 @@ function renderSung(){
 }
 $('singvoice2').onclick=async()=>{
   const from=take(),startedIn=gview;if(singingHarmony||!from||!state.voice2.length||lineTry)return;
-  const line=state.voice2.map(n=>({...n})),{targets,skipped}=harmonyTargets(line,vocalNotes?.length?vocalNotes:state.notes),epoch=projectEpoch;
+  const line=state.voice2.map(n=>({...n})),lineMade=cleanMade(state.made).voice2,{targets,skipped}=harmonyTargets(line,vocalNotes?.length?vocalNotes:state.notes),epoch=projectEpoch;
   if(!targets.length){status('No harmony voice note is between '+noteName(HARMONY_LOWEST)+' and '+noteName(HARMONY_HIGHEST)+', the range a voice can be moved to.');return}
   singingHarmony=true;renderSung();
   try{
@@ -1305,7 +1305,7 @@ $('singvoice2').onclick=async()=>{
     const out=keepSpans(r.samples,r.rate,targets),blob=wavBlob(out,r.rate),id=crypto.randomUUID(),seconds=Math.min(600,Math.max(.001,Math.round(out.length/r.rate*1000)/1000));
     generated.set(id,blob);
     const label='Sing the harmony voice in my voice';
-    if(editIn(startedIn,label,()=>{state.voice2_sung={id,seconds,muted:false,line:harmonyFingerprint(line),...(from===vocal?{separated:true}:{})};followVoice('voice2_sung')}))status('Sang the harmony voice in your voice '+(r.onDevice?'on this device':'on the server')+(skipped?'; '+skipped+' note'+(skipped===1?' is':'s are')+' outside the range a voice can be moved to and '+(skipped===1?'was':'were')+' left out':'')+'. Play to hear it with the song.');
+    if(editIn(startedIn,label,()=>{state.voice2_sung={id,seconds,muted:false,line:harmonyFingerprint(line),...(from===vocal?{separated:true}:{}),...(lineMade?{made:[...lineMade]}:{})};followVoice('voice2_sung')}))status('Sang the harmony voice in your voice '+(r.onDevice?'on this device':'on the server')+(skipped?'; '+skipped+' note'+(skipped===1?' is':'s are')+' outside the range a voice can be moved to and '+(skipped===1?'was':'were')+' left out':'')+'. Play to hear it with the song.');
   }catch(e){status('Could not sing the harmony voice: '+e.message)}
   finally{singingHarmony=false;renderSung()}
 };

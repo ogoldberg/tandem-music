@@ -437,9 +437,12 @@ def test_chat_project_accepts_an_optional_sung_harmony():
     # HARM.3: the take sung on the harmony voice is described in the project; its audio never is.
     assert server.ChatProject().voice2_sung is None
     sung={"id":"s-1","seconds":12.25,"muted":True,"line":"0a1b2c3d"}
-    assert server.ChatProject(voice2_sung=sung).voice2_sung.model_dump()=={**sung,"separated":False}
+    assert server.ChatProject(voice2_sung=sung).voice2_sung.model_dump()=={**sung,"separated":False,"made":None}
     assert server.ChatProject(voice2_sung={**sung,"separated":True}).voice2_sung.separated is True
-    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"separated":"maybe"},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
+    # PROV.1 (#198 round 7): who made the line it was sung on, as made.js validMakers.
+    assert server.ChatProject(voice2_sung={**sung,"made":["unknown","ai","person"]}).voice2_sung.made==["unknown","ai","person"]
+    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"separated":"maybe"},{**sung,"made":["unknown"]},{**sung,"made":["ai","ai"]},
+                {**sung,"made":["ai","unknown"]},{**sung,"made":[]},{**sung,"made":["robot"]},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
                 {**sung,"line":"0a1b2c3d4"},{**sung,"id":"../x"},{k:v for k,v in sung.items() if k!="line"}):
         with pytest.raises(Exception):
             server.ChatProject(voice2_sung=bad)
@@ -453,7 +456,7 @@ def test_the_prompt_says_nothing_of_a_recording_made_from_the_separated_vocal():
         return json.loads(server.chat_messages(req)[-1]["content"].split("Current project: ",1)[1].split("\n",1)[0])
     before=sent(timbre=timbre,voice2_sung=sung)
     assert before["timbre"]==timbre and before["voice2_sung"]==sung
-    split=sent(timbre={**timbre,"separated":True},voice2_sung={**sung,"separated":True})
+    split=sent(timbre={**timbre,"separated":True},voice2_sung={**sung,"separated":True,"made":["ai","person"]})
     assert split["timbre"]==timbre and split["voice2_sung"]==sung
 
 def test_chat_project_accepts_an_optional_mix():

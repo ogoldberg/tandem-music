@@ -221,8 +221,9 @@ def test_a_tuned_voice_for_a_take_that_changed_while_it_was_tuned_is_not_kept(st
 
 def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio, tmp_path):
     """#198 review round 4: Sing it in my voice on a separated take records `separated` in voice2_sung, and Export stems'
-    made.txt says the sung harmony came from Demucs' separated voice. The Mac app's desktop routes are answered by the
-    test (separation runs no model here); the singing is the real server's WORLD tuning."""
+    made.txt says the sung harmony came from Demucs' separated voice. #198 round 7: it keeps who made the line it was sung
+    on (voice2_sung.made), and made.txt names them after the harmony voice has changed. The Mac app's desktop routes are
+    answered by the test (separation runs no model here); the singing is the real server's WORLD tuning."""
     from test_sung_harmony import project_file, sung_take
     from test_studio import import_recording
     page = studio
@@ -251,7 +252,9 @@ def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio
     page.reload()
     page.wait_for_function("() => document.getElementById('notecount').textContent !== ''")
     import_recording(page, take)
-    page.set_input_files("#projectfile", str(project_file(tmp_path / "song.json")))
+    song = project_file(tmp_path / "song.json")
+    song.write_text(json.dumps({**json.loads(song.read_text()), "made": {"voice2": ["ai", "person"]}}))
+    page.set_input_files("#projectfile", str(song))
     expect(page.locator("#voice2count")).to_have_text("3 notes")
     show_part(page, "voice")
     page.click("#separate")
@@ -259,12 +262,21 @@ def test_a_harmony_sung_from_the_separated_voice_says_demucs_separated_it(studio
     show_part(page, "voice2")
     page.click("#singvoice2")
     expect(page.locator("#status")).to_contain_text("Sang the harmony voice in your voice on the server", timeout=120_000)
-    assert page.evaluate(IDB_DRAFT)["voice2_sung"].get("separated") is True
+    draft = page.evaluate(IDB_DRAFT)
+    assert draft["voice2_sung"].get("separated") is True
+    assert draft["voice2_sung"].get("made") == ["ai", "person"]
 
+    # The harmony voice changes after it was sung (the melody, of unknown origin, duplicated into it): the recording
+    # still follows the line it was sung on, and made.txt names that line's makers.
+    page.select_option("#voice2interval", "third_up")
+    page.click("#voice2dup")
+    expect(page.locator("#status")).to_contain_text("into the harmony voice")
+    assert made(page)["voice2"] == ["unknown", "ai", "person"]
     z = zipfile.ZipFile(io.BytesIO(download(page, "#exportstems")))
     lines = z.read("made.txt").decode().splitlines()
     assert ("Sung harmony: Your recording, separated from the music behind it by an AI model (Demucs), then moved onto "
-            "the harmony voice's notes by Tandem (the WORLD vocoder, no AI model).") in lines, lines
+            "the harmony voice's notes by Tandem (the WORLD vocoder, no AI model). The notes it follows: Written by the "
+            "AI chat (a language model), then changed by you.") in lines, lines
 
 
 def open_project(page, tmp_path, fields, name="song.json"):

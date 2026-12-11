@@ -512,6 +512,14 @@ class ProjectTimbre(BaseModel):
     model: Literal["rave"] = "rave"
     # PROV.1: the voice it was made from was Demucs' separated vocal (made.js names Demucs for it).
     separated: bool = False
+MADE_PARTS=("notes","harmony","voice2","drums")
+MAKERS=("person","tandem","ai")
+def _makers(value):
+    """made.js cleanMade: each maker once, "unknown" only first and never alone."""
+    if not value or len(set(value))!=len(value) or "unknown" in value[1:] or value==["unknown"]:
+        raise ValueError("made lists each maker once, with unknown only first")
+    return value
+Makers=Annotated[list[Literal[MAKERS+("unknown",)]],Field(max_length=len(MAKERS)+1),AfterValidator(_makers)]
 class ProjectSungHarmony(BaseModel):
     """HARM.3: the take sung back on the harmony voice's notes with WORLD, in the studio. Its audio is a
     recording kept beside the project (the voice2_sung slot), never in it; line names the harmony line it
@@ -523,6 +531,9 @@ class ProjectSungHarmony(BaseModel):
     line: str = Field(pattern=r"^[0-9a-f]{8}$")
     # PROV.1: sung from Demucs' separated vocal (made.js names Demucs for it).
     separated: bool = False
+    # PROV.1: who made the harmony voice line it was sung on, kept when it was sung (made.js sungLineMakers), so the
+    # recording's credits stay right after the line changes.
+    made: Makers | None = None
 class MixChannel(BaseModel):
     """MIX.1: one part's level in dB, mute and solo (mixer.js cleanMix)."""
     model_config=ConfigDict(extra="forbid")
@@ -658,14 +669,6 @@ class ProjectPlaced(BaseModel):
     band: PlacedClips | None = None
     timbre: PlacedClips | None = None
     voice2_sung: PlacedClips | None = None
-MADE_PARTS=("notes","harmony","voice2","drums")
-MAKERS=("person","tandem","ai")
-def _makers(value):
-    """made.js cleanMade: each maker once, "unknown" only first and never alone."""
-    if not value or len(set(value))!=len(value) or "unknown" in value[1:] or value==["unknown"]:
-        raise ValueError("made lists each maker once, with unknown only first")
-    return value
-Makers=Annotated[list[Literal[MAKERS+("unknown",)]],Field(max_length=len(MAKERS)+1),AfterValidator(_makers)]
 class ProjectMade(BaseModel):
     """PROV.1: who made each note part (made.js cleanMade), recorded at each edit: person, tandem (its own
     generators) or ai (notes the chat's model wrote); a part with notes and no entry is of unknown origin. Not sent
@@ -1029,6 +1032,7 @@ def chat_messages(req: ChatRequest):
     del project["made"]
     for key in ("timbre","voice2_sung"):
         if project[key] is not None: del project[key]["separated"]
+    if project["voice2_sung"] is not None: del project["voice2_sung"]["made"]
     project["uses"]=[u for u in project["uses"] if u!="placed"]
     if not project["uses"]: del project["uses"]
     prior=[{"role":m.role,"content":m.content} for m in req.history[-10:]]

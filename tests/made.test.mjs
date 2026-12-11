@@ -11,6 +11,8 @@ import { musicXml } from "../notation.js";
 import { projectXml, dawProject } from "../dawproject.js";
 import { encodeWav, wavComment, withWavComment, unzipFiles } from "../bundle.js";
 import { projectFromState } from "../versions.js";
+import { proposeShapes } from "../shape.js";
+import { harmonyFingerprint } from "../tuning.js";
 import { madeSong, madeDrums, madeOutputs, MADE_AUDIO } from "./fixtures/make_made_fixture.mjs";
 
 const N = (m, t) => ({ m, t, d: 0.5 });
@@ -190,7 +192,7 @@ test("partMadeLine and madeEntries: a line only for a part someone else had a ha
     "Your voice, separated: Your recording, separated from the music behind it by an AI model (Demucs).",
     "The music behind your voice: Separated from your recording by an AI model (Demucs).",
     "Voice as instrument: Your pitch-corrected voice played as a soprano sax by an AI model (RAVE).",
-    "Sung harmony: Your recording, moved onto the harmony voice's notes by Tandem (the WORLD vocoder, no AI model).",
+    "Sung harmony: Your recording, moved onto the harmony voice's notes by Tandem (the WORLD vocoder, no AI model). The notes it follows: Of unknown origin (made before Tandem kept track of who made each part).",
   ]);
 });
 
@@ -373,8 +375,8 @@ test("#198 review round 5: a part copied from another keeps that part's makers, 
   assert.deepEqual(copiedMakers(old, "notes"), [UNKNOWN]);
   assert.deepEqual(trackMade(old, { ...old, voice2: third }, { voice2: [...copiedMakers(old, "notes"), "person"] }).voice2, [UNKNOWN, "person"],
     "a melody of unknown origin copied is still of unknown origin, then changed by you");
-  assert.deepEqual(trackMade(withVoice, { ...withVoice, voice2: [N(55, 3), ...third] }, { voice2: [UNKNOWN, "person"] }).voice2, ["tandem", "person"],
-    "unknown is never added after a known maker");
+  assert.deepEqual(trackMade(withVoice, { ...withVoice, voice2: [N(55, 3), ...third] }, { voice2: [UNKNOWN, "person"] }).voice2, [UNKNOWN, "tandem", "person"],
+    "unknown is never added after a known maker: it opens the list (#198 round 7)");
   assert.deepEqual(copiedMakers(song(), "notes"), []);
 });
 
@@ -385,4 +387,52 @@ test("#198 review round 5: wroteNew says whether a part holds anything it did no
   assert.equal(wroteNew([kick, ...hats], [kick, ...hats.slice(0, 4)]), false, "only cut: nothing new");
   assert.equal(wroteNew([], []), false);
   assert.equal(wroteNew(undefined, [kick]), true);
+});
+
+test("#198 review round 7: Make it a song credits Tandem only with the parts it copies or writes, not one it moves", () => {
+  const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.9 }, { m: 64, t: 1, d: 0.9 }], drums: [{ k: "kick", t: 0 }], harmony: [],
+    voice2: [{ m: 72, t: 2, d: 0.9 }], sections: [{ name: "Verse", from: 0, to: 2 }, { name: "Outro", from: 2, to: 4 }], made: { voice2: ["ai"] } };
+  const x = proposeShapes(state).find(s => s.id === "short");
+  assert.deepEqual(x.project.voice2, [{ m: 72, t: 4, d: 0.9 }], "the Outro's harmony voice note only moved");
+  assert.deepEqual([...x.wrote].sort(), ["drums", "notes"], "the verse's notes and beat are copied");
+  const keyed = proposeShapes(state, { key: { tonic: 0, mode: "major" } }).find(s => s.id === "short");
+  assert.ok(keyed.project.harmony.length && keyed.wrote.includes("harmony") && !keyed.wrote.includes("voice2"),
+    "with a key the chords are written for it, and the moved line is still not");
+  const marks = Object.fromEntries(MADE_PARTS.map(k => [k, x.wrote.includes(k) ? ["tandem", "edit"] : "keep"]));
+  const made = trackMade(state, { ...state, ...x.project }, marks);
+  assert.deepEqual(made.voice2, ["ai"], "the moved line keeps its makers");
+  assert.deepEqual(made.notes, [UNKNOWN, "tandem"], "the copied melody gets Tandem after its makers");
+});
+
+test("#198 review round 7: Make it a song's ending is credited in the chords and drums it writes", () => {
+  // The chords and the beat play only after the verse, so Play it again copies none of them: the ending writes them.
+  const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.9 }, { m: 64, t: 1, d: 0.9 }], drums: [{ k: "kick", t: 2.5 }],
+    harmony: [{ m: 48, t: 2.5, d: 0.5 }], voice2: [], sections: [{ name: "Verse", from: 0, to: 2 }], made: { harmony: ["person"] } };
+  const x = proposeShapes(state, { key: { tonic: 0, mode: "major" } }).find(s => s.id === "short");
+  assert.ok(x.added.some(a => a.startsWith("an ending")), x.added.join());
+  assert.deepEqual(x.wrote, ["notes", "harmony", "drums"]);
+});
+
+test("#198 review round 7: a sung harmony names who made the notes it was sung on, even after the line changed", () => {
+  const voice2 = [{ m: 64, t: 0, d: 0.8 }], line = harmonyFingerprint(voice2);
+  const p = song({ voice2, voice2_sung: { id: "sung", seconds: 1, muted: false, line }, made: { voice2: ["ai", "person"] } });
+  const opts = { recordings: ["voice2_sung"], heard: true };
+  assert.match(madeComment(p, opts), /Sung harmony: [^:]*no AI model\)\. The notes it follows: Written by the AI chat \(a language model\), then changed by you\./,
+    "the line it was sung on is still the harmony voice: its makers");
+  const kept = { ...p, voice2: [N(50, 0)], made: { voice2: ["tandem"] }, voice2_sung: { ...p.voice2_sung, made: ["ai", "person"] } };
+  assert.match(madeComment(kept, opts), /The notes it follows: Written by the AI chat/, "the makers kept when it was sung, though the line has changed");
+  assert.doesNotMatch(madeComment(kept, opts), /Tandem's own generator/);
+  const gone = { ...p, voice2: [N(50, 0)], made: { voice2: ["tandem"] } };
+  assert.match(madeComment(gone, opts), /The notes it follows: Of unknown origin/, "a line changed since, with nothing kept: unknown, never the new line's makers");
+  assert.match(madeComment({ ...p, made: {} }, opts), /The notes it follows: Of unknown origin/);
+});
+
+test("#198 review round 7: a melody of unknown origin duplicated into a harmony voice with known makers keeps unknown", () => {
+  const before = song({ notes: [{ m: 60, t: 0, d: 0.8 }], voice2: [{ m: 84, t: 0, d: 0.4 }], made: { voice2: ["person"] } });
+  const after = { ...before, voice2: [...before.voice2, { m: 64, t: 0, d: 0.8 }] };
+  after.made = trackMade(before, after, { voice2: [...copiedMakers(before, "notes"), "person"] });
+  assert.deepEqual(after.made.voice2, [UNKNOWN, "person"]);
+  assert.match(madeComment(after, { recordings: ["voice2"], heard: true }), /Harmony voice: Of unknown origin/);
+  const ai = { ...before, made: { voice2: ["ai"] } };
+  assert.deepEqual(trackMade(ai, { ...ai, voice2: after.voice2 }, { voice2: [UNKNOWN, "person"] }).voice2, [UNKNOWN, "ai", "person"]);
 });
