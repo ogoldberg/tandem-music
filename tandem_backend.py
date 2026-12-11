@@ -520,6 +520,10 @@ def _makers(value):
         raise ValueError("made lists each maker once, with unknown only first")
     return value
 Makers=Annotated[list[Literal[MAKERS+("unknown",)]],Field(max_length=len(MAKERS)+1),AfterValidator(_makers)]
+def _sung_makers(value):
+    """made.js validSungMakers: a part's makers, or ["unknown"] alone (sung on a line nobody knew the maker of)."""
+    return value if value==["unknown"] else _makers(value)
+SungMakers=Annotated[list[Literal[MAKERS+("unknown",)]],Field(max_length=len(MAKERS)+1),AfterValidator(_sung_makers)]
 class ProjectSungHarmony(BaseModel):
     """HARM.3: the take sung back on the harmony voice's notes with WORLD, in the studio. Its audio is a
     recording kept beside the project (the voice2_sung slot), never in it; line names the harmony line it
@@ -532,8 +536,8 @@ class ProjectSungHarmony(BaseModel):
     # PROV.1: sung from Demucs' separated vocal (made.js names Demucs for it).
     separated: bool = False
     # PROV.1: who made the harmony voice line it was sung on, kept when it was sung (made.js sungLineMakers), so the
-    # recording's credits stay right after the line changes.
-    made: Makers | None = None
+    # recording's credits stay right after the line changes; ["unknown"] when nobody knew (#198 round 8).
+    made: SungMakers | None = None
 class MixChannel(BaseModel):
     """MIX.1: one part's level in dB, mute and solo (mixer.js cleanMix)."""
     model_config=ConfigDict(extra="forbid")

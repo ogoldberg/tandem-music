@@ -75,8 +75,11 @@ def test_generated_chords_are_tandems_the_chats_note_the_ais_and_every_export_sa
     assert f"Drums: {TANDEM}." in text.splitlines()
     for name in z.namelist():
         if name.endswith(".wav"):
-            comment = icmt(z.read(name))
-            assert comment.startswith("Made with Tandem. Who made each part: ") and f"then changed by {AI}" in comment, name
+            assert icmt(z.read(name)).startswith("Made with Tandem. Who made each part: "), name
+    # #198 review round 8: each WAV names what is heard in it: the mix every part in it, a stem its own part.
+    assert f"Melody: {TANDEM}, then changed by {AI}." in icmt(z.read("mix.wav"))
+    assert icmt(z.read("melody.wav")) == f"Made with Tandem. Who made each part: Melody: {TANDEM}, then changed by {AI}."
+    assert icmt(z.read("harmony.wav")) == f"Made with Tandem. Who made each part: Chords: {TANDEM}."
     wav = download(page, "#exportwav")
     assert icmt(wav) == icmt(z.read("mix.wav")), "Export WAV says what the stems' mix says"
     song = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle")))

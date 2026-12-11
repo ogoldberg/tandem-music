@@ -188,6 +188,11 @@ def write_folder(folder, files):
     files = dict(files)
     files[FILES["meta"]] = _meta(files, folder.name)
     order = _recordings(files) + ([MADE] if MADE in files else []) + [FILES["project"], FILES["meta"]]
+    # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
+    # first file is written, so the folder never holds the new recordings beside the old project.json.
+    for name in dict.fromkeys([*order, *RECORDINGS, MADE]):
+        if (folder / name).is_dir() and not (folder / name).is_symlink():
+            raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
     for name in order:
         tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
         try:

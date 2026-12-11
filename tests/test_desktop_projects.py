@@ -513,6 +513,29 @@ def test_made_txt_is_written_beside_the_project_and_never_read_back(tmp_path):
         pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "made.txt": b"x" * (pj.MAX_MADE + 1)}))
 
 
+def test_a_folder_named_like_a_tandem_file_stops_the_save_before_anything_is_written(tmp_path):
+    """#198 review round 8: a folder named made.txt (or like a recording) in the project folder is refused before the
+    first file is written, so a save never leaves the old project.json with the new recordings."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old_wav, new_wav = wav_bytes(0.1), wav_bytes(0.2)
+    old_project = {**PROJECT, "notes": []}
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": old_wav}, project=old_project)))
+    for name in ("made.txt", "tuned.wav"):
+        (folder / name).mkdir()
+        before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+        with pytest.raises(pj.ProjectError, match=f"{name} in Song is a folder"):
+            pj.write_folder(pj.prepare_save_folder(folder),
+                            pj.files_from_bundle(bundle({"original.wav": new_wav, "made.txt": b"Melody: Made by you.\n"})))
+        assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before, name
+        (folder / name).rmdir()
+    # A save without made.txt still meets the folder: it would remove made.txt after the rest was written.
+    (folder / "made.txt").mkdir()
+    with pytest.raises(pj.ProjectError, match="made.txt in Song is a folder"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav})))
+    assert (folder / "original.wav").read_bytes() == old_wav
+
+
 def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):
     """PROV.1: a song whose parts have different makers comes back from Save to folder and Open folder with every maker
     as it was: the record is project.json's own `made`, and made.txt is only written beside it."""

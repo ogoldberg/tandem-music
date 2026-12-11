@@ -14,8 +14,6 @@
 // Recordings need no tracking: what made each is known from its slot (the band, the voice as an instrument, the
 // separated stems, the polished, tuned and sung recordings), so `madeEntries` reads them from the project.
 
-import { harmonyFingerprint } from "./tuning.js";
-
 export const MADE_PARTS = Object.freeze(["notes", "harmony", "voice2", "drums"]);
 export const MAKERS = Object.freeze(["person", "tandem", "ai"]);
 // "unknown" may only open a list: the part was there before Tandem kept track of who made it.
@@ -48,11 +46,14 @@ export function cleanMade(made) {
 }
 
 const key = n => JSON.stringify(n);
+// A note or hit by where it starts and what it plays: one cut shorter or held longer is still the one it was.
+const start = n => (n && typeof n === "object" ? JSON.stringify([n.m ?? n.k, n.t]) : key(n));
 
 // The `made` after one edit. `before` and `after` are the project before and after it; `marks` names the maker, or
 // the makers in order, of each part a generator or the chat wrote in this edit ({harmony: "tandem"},
 // {drums: ["tandem", "ai"]}); any other part that changed was changed
-// by the person. A part none of whose earlier notes is left was replaced, so its maker starts again; otherwise the
+// by the person. A part none of whose earlier notes is left, even cut shorter or held longer (Add ending stops a chord
+// at its bar, #198 review round 8), was replaced, so its maker starts again; otherwise the
 // maker is added to the part's makers ("unknown" first when nobody knew who made it). A part marked "edit" had its
 // own notes changed (moved, transposed, resized, quantized), so it is never read as replaced, even when every note
 // moved: its makers stay and the editor is added. A part marked "keep" was changed in a way that is not authorship
@@ -73,8 +74,8 @@ export function trackMade(before, after, marks = {}) {
     if (named.includes("replace") && writers.length) list = [...new Set(writers)];
     else if (key(old) !== key(now) && !(named.includes("keep") && !writers.length && old.length)) {
       const who = writers.length ? [...new Set(writers)] : ["person"];
-      const kept = new Set(old.map(key));
-      const replaced = !old.length || named.includes("replace") || (!named.includes("edit") && !now.some(n => kept.has(key(n))));
+      const kept = new Set(old.map(start));
+      const replaced = !old.length || named.includes("replace") || (!named.includes("edit") && !now.some(n => kept.has(start(n))));
       const added = [...list, ...who.filter(m => m !== UNKNOWN && !list.includes(m))];
       // Notes of unknown origin copied in (copiedMakers) keep the part partly unknown: "unknown" opens its list.
       list = replaced ? who : who.includes(UNKNOWN) && !added.includes(UNKNOWN) ? [UNKNOWN, ...added] : added;
@@ -206,15 +207,18 @@ export function madeEntries(project, { recordings = [], voiceFrom = "original", 
   return out;
 }
 
-// The makers of the harmony voice line the sung harmony was sung on: those kept with it when it was sung
-// (voice2_sung.made), else the harmony voice's while it is still that line (its fingerprint, `line`), else none
-// (unknown: the line has changed since and nobody kept who made the one it followed). #198 review round 7.
+// The makers of the harmony voice line the sung harmony was sung on, kept with the recording when it was sung
+// (voice2_sung.made: ["unknown"] when nobody knew who made that line); null, unknown, for one sung before Tandem kept
+// them. The line it follows is never read from the harmony voice now: the same notes written later by someone else say
+// nothing of who made the line it was sung on. #198 review rounds 7 and 8.
 export function sungLineMakers(project) {
-  const sung = project?.voice2_sung;
-  if (!sung) return null;
-  if (validMakers(sung.made)) return [...sung.made];
-  const line = Array.isArray(project?.voice2) ? project.voice2 : [];
-  return line.length && harmonyFingerprint(line) === sung.line ? cleanMade(project?.made).voice2 ?? null : null;
+  const made = project?.voice2_sung?.made;
+  return validSungMakers(made) ? [...made] : null;
+}
+
+// voice2_sung.made: a part's makers (validMakers), or ["unknown"] alone: sung on a line nobody knew the maker of.
+export function validSungMakers(list) {
+  return validMakers(list) || (Array.isArray(list) && list.length === 1 && list[0] === UNKNOWN);
 }
 
 export const MADE_FILE = "made.txt";

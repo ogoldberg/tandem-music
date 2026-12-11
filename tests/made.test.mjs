@@ -2,17 +2,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import {
   MADE_PARTS, MAKERS, UNKNOWN, CHAT_ACTIONS, cleanMade, trackMade, chatMarks, makersLine, partMadeLine, madeEntries,
   madeText, madeComment, MADE_FILE, downloadComment, copiedMakers, wroteNew,
 } from "../made.js";
-import { midiFile, stemsZip } from "../daw.js";
+import { midiFile, stemsZip, levelExport, levelLine, STEM_RATE } from "../daw.js";
 import { musicXml } from "../notation.js";
 import { projectXml, dawProject } from "../dawproject.js";
 import { encodeWav, wavComment, withWavComment, unzipFiles } from "../bundle.js";
 import { projectFromState } from "../versions.js";
 import { proposeShapes } from "../shape.js";
-import { harmonyFingerprint } from "../tuning.js";
+import { harmonyFingerprint, harmonyTargets, keepSpans, HARMONY_LOWEST, HARMONY_HIGHEST } from "../tuning.js";
+import { addEnding, SECTION_PARTS } from "../sections.js";
+import { isLayerKey } from "../layers.js";
 import { madeSong, madeDrums, madeOutputs, MADE_AUDIO } from "./fixtures/make_made_fixture.mjs";
 
 const N = (m, t) => ({ m, t, d: 0.5 });
@@ -415,16 +418,19 @@ test("#198 review round 7: Make it a song's ending is credited in the chords and
 
 test("#198 review round 7: a sung harmony names who made the notes it was sung on, even after the line changed", () => {
   const voice2 = [{ m: 64, t: 0, d: 0.8 }], line = harmonyFingerprint(voice2);
-  const p = song({ voice2, voice2_sung: { id: "sung", seconds: 1, muted: false, line }, made: { voice2: ["ai", "person"] } });
+  const sung = { id: "sung", seconds: 1, muted: false, line, made: ["ai", "person"] };
+  const p = song({ voice2, voice2_sung: sung, made: { voice2: ["ai", "person"] } });
   const opts = { recordings: ["voice2_sung"], heard: true };
   assert.match(madeComment(p, opts), /Sung harmony: [^:]*no AI model\)\. The notes it follows: Written by the AI chat \(a language model\), then changed by you\./,
-    "the line it was sung on is still the harmony voice: its makers");
-  const kept = { ...p, voice2: [N(50, 0)], made: { voice2: ["tandem"] }, voice2_sung: { ...p.voice2_sung, made: ["ai", "person"] } };
-  assert.match(madeComment(kept, opts), /The notes it follows: Written by the AI chat/, "the makers kept when it was sung, though the line has changed");
-  assert.doesNotMatch(madeComment(kept, opts), /Tandem's own generator/);
-  const gone = { ...p, voice2: [N(50, 0)], made: { voice2: ["tandem"] } };
-  assert.match(madeComment(gone, opts), /The notes it follows: Of unknown origin/, "a line changed since, with nothing kept: unknown, never the new line's makers");
-  assert.match(madeComment({ ...p, made: {} }, opts), /The notes it follows: Of unknown origin/);
+    "the makers kept when it was sung");
+  const changed = { ...p, voice2: [N(50, 0)], made: { voice2: ["tandem"] } };
+  assert.match(madeComment(changed, opts), /The notes it follows: Written by the AI chat/, "the line has changed since: still the makers kept");
+  assert.doesNotMatch(madeComment(changed, opts), /Tandem's own generator/);
+  // #198 round 8: nothing kept (sung before Tandem kept it) is unknown, even while the harmony voice is the same line.
+  const { made: _, ...bare } = sung;
+  assert.match(madeComment({ ...p, voice2_sung: bare }, opts), /The notes it follows: Of unknown origin/);
+  const unknown = { ...p, made: { voice2: ["tandem"] }, voice2_sung: { ...sung, made: [UNKNOWN] } };
+  assert.match(madeComment(unknown, opts), /The notes it follows: Of unknown origin/, "the same notes made later by Tandem say nothing of it");
 });
 
 test("#198 review round 7: a melody of unknown origin duplicated into a harmony voice with known makers keeps unknown", () => {
@@ -435,4 +441,102 @@ test("#198 review round 7: a melody of unknown origin duplicated into a harmony 
   assert.match(madeComment(after, { recordings: ["voice2"], heard: true }), /Harmony voice: Of unknown origin/);
   const ai = { ...before, made: { voice2: ["ai"] } };
   assert.deepEqual(trackMade(ai, { ...ai, voice2: after.voice2 }, { voice2: [UNKNOWN, "person"] }).voice2, [UNKNOWN, "ai", "person"]);
+});
+
+// #198 review round 8: the studio's own handlers, run here with the rest of the page stood in for: the lines of
+// index.html that start as given (a handler opening a block runs to the `};` line that closes it), the real madeBy, and
+// an edit() that records `made` as the studio's does (trackMade over the marks the handler names).
+const PAGE = readFileSync(new URL("../index.html", import.meta.url), "utf8").split("\n");
+function studio(starts, scope, body = "") {
+  const src = ["let madeMarks=null;function madeBy(", ...starts].map(s => {
+    const i = PAGE.findIndex(l => l.startsWith(s));
+    assert.ok(i >= 0, `index.html has a line starting ${s}`);
+    return PAGE[i].endsWith("{") ? PAGE.slice(i, PAGE.indexOf("};", i) + 1).join("\n") : PAGE[i];
+  }).join("\n");
+  const edit = "function edit(label,fn){const before=structuredClone(state),madeWas=state.made;madeMarks={};try{fn()}finally{"
+    + "state.made=state.made===madeWas?trackMade(before,state,madeMarks):cleanMade(state.made);madeMarks=null}return true}"
+    + "function editIn(view,label,fn){return edit(label,fn)}";
+  const all = { trackMade, cleanMade, UNKNOWN, status: () => {}, stop: () => {}, ...scope };
+  return new Function(...Object.keys(all), `${edit}\n${src}\n${body}`)(...Object.values(all));
+}
+const controls = () => { const els = {}; return { els, $: id => (els[id] ??= { value: "" }) }; };
+
+test("#198 review round 8: Add ending keeps the maker of a chord it only shortens; chords it replaces whole are Tandem's", () => {
+  const run = harmony => {
+    const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.9 }, { m: 64, t: 2.5, d: 0.9 }], harmony, voice2: [], drums: [],
+      sections: [], placed: null, made: { harmony: ["person"] } };
+    const { els, $ } = controls();
+    studio(["function sectionEdit(", "$('addending').onclick"], {
+      state, $, addEnding, SECTION_PARTS, recordingLengths: () => ({}), presentParts: () => [], mixGains: () => ({}),
+      rollKey: () => ({ tonic: 0, mode: "major" }) }, "let selSection,loopZone,loopOn;");
+    els.addending.onclick();
+    return state;
+  };
+  const shortened = run([{ m: 50, t: 0, d: 2.8 }]);
+  assert.deepEqual(shortened.harmony[0], { m: 50, t: 0, d: 2 }, "the person's chord stops where the ending starts");
+  assert.deepEqual(shortened.made.harmony, ["person", "tandem"]);
+  const replaced = run([{ m: 50, t: 2.5, d: 0.5 }]);
+  assert.ok(replaced.harmony.every(n => n.t === 2), "the person's only chord was in the ending's bar");
+  assert.deepEqual(replaced.made.harmony, ["tandem"], "nothing of the person's chords is left");
+});
+
+test("#198 review round 8: Make it a song's Keep leaves a part it only moves to its makers (the AI's Outro line)", () => {
+  const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.9 }, { m: 64, t: 1, d: 0.9 }], drums: [{ k: "kick", t: 0 }], harmony: [],
+    voice2: [{ m: 72, t: 2, d: 0.9 }], sections: [{ name: "Verse", from: 0, to: 2 }, { name: "Outro", from: 2, to: 4 }],
+    placed: null, made: { voice2: ["ai"] } };
+  const x = proposeShapes(state).find(s => s.id === "short");
+  const { $ } = controls();
+  const keep = studio(["$('shapekeep').onclick"], { state, $, SECTION_PARTS, wroteNew, shapeReport: () => "" },
+    "let selSection,loopZone,loopOn,shapeTry;return list=>{shapeTry={list,i:0};$('shapekeep').onclick()}");
+  keep([x]);
+  assert.deepEqual(state.voice2, [{ m: 72, t: 4, d: 0.9 }], "the Outro moved later");
+  assert.deepEqual(state.made.voice2, ["ai"], "the moved line keeps its makers");
+  assert.deepEqual(state.made.notes, [UNKNOWN, "tandem"], "the copied melody gets Tandem after its makers");
+  assert.deepEqual(state.sections, x.project.sections);
+});
+
+test("#198 review round 8: Export stems' mix.wav names only what that mix holds; made.txt names every stem", async () => {
+  const wav = new Blob([encodeWav(new Float32Array(8), 8000)], { type: "audio/wav" });
+  const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.5 }], harmony: [], voice2: [], drums: [], made: { notes: ["person"] } };
+  const { els, $ } = controls();
+  let zip = null;
+  const samples = Float32Array.from({ length: 400 }, (_, i) => Math.sin(i) * 0.3);
+  studio(["const madeOptions=", "$('exportstems').onclick"], {
+    state, $, audio: wav, polished: null, tuned: null, vocal: wav, accompaniment: wav, GEN_KEYS: [], generated: new Map(),
+    exportMidi: p => midiFile(p), levelExport, levelLine, stemsZip, madeText, madeComment, isLayerKey, STEM_RATE,
+    // The take was separated and the voice is muted: the mix is the melody alone.
+    renderParts: async () => ({ parts: { melody: samples }, layers: [], frames: samples.length, note: "",
+      voiceSrc: { voiceFrom: "vocal", separated: true } }),
+    vocalStem: async () => samples, laid: s => s, fileFor: k => k, exportedGain: () => {},
+    download: blob => { zip = blob; } });
+  await els.exportstems.onclick();
+  assert.ok(zip, "the stems were written");
+  const files = await unzipFiles(new Uint8Array(await zip.arrayBuffer()));
+  const mix = wavComment(files.get("mix.wav"));
+  assert.equal(mix, "Made with Tandem. Who made each part: Melody: Made by you.", "as Export WAV says of the same mix");
+  assert.equal(wavComment(files.get("melody.wav")), mix, "a stem names its own part");
+  assert.match(wavComment(files.get("vocal-separated.wav")), /Demucs/, "the separated vocal's own file names Demucs");
+  assert.equal(wavComment(files.get("vocal-original.wav")), "Made with Tandem. Who made each part: Your voice as recorded: Your recording, as you sang it.");
+  assert.match(new TextDecoder().decode(files.get(MADE_FILE)), /^The music behind your voice: Separated from your recording by an AI model \(Demucs\)\.$/m);
+});
+
+test("#198 review round 8: a harmony sung on a line of unknown origin stays unknown when Tandem later writes the same line", async () => {
+  const line = [{ m: 64, t: 0, d: 0.8 }, { m: 67, t: 1, d: 0.8 }];
+  const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.8 }, { m: 64, t: 1, d: 0.8 }], harmony: [], drums: [], voice2: line.map(n => ({ ...n })),
+    voice2_sung: null, placed: null, made: {} };
+  const from = new Blob(["take"]), { els, $ } = controls();
+  studio(["$('singvoice2').onclick"], {
+    state, $, take: () => from, vocal: null, vocalNotes: null, projectEpoch: 0, lineTry: null, gview: undefined,
+    harmonyTargets, keepSpans, harmonyFingerprint, HARMONY_LOWEST, HARMONY_HIGHEST, noteName: String,
+    tuneBlob: async () => ({ samples: new Float32Array(2000).fill(0.1), rate: 1000, onDevice: true }),
+    wavBlob: () => new Blob(["sung"]), generated: new Map(), followVoice: () => {}, renderSung: () => {} },
+    "let singingHarmony=false;");
+  await els.singvoice2.onclick();
+  assert.ok(state.voice2_sung, "the harmony was sung");
+  assert.deepEqual(state.voice2_sung.made, [UNKNOWN], "the line's makers, unknown, are kept with the recording");
+  // Create harmony's Keep later writes the same pitches and times: the harmony voice is now Tandem's.
+  const later = { ...state, voice2: line.map(n => ({ ...n })), made: { voice2: ["tandem"] } };
+  assert.equal(harmonyFingerprint(later.voice2), state.voice2_sung.line);
+  assert.match(madeText(later, { recordings: ["voice2_sung"], heard: true }), /The notes it follows: Of unknown origin/);
+  assert.doesNotMatch(madeText(later, { recordings: ["voice2_sung"], heard: true }), /Sung harmony:.*Tandem's own generator/);
 });

@@ -441,7 +441,9 @@ def test_chat_project_accepts_an_optional_sung_harmony():
     assert server.ChatProject(voice2_sung={**sung,"separated":True}).voice2_sung.separated is True
     # PROV.1 (#198 round 7): who made the line it was sung on, as made.js validMakers.
     assert server.ChatProject(voice2_sung={**sung,"made":["unknown","ai","person"]}).voice2_sung.made==["unknown","ai","person"]
-    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"separated":"maybe"},{**sung,"made":["unknown"]},{**sung,"made":["ai","ai"]},
+    # #198 round 8: ["unknown"] alone, sung on a line nobody knew the maker of (made.js validSungMakers).
+    assert server.ChatProject(voice2_sung={**sung,"made":["unknown"]}).voice2_sung.made==["unknown"]
+    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"separated":"maybe"},{**sung,"made":["unknown","unknown"]},{**sung,"made":["ai","ai"]},
                 {**sung,"made":["ai","unknown"]},{**sung,"made":[]},{**sung,"made":["robot"]},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
                 {**sung,"line":"0a1b2c3d4"},{**sung,"id":"../x"},{k:v for k,v in sung.items() if k!="line"}):
         with pytest.raises(Exception):
