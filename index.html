@@ -1715,11 +1715,15 @@ function renderTimbre(){
 $('gentimbre').onclick=async()=>{
   if(timbreJob){cancelTimbre=true;if(timbreJob!=='starting')folderRequest('/api/desktop/jobs/'+timbreJob,{method:'DELETE'}).catch(()=>{});return}
   const info=t=>{$('timbrestatus').textContent=t;status(t)},pct=j=>' '+Math.round(j.progress*100)+'%',instrument=$('timbreinstrument').value,id='rave-'+instrument;
-  const source=tuned?'tuned':'take',voice=tuned??(audio?take():null),split=tuned?await madeFromVocal(tuned,!!vocal):!!vocal;
+  // #198 review round 16: the voice, its project and the job are taken before the first wait, so a project opened or
+  // a second click meanwhile can neither send this project's voice into the other nor start a second job.
+  const source=tuned?'tuned':'take',voice=tuned??(audio?take():null),hadVocal=!!vocal;
   if(!voice){info('Record or import your voice first, then play it on the instrument.');return}
   let label='Play my voice on it';const epoch=projectEpoch,startedIn=$('guide').hidden?null:gview;timbreJob='starting';cancelTimbre=false;$('gentimbre').textContent='Cancel';
   const wait=async(job,show)=>{timbreJob=job;if(cancelTimbre)folderRequest('/api/desktop/jobs/'+job,{method:'DELETE'}).catch(()=>{});for(;;){const j=await(await folderRequest('/api/desktop/jobs/'+job)).json();if(j.state==='done')return j;if(j.state==='cancelled')throw Object.assign(Error('Cancelled.'),{cancelled:true});if(j.state==='failed')throw Error(j.error);show(j);await new Promise(r=>setTimeout(r,300))}};
   try{
+    const split=source==='tuned'?await madeFromVocal(voice,hadVocal):hadVocal;
+    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);
     const m=(await(await folderRequest('/api/desktop/models')).json()).models.find(x=>x.id===id);
     if(!m)throw Error('this version of Tandem has no '+TIMBRE_INSTRUMENTS[instrument]+' model.');
     if(m.missing_packages.length)throw Error('it needs the Python packages '+m.missing_packages.join(', ')+' (python -m pip install -r requirements-models.txt).');

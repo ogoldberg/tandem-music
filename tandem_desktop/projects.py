@@ -20,6 +20,7 @@ names in a folder the person chose in the dialog. Nothing here imports pywebview
 the window's dialogs in (WindowDialogs), and tests pass a stand-in.
 """
 import errno
+import hashlib
 import io
 import json
 import os
@@ -41,8 +42,9 @@ RECORDINGS = ("original.wav", "polished.wav", "tuned.wav", "vocal.wav", "accompa
 # PROV.1: who made each part, for people and other apps; the studio writes it with every save and never reads it.
 MADE = "made.txt"
 MAX_MADE = 64 * 1024
-# made.js madeText's first line: a made.txt that starts with it is Tandem's own, which a save replaces or removes.
-MADE_HEADING = b"Who made each part of this song\n"
+# #198 review round 16: a made.txt is Tandem's own, which a save replaces or removes, only when the folder's tandem.json
+# names its SHA-256 under this key, which write_folder records when it writes made.txt.
+MADE_KEY = "made"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -132,14 +134,17 @@ def files_from_bundle(data):
     return _check(files)
 
 
-def _meta(files, name):
-    """tandem.json naming the project after its folder, keeping the time it was saved."""
+def _meta(files, name, made=None):
+    """tandem.json naming the project after its folder, keeping the time it was saved; in a folder, `made` is the
+    SHA-256 of the made.txt written beside it."""
     saved_at = None
     if FILES["meta"] in files:
         old = _json(files[FILES["meta"]], "tandem.json")
         if isinstance(old, dict) and isinstance(old.get("savedAt"), (int, float)) and not isinstance(old.get("savedAt"), bool):
             saved_at = old["savedAt"]
     meta = {"format": "tandem-bundle", "version": 1, "name": name[:MAX_NAME], "savedAt": saved_at}
+    if made:
+        meta[MADE_KEY] = made
     return json.dumps(meta, indent=2).encode()
 
 
@@ -182,14 +187,19 @@ def prepare_save_folder(path):
     return path
 
 
-def _is_tandem_made(path):
-    """Whether the folder's made.txt is one Tandem wrote (#198 review round 15): a plain file, no larger than Tandem
-    writes, starting with madeText's heading. Anything else under that name is the person's and is never replaced or
-    removed."""
+def _is_tandem_made(folder):
+    """Whether the folder's made.txt is the one Tandem last wrote there (#198 review rounds 15 and 16): a plain file
+    whose SHA-256 is the one the folder's tandem.json records. A made.txt from before PROV.1, one the person edited or
+    wrote, or a link is the person's and is never replaced or removed."""
+    path = folder / MADE
     if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MADE:
         return False
-    with open(path, "rb") as f:
-        return f.read(len(MADE_HEADING)) == MADE_HEADING
+    try:
+        meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
+        made = _read_plain(path, folder.name, MAX_MADE)
+    except (ProjectError, ValueError):
+        return False
+    return isinstance(meta, dict) and isinstance(meta.get(MADE_KEY), str) and meta[MADE_KEY] == hashlib.sha256(made).hexdigest()
 
 
 def write_folder(folder, files):
@@ -198,7 +208,7 @@ def write_folder(folder, files):
     tuned take that was dropped) are removed, and every other file in the folder is left alone."""
     folder = Path(folder)
     files = dict(files)
-    files[FILES["meta"]] = _meta(files, folder.name)
+    files[FILES["meta"]] = _meta(files, folder.name, hashlib.sha256(files[MADE]).hexdigest() if MADE in files else None)
     order = _recordings(files) + ([MADE] if MADE in files else []) + [FILES["project"], FILES["meta"]]
     # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
     # first file is written, so the folder never holds the new recordings beside the old project.json.
@@ -208,7 +218,7 @@ def write_folder(folder, files):
     # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
     # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
     made_here = (folder / MADE).exists() or (folder / MADE).is_symlink()
-    ours = made_here and _is_tandem_made(folder / MADE)
+    ours = made_here and _is_tandem_made(folder)
     if MADE in files and made_here and not ours:
         raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
     for name in order:

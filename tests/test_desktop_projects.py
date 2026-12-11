@@ -4,6 +4,7 @@ The page and the local server pass a project as the Tandem file of bundle.js (a 
 the same files as a folder. These tests cover the folder format, the two routes behind the launch
 secret, and the native dialogs through a stand-in for pywebview's window."""
 import asyncio
+import hashlib
 import io
 import json
 import socket
@@ -570,6 +571,33 @@ def test_a_made_txt_tandem_did_not_write_is_never_replaced_or_removed(tmp_path):
     assert (folder / "made.txt").read_bytes() == newer
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav})))
     assert not (folder / "made.txt").exists()
+
+
+def test_a_made_txt_under_tandems_heading_is_tandems_only_when_tandem_wrote_those_bytes(tmp_path):
+    """#198 review round 16: the heading alone does not make a made.txt Tandem's. Credits written by hand under it in
+    a folder saved before PROV.1, or Tandem's own made.txt edited afterwards, are kept by a save with or without one;
+    the folder's tandem.json records the SHA-256 of the made.txt Tandem wrote, and the opened project leaves it out."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav})))
+    note = b"Who made each part of this song\n\nVocals: Rosa. Drums: Ben.\n"
+    (folder / "made.txt").write_bytes(note)
+    ours = b"Who made each part of this song\n\nMelody: Made by you.\n"
+    with pytest.raises(pj.ProjectError, match="made.txt in Song was not written by Tandem"):
+        pj.write_folder(pj.prepare_save_folder(folder), pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": ours})))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav})))
+    assert (folder / "made.txt").read_bytes() == note
+    # Tandem's own, then edited by the person: kept too.
+    (folder / "made.txt").unlink()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": ours})))
+    assert json.loads((folder / "tandem.json").read_bytes())["made"] == hashlib.sha256(ours).hexdigest()
+    assert json.loads(pj.read_folder(folder)["tandem.json"]).keys() == {"format", "version", "name", "savedAt"}
+    (folder / "made.txt").write_bytes(ours + b"Mixed by Rosa.\n")
+    with pytest.raises(pj.ProjectError, match="was not written by Tandem"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": ours})))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav})))
+    assert (folder / "made.txt").read_bytes() == ours + b"Mixed by Rosa.\n"
 
 
 def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):

@@ -871,3 +871,29 @@ test("#198 review round 15: the DAWproject's made.txt and metadata credit the po
   assert.doesNotMatch(whole.made, /Demucs/);
   assert.doesNotMatch(whole.meta, /Demucs/);
 });
+
+test("#198 review round 16: Play my voice on it sends only the voice of the project it was pressed in, and one job at a time", async () => {
+  const controls = {}, $ = id => (controls[id] ??= { value: "sax", hidden: true });
+  let resume, sent = [], reads = 0;
+  const pending = new Promise(r => { resume = r });
+  const page = studio(["$('gentimbre').onclick=async()=>{"], {
+    $, projectEpoch: 1, tuned: "A", vocal: null, audio: null, gview: null, generated: new Map(),
+    madeFromVocal: () => { reads++; return pending }, timbreJob: null, cancelTimbre: false, timbreConfirmed: new Set(),
+    STALE_TIMBRE: "Stale", TIMBRE_INSTRUMENTS: { sax: "soprano sax" }, TIMBRE_LICENCE: "", an: x => x, take: () => null,
+    decoded: x => x, monoWav: x => x, followVoice: () => {},
+    async folderRequest(path, { body } = {}) {
+      if (path === "/api/desktop/models") return { json: async () => ({ models: [{ id: "rave-sax", missing_packages: [], installed: true, size: 1 }] }) };
+      if (path.startsWith("/api/desktop/timbre?")) sent.push(body);
+      throw Error("Stop after the request");
+    },
+  }, "return {click:()=>$('gentimbre').onclick(),open(t){projectEpoch++;tuned=t},get job(){return timbreJob}}");
+  const work = page.click();
+  assert.equal(page.job, "starting", "the job is taken before the first wait");
+  await page.click();
+  assert.equal(reads, 1, "a second click while the first waits starts nothing");
+  page.open("B");
+  resume(true);
+  await work;
+  assert.deepEqual(sent, [], "project A's voice is never sent once project B is open");
+  assert.match(controls.timbrestatus.textContent, /Stale/);
+});
