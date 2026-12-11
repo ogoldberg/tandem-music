@@ -251,12 +251,61 @@ def _digest_of(path, folder):
         return None
 
 
+def _link_or_move(source, target):
+    """Put source at target without replacing a file there: a hard link where the file system has them, else a move
+    after checking target is free (#198 review round 20: exFAT and some network shares have no hard links)."""
+    try:
+        os.link(source, target, follow_symlinks=False)
+        return True
+    except FileExistsError:
+        raise
+    except OSError:
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(errno.EEXIST, "File exists", str(target))
+        os.rename(source, target)
+        return False
+
+
+def _keep_aside(folder, aside):
+    """Put a moved-aside made.txt back, or keep it as made-kept-<hex>.txt when that fails; it is never deleted."""
+    try:
+        linked = _link_or_move(aside, folder / MADE)
+    except OSError:
+        os.rename(aside, folder / f"made-kept-{secrets.token_hex(4)}.txt")
+        return
+    if linked:
+        aside.unlink(missing_ok=True)
+
+
+def _retire_aside(folder, aside, expected):
+    """Drop Tandem's own moved-aside made.txt. #198 review round 20: it is opened and unlinked first, so no new handle can
+    reach it, and then read again through the open handle: bytes an editor wrote meanwhile through a handle it already
+    held are kept as made-kept-<hex>.txt. (Writes after this last read go to a file no longer in the folder, as for any
+    file deleted while another program has it open.)"""
+    fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.unlink(aside)
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if hashlib.sha256(data).hexdigest() != expected:
+        tmp = _stage_file(folder, "made-kept", data)
+        try:
+            _link_or_move(tmp, folder / f"made-kept-{secrets.token_hex(4)}.txt")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def _swap_made(folder, expected, data):
     """Put data in place of made.txt (None removes it) only while made.txt is what Tandem checked: the bytes whose hash
     is `expected`, or no file when `expected` is None. #198 review round 19: the new file is staged first; then made.txt
     is moved aside in one step and the bytes moved are checked, and the new file is linked in, which never replaces a
-    file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when its
-    name was taken meanwhile. Whether the change was made."""
+    file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when that
+    fails; round 20: Tandem's own moved-aside file is read once more as it is dropped (`_retire_aside`), and a failure
+    part way puts it back. Whether the change was made."""
     path = folder / MADE
     tmp = _stage_file(folder, MADE, data) if data is not None else None
     aside = None
@@ -266,23 +315,27 @@ def _swap_made(folder, expected, data):
             try:
                 os.rename(path, aside)
             except FileNotFoundError:
+                aside = None
                 return False
             if aside.is_symlink() or _digest_of(aside, folder) != expected:
-                try:
-                    os.link(aside, path, follow_symlinks=False)
-                except FileExistsError:
-                    os.rename(aside, folder / f"made-kept-{secrets.token_hex(4)}.txt")
-                    aside = None
+                moved, aside = aside, None
+                _keep_aside(folder, moved)
                 return False
+        changed = True
         if tmp is not None:
             try:
-                os.link(tmp, path)
+                _link_or_move(tmp, path)
             except FileExistsError:
-                return False
-        return True
-    finally:
+                changed = False
         if aside is not None:
-            aside.unlink(missing_ok=True)
+            moved, aside = aside, None
+            _retire_aside(folder, moved, expected)
+        return changed
+    except BaseException:
+        if aside is not None:
+            _keep_aside(folder, aside)
+        raise
+    finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
 
