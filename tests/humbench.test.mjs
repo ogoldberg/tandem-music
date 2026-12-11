@@ -42,6 +42,8 @@ test("Molina errors count a single bad dimension and match each guess once per k
   assert.deepEqual(molinaErrors([truth[3]], [guess[3], note(68, 3)]), { OBOn: 0, OBP: 0, OBOff: 0 });
   // A guess already matched in every dimension is not matched again: the second true note has no guess left.
   assert.deepEqual(molinaErrors([note(60, 0), note(60, 0.1, 0.3)], [note(60, 0)]), { OBOn: 0, OBP: 0, OBOff: 0 });
+  // Pitch and offset both wrong is two bad dimensions, so it is not only bad pitch (#204 review round 5).
+  assert.deepEqual(molinaErrors([note(60, 0, 0.4)], [note(61, 0, 0.7)]), { OBOn: 0, OBP: 0, OBOff: 0 });
 });
 
 test("matching finds the largest pairing, not the first one that fits", () => {
@@ -431,6 +433,13 @@ test("the summary excludes absent references and preserves the existing metrics"
       assert.notEqual(empty.status, 0);
       assert.match(empty.stderr, /no clip in molina-dev/);
       assert.equal(readFileSync(file, "utf8"), was);
+      // --sets naming no set at all is refused before anything runs, so the result stays (#204 review round 5).
+      for (const blank of [",", " , ", ""]) {
+        const none = bench("--sets", blank, "--save", "kept");
+        assert.notEqual(none.status, 0, JSON.stringify(blank));
+        assert.match(none.stderr, /--sets names no set/);
+        assert.equal(readFileSync(file, "utf8"), was);
+      }
     });
   });
 

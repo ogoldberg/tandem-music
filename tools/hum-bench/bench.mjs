@@ -141,7 +141,9 @@ function summarizeMolinaErrors(rows) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!args.out) throw Error("--out <folder> is needed");
   // --sets matches the truth file's set prefix. Held-out sets require their exact name.
-  const sets = (args.sets || "hum-,csd-dev").split(",").filter(Boolean);
+  const sets = ("sets" in args ? args.sets || "" : "hum-,csd-dev").split(",").map(s => s.trim()).filter(Boolean);
+  // --sets that names no set (",", "") would score nothing and could save an empty result: refused (#204 review round 5).
+  if (!sets.length) { console.error(`--sets names no set: name one or more, such as --sets hum-,csd-dev.`); process.exit(1); }
   const setOf = n => JSON.parse(readFileSync(join(clipsDir, n + ".truth.json"), "utf8")).set;
   const asked = set => (HELD_OUT.includes(set) ? sets.includes(set) : sets.some(s => set.startsWith(s)));
   const chosen = readdirSync(clipsDir).filter(f => f.endsWith(".truth.json")).map(f => f.slice(0, -11))
