@@ -75,6 +75,13 @@ their SHA-256 (a run saved before the benchmark kept those shows no change: save
 - **Molina errors**: per 100 true notes, OBOn is wrong onset only, OBP is wrong pitch only, and OBOff is wrong
   offset only. The report uses the same note tolerances and one-to-one matching within each kind.
   [Molina et al., ISMIR 2014, §3.2.4](https://archives.ismir.net/ismir2014/paper/000298.pdf)
+  The paper defines each kind on its own: for each, it matches true notes to transcribed notes one to one on that
+  kind's two conditions, then removes the true notes tagged COnPOff. It does not say that a transcribed note used in
+  one kind is unavailable to another. `score.mjs` `molinaErrors` follows that reading: each kind is matched
+  separately, so one transcribed note can count in two kinds against two different true notes (for example, OBP
+  against one and OBOff against another, when two true notes of different pitch start within 50 ms). It differs from
+  the paper in one way: it leaves out both notes of every COnPOff pair before matching, so a transcribed note that is
+  already correct is never counted against another true note.
 - **Tempo**: found with no count-in, right within 4%, or at double or half speed.
 - **Key**: right, or relative, a fifth away or parallel. The sung takes have no key of their own: theirs is the key
   the true notes give.
