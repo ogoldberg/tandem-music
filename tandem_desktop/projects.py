@@ -251,50 +251,122 @@ def _digest_of(path, folder):
         return None
 
 
-def _link_or_move(source, target):
-    """Put source at target without replacing a file there: a hard link where the file system has them, else a move
-    after checking target is free (#198 review round 20: exFAT and some network shares have no hard links)."""
+def _libc():
+    import ctypes
+    import ctypes.util
+
+    return ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
+
+
+def _rename_noreplace(source, target):
+    """os.rename that fails with FileExistsError rather than replace a file at target, in one step (#198 review round
+    21): renamex_np(RENAME_EXCL) on macOS, renameat2(RENAME_NOREPLACE) on Linux. OSError(ENOTSUP) where the system or
+    the file system has no such call."""
+    import ctypes
+    import sys
+
+    src, dst = os.fsencode(source), os.fsencode(target)
+    try:
+        libc = _libc()
+        if sys.platform == "darwin":
+            result = libc.renamex_np(src, dst, ctypes.c_uint(0x4))
+        else:
+            result = libc.renameat2(ctypes.c_int(-100), src, ctypes.c_int(-100), dst, ctypes.c_uint(1))
+    except (AttributeError, OSError):
+        raise OSError(errno.ENOTSUP, "no rename without replace", str(target)) from None
+    if result != 0:
+        code = ctypes.get_errno()
+        if code in (errno.EINVAL, errno.ENOSYS, getattr(errno, "ENOTSUP", 45), getattr(errno, "EOPNOTSUPP", 95)):
+            raise OSError(errno.ENOTSUP, "no rename without replace", str(target))
+        raise OSError(code, os.strerror(code), str(target))
+
+
+def _copy_new(source, target):
+    """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced."""
+    data = Path(source).read_bytes()
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        os.unlink(target)
+        raise
+    os.close(fd)
+
+
+def _link_or_move(source, target, keep_inode=False):
+    """Put source at target without ever replacing a file there; FileExistsError when one is there. A hard link where
+    the file system has them (source stays; True); else a move without replace (#198 review round 21: never a check
+    and then a plain rename; False); else, for Tandem's own staged bytes, a copy into a file created with O_EXCL
+    (True). With keep_inode (a person's file, which an editor may hold open) there is no copy: OSError(ENOTSUP)."""
     try:
         os.link(source, target, follow_symlinks=False)
         return True
     except FileExistsError:
         raise
     except OSError:
-        if target.exists() or target.is_symlink():
-            raise FileExistsError(errno.EEXIST, "File exists", str(target))
-        os.rename(source, target)
+        pass
+    try:
+        _rename_noreplace(source, target)
         return False
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno != errno.ENOTSUP or keep_inode:
+            raise
+    _copy_new(source, target)
+    return True
+
+
+def _keep_name(folder):
+    """A free made-kept-<hex>.txt name in the folder."""
+    while True:
+        path = folder / f"made-kept-{secrets.token_hex(4)}.txt"
+        if not (path.exists() or path.is_symlink()):
+            return path
 
 
 def _keep_aside(folder, aside):
-    """Put a moved-aside made.txt back, or keep it as made-kept-<hex>.txt when that fails; it is never deleted."""
+    """Put a moved-aside made.txt back, or keep it as made-kept-<hex>.txt when that fails; it is never deleted, and it
+    stays the same file (an editor's open handle still reaches it)."""
     try:
-        linked = _link_or_move(aside, folder / MADE)
+        linked = _link_or_move(aside, folder / MADE, keep_inode=True)
     except OSError:
-        os.rename(aside, folder / f"made-kept-{secrets.token_hex(4)}.txt")
+        os.rename(aside, _keep_name(folder))
         return
     if linked:
         aside.unlink(missing_ok=True)
 
 
+def _read_fd(fd):
+    chunks, offset = [], 0
+    while chunk := os.pread(fd, 1 << 16, offset):
+        chunks.append(chunk)
+        offset += len(chunk)
+    return b"".join(chunks)
+
+
 def _retire_aside(folder, aside, expected):
-    """Drop Tandem's own moved-aside made.txt. #198 review round 20: it is opened and unlinked first, so no new handle can
-    reach it, and then read again through the open handle: bytes an editor wrote meanwhile through a handle it already
-    held are kept as made-kept-<hex>.txt. (Writes after this last read go to a file no longer in the folder, as for any
-    file deleted while another program has it open.)"""
+    """Drop Tandem's own moved-aside made.txt. #198 review round 20: bytes an editor wrote meanwhile through a handle it
+    already held are kept. Round 21: the file is read through an open handle while it still has its name; changed
+    bytes keep the file itself, renamed to made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Only bytes
+    still Tandem's are unlinked, and the handle is read once more after that: a write that lands in that instant is
+    copied to made-kept-<hex>.txt. (Writes after this last read go to a file no longer in the folder, as for any file
+    deleted while another program has it open.)"""
     fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
+        if hashlib.sha256(_read_fd(fd)).hexdigest() != expected:
+            os.rename(aside, _keep_name(folder))
+            return
         os.unlink(aside)
-        chunks = []
-        while chunk := os.read(fd, 1 << 16):
-            chunks.append(chunk)
-        data = b"".join(chunks)
+        data = _read_fd(fd)
     finally:
         os.close(fd)
     if hashlib.sha256(data).hexdigest() != expected:
         tmp = _stage_file(folder, "made-kept", data)
         try:
-            _link_or_move(tmp, folder / f"made-kept-{secrets.token_hex(4)}.txt")
+            _link_or_move(tmp, _keep_name(folder))
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -305,7 +377,7 @@ def _swap_made(folder, expected, data):
     is moved aside in one step and the bytes moved are checked, and the new file is linked in, which never replaces a
     file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when that
     fails; round 20: Tandem's own moved-aside file is read once more as it is dropped (`_retire_aside`), and a failure
-    part way puts it back. Whether the change was made."""
+    part way puts it back. Round 21: no step replaces a file by name (`_link_or_move`). Whether the change was made."""
     path = folder / MADE
     tmp = _stage_file(folder, MADE, data) if data is not None else None
     aside = None

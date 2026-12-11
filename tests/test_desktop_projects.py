@@ -817,8 +817,13 @@ def test_changed_credits_are_kept_when_putting_them_back_fails(tmp_path, monkeyp
     def no_links(*args, **kwargs):
         raise OSError(errno.ENOTSUP, "hard links unsupported")
 
+    def no_move_back(source, target):
+        raise OSError(errno.EACCES, "Permission denied")
+
     monkeypatch.setattr(pj.os, "rename", edit_at_rename)
     monkeypatch.setattr(pj.os, "link", no_links)
+    if not put_back:
+        monkeypatch.setattr(pj, "_rename_noreplace", no_move_back)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
     monkeypatch.undo()
     assert edited
@@ -834,7 +839,7 @@ def test_changed_credits_are_kept_when_putting_them_back_fails(tmp_path, monkeyp
 
 def test_credits_are_replaced_on_a_file_system_without_hard_links(tmp_path, monkeypatch):
     """#198 review round 20: on a file system without hard links (exFAT, some network shares) Tandem's made.txt is still
-    replaced, by a move after checking the name is free."""
+    replaced, by a move that never replaces a file (round 21)."""
     folder = tmp_path / "Song"
     folder.mkdir()
     wav = wav_bytes(0.1)
@@ -849,3 +854,91 @@ def test_credits_are_replaced_on_a_file_system_without_hard_links(tmp_path, monk
     assert (folder / "made.txt").read_bytes() == b"New generated credits"
     assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]
     assert json.loads((folder / "tandem.json").read_bytes())["made"] == hashlib.sha256(b"New generated credits").hexdigest()
+
+
+def test_the_move_without_replace_refuses_a_file_already_there(tmp_path):
+    """#198 review round 21: the system call behind a move on a file system without hard links fails rather than
+    replace the file at the target, and moves when the name is free."""
+    (tmp_path / "a").write_text("A")
+    (tmp_path / "b").write_text("B")
+    with pytest.raises(FileExistsError):
+        pj._rename_noreplace(tmp_path / "a", tmp_path / "b")
+    assert (tmp_path / "a").read_text() == "A" and (tmp_path / "b").read_text() == "B"
+    pj._rename_noreplace(tmp_path / "a", tmp_path / "c")
+    assert not (tmp_path / "a").exists() and (tmp_path / "c").read_text() == "A"
+
+
+@pytest.mark.parametrize("no_replace_move", [True, False])
+def test_credits_made_just_before_the_move_are_kept_without_hard_links(tmp_path, monkeypatch, no_replace_move):
+    """#198 review round 21: on a file system without hard links a made.txt the person creates just before Tandem puts
+    its own in place is never replaced: the move refuses an existing file, and where the system has no such move the
+    copy goes into a file created with O_EXCL."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    human = b"My edited liner notes"
+    made = []
+
+    def person_writes_first(real):
+        def call(source, target):
+            if Path(target).name == "made.txt" and not made:
+                (folder / "made.txt").write_bytes(human)
+                made.append(True)
+            return real(source, target)
+
+        return call
+
+    def no_links(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "hard links unsupported")
+
+    def no_rename_without_replace(source, target):
+        raise OSError(errno.ENOTSUP, "no rename without replace")
+
+    monkeypatch.setattr(pj.os, "link", no_links)
+    if no_replace_move:
+        monkeypatch.setattr(pj, "_rename_noreplace", person_writes_first(pj._rename_noreplace))
+    else:
+        monkeypatch.setattr(pj, "_rename_noreplace", no_rename_without_replace)
+        monkeypatch.setattr(pj, "_copy_new", person_writes_first(pj._copy_new))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"})))
+    monkeypatch.undo()
+    assert made
+    assert (folder / "made.txt").read_bytes() == human
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]
+    assert "made" not in json.loads((folder / "tandem.json").read_bytes())
+
+
+def test_credits_written_through_an_open_handle_survive_a_full_disk(tmp_path, monkeypatch):
+    """#198 review round 21: credits an editor writes through a handle it holds while Tandem saves are kept as the same
+    file, renamed to made-kept-<hex>.txt, not copied, so a disk that fills meanwhile cannot lose them."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    human = b"My edited liner notes"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"})))
+    link, fsync, written = pj.os.link, pj.os.fsync, []
+    with (folder / "made.txt").open("r+b") as editor:
+        def edit_during_link(source, target, *args, **kwargs):
+            if Path(target).name == "made.txt" and not written:
+                editor.seek(0)
+                editor.write(human)
+                editor.truncate()
+                editor.flush()
+                written.append(True)
+            return link(source, target, *args, **kwargs)
+
+        def disk_fills(fd):
+            if written:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return fsync(fd)
+
+        monkeypatch.setattr(pj.os, "link", edit_during_link)
+        monkeypatch.setattr(pj.os, "fsync", disk_fills)
+        try:
+            pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
+        except OSError as error:
+            assert error.errno == errno.ENOSPC
+        monkeypatch.undo()
+    assert written
+    credits = [p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
+    assert human in credits
