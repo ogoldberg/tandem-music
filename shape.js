@@ -103,6 +103,8 @@ export function shapeHint(sections) {
 // writes a tune, and a block's own notes are never changed. A piece a generator cannot make is left out and named.
 const ENDS = Object.freeze(["Intro", "Outro"]);
 const EDIT_KEYS = Object.freeze([...SECTION_PARTS, "placed", "sections"]);
+const ORIGINAL = Symbol("original");
+const plain = ({ [ORIGINAL]: _, ...e }) => e;
 const take = (p, r) => ({ ...p, ...Object.fromEntries(EDIT_KEYS.map(k => [k, r[k]])) });
 // PROV.1: adds to `wrote` each note part `after` holds more notes or hits of than `before`: a step that only copies
 // (Play it again, the intro's first bars) adds to a part it writes in, and only moves or cuts the others.
@@ -180,9 +182,9 @@ function arrange(base, parts, order, lengths, wrote) {
   return p;
 }
 
-// The proposals for `project`: [{id, name, why, blocks, seconds, added, left, wrote, project}]. wrote lists the note
+// The proposals for `project`: [{id, name, why, blocks, seconds, added, left, wrote, replaced, project}]. wrote lists the note
 // parts the proposal copies or writes notes in (PROV.1: Keep it credits Tandem with those, and a part it only moves or
-// cuts keeps its makers). `project` holds the fields
+// cuts keeps its makers); replaced, those of them left with none of the song's own notes (Tandem's alone). `project` holds the fields
 // Keep it writes in one edit (the note parts, placed, sections, and grid when the idea was written with it); blocks are
 // the block names in order, seconds where the song stops (the last block's end, or later when there is no ending and
 // something plays on after it), added what the generators made ("chords", "a beat",
@@ -192,7 +194,9 @@ function arrange(base, parts, order, lengths, wrote) {
 // starter beat for a song without drums. fill: the fill (the genre's when null). heard: the recordings the mix lets
 // through, by channel as lengths (none when not given): only these can make a block with no tune the block's.
 export function proposeShapes(project, { idea = null, key = null, lengths = {}, heard = {}, groove = "straight", fill = null } = {}) {
-  let base = { ...project }, grid = null;
+  // Each note and hit the song holds now is marked ORIGINAL (a symbol, so the section edits' copies keep it and the saved
+  // project does not), for build to tell a part that still holds some of them from one the ending and the cuts wrote anew.
+  let base = { ...project, ...Object.fromEntries(SECTION_PARTS.map(k => [k, (project[k] || []).map(e => ({ ...e, [ORIGINAL]: true }))])) }, grid = null;
   if (!cleanSections(base.sections).length) {
     if (!idea) throw Error("Sing or add something first: the song has nothing to shape yet.");
     // A tune that is all before the first bar line (a pickup and nothing after it) leaves the block with no tune to
@@ -323,9 +327,12 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid, wrote: g
     }
   }
   const sections = cleanSections(p.sections);
-  const result = Object.fromEntries(EDIT_KEYS.map(k => [k, p[k] ?? (k === "placed" ? null : [])]));
+  // A part written here that holds none of the song's own notes or hits any more (its only chord was in the ending's bar,
+  // its beat ran on past the tune and was cut) is Tandem's alone (#198 review round 10): Keep it replaces its makers.
+  const replaced = SECTION_PARTS.filter(k => wrote.has(k) && (p[k] || []).length && !p[k].some(e => e[ORIGINAL]));
+  const result = Object.fromEntries(EDIT_KEYS.map(k => [k, SECTION_PARTS.includes(k) ? (p[k] || []).map(plain) : p[k] ?? (k === "placed" ? null : [])]));
   if (grid) result.grid = grid;
-  return { id: t.id, name: t.name, why: t.why, blocks: sections.map(s => s.name), seconds: round3(Math.max(sections[sections.length - 1].to, heardEnd(p, lengths))), added: made, left: not, wrote: SECTION_PARTS.filter(k => wrote.has(k)), project: result };
+  return { id: t.id, name: t.name, why: t.why, blocks: sections.map(s => s.name), seconds: round3(Math.max(sections[sections.length - 1].to, heardEnd(p, lengths))), added: made, left: not, wrote: SECTION_PARTS.filter(k => wrote.has(k)), replaced, project: result };
 }
 
 // What a proposal did, in one sentence for the trial: "Added chords, a beat and an ending. No intro: ...".
