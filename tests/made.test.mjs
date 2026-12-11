@@ -656,6 +656,12 @@ test("#198 review round 10: a shape that keeps one of the song's own chords keep
     voice2: [], sections: [{ name: "Verse", from: 0, to: 2 }], made: { harmony: ["person"] } };
   const x = proposeShapes(state, { key: { tonic: 0, mode: "major" } }).find(s => s.id === "short");
   assert.ok(x.wrote.includes("harmony") && !x.replaced.includes("harmony"), x.replaced.join());
+  // Round 11: Keep it writes the kept chord's makers with Tandem's, not Tandem's alone.
+  const { $ } = controls();
+  const keep = studio(["$('shapekeep').onclick"], { state, $, SECTION_PARTS, wroteNew, shapeReport: () => "" },
+    "let selSection,loopZone,loopOn,shapeTry;return list=>{shapeTry={list,i:0};$('shapekeep').onclick()}");
+  keep([x]);
+  assert.deepEqual(state.made.harmony, ["person", "tandem"]);
 });
 
 test("#198 review round 10: the band's own stem names the band's model in its comment", async () => {
@@ -695,4 +701,31 @@ test("#198 review round 10: a recording placed nowhere is in neither Hear how it
   const files = await unzipFiles(new Uint8Array(await zip.arrayBuffer()));
   assert.deepEqual([...files.keys()].filter(n => n.startsWith("vocal-")), [], "no silent take stem");
   assert.doesNotMatch(new TextDecoder().decode(files.get(MADE_FILE)), /Demucs/);
+});
+
+test("#198 review round 11: a layer whose clips were all removed is credited in no stem", async () => {
+  const { isLayerKey: isLayer, layerIdOf, layerKey, layerStemFile } = await import("../layers.js");
+  const run = async placed => {
+    const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 1 }], harmony: [], voice2: [], drums: [], made: { notes: ["person"] },
+      layers: [{ id: "l1", name: "Unused Layer", seconds: 1 }], placed };
+    const { els, $ } = controls();
+    let zip = null;
+    studio(["const fitted=", "async function renderParts(", "const madeOptions=", "const laid=", "$('exportstems').onclick"], {
+      state, $, bestTake: () => null, voiceSource: () => ({}), loadWithin: async () => {}, samples: null, sampleParts: () => [],
+      sampleNote: () => "", EXPORT_WAIT_MS: 0, GEN_KEYS: [], GEN_GAINS: {}, generated: new Map(),
+      layerAudio: () => ({ "layer-l1": new Blob(["l1"]) }), mixGains, channel, scaled, dbToGain, layerIdOf, layerKey, layerStemFile,
+      STEM_RATE, isPlaced, placeKey, placeSamples, withRoom: async x => x, vocalStem: async () => new Float32Array(STEM_RATE).fill(0.3),
+      renderPart: async (p, part, frames) => new Float32Array(frames).fill(0.2), arrangementSeconds,
+      exportMidi: p => midiFile(p), levelExport, levelLine, stemsZip, madeText, madeComment, isLayerKey: isLayer,
+      audio: null, polished: null, tuned: null, vocal: null, accompaniment: null, fileFor: k => k, exportedGain: () => {},
+      download: blob => { zip = blob; } });
+    await els.exportstems.onclick();
+    const files = await unzipFiles(new Uint8Array(await zip.arrayBuffer()));
+    return { stem: wavComment(files.get("layer-2.wav")) ?? "", made: new TextDecoder().decode(files.get(MADE_FILE)) };
+  };
+  const kept = await run(null);
+  assert.match(kept.stem, /Unused Layer: Your recording\./, "a layer that plays names itself");
+  const removed = await run({ "layer-l1": [] });
+  assert.doesNotMatch(removed.stem, /Unused Layer/, "a layer placed nowhere is silent, so its stem names nothing");
+  assert.doesNotMatch(removed.made, /Unused Layer/);
 });

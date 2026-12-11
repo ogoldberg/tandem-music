@@ -77,17 +77,20 @@ export function stageAt(plan, t) {
 }
 
 // The evolution's samples: each stage's stem (`stems[key]`, mono at `rate`, from zero) times its gain,
-// summed, `frames` long. A stem shorter than the song is silent after its end.
-export function mixEvolution(plan, stems, frames, rate) {
+// summed, `frames` long. A stem shorter than the song is silent after its end. `heard`, if given, gets the key of
+// every stage that put a sound in the mix, so the credits name only what is heard (#198 review round 11).
+export function mixEvolution(plan, stems, frames, rate, heard = null) {
   const out = new Float32Array(frames);
   for (const s of plan.stages) {
     const x = stems[s.key];
     if (!x) continue;
     const n = Math.min(frames, x.length);
+    let sounded = false;
     for (let i = 0; i < n; i++) {
       const g = stageGain(plan, s.key, i / rate);
-      if (g) out[i] += x[i] * g;
+      if (g && x[i]) { out[i] += x[i] * g; sounded = true; }
     }
+    if (sounded && heard) heard.push(s.key);
   }
   return out;
 }
