@@ -1720,11 +1720,13 @@ $('gentimbre').onclick=async()=>{
   const source=tuned?'tuned':'take',voice=tuned??(audio?take():null),hadVocal=!!vocal;
   if(!voice){info('Record or import your voice first, then play it on the instrument.');return}
   let label='Play my voice on it';const epoch=projectEpoch,startedIn=$('guide').hidden?null:gview;timbreJob='starting';cancelTimbre=false;$('gentimbre').textContent='Cancel';
-  const wait=async(job,show)=>{timbreJob=job;if(cancelTimbre)folderRequest('/api/desktop/jobs/'+job,{method:'DELETE'}).catch(()=>{});for(;;){const j=await(await folderRequest('/api/desktop/jobs/'+job)).json();if(j.state==='done')return j;if(j.state==='cancelled')throw Object.assign(Error('Cancelled.'),{cancelled:true});if(j.state==='failed')throw Error(j.error);show(j);await new Promise(r=>setTimeout(r,300))}};
+  // #198 review round 17: Cancel is honoured between every step, also when the job finished before its DELETE arrived.
+  const stop=()=>{if(cancelTimbre)throw Object.assign(Error('Cancelled.'),{cancelled:true})};
+  const wait=async(job,show)=>{timbreJob=job;if(cancelTimbre)folderRequest('/api/desktop/jobs/'+job,{method:'DELETE'}).catch(()=>{});for(;;){const j=await(await folderRequest('/api/desktop/jobs/'+job)).json();if(j.state==='done'){stop();return j}if(j.state==='cancelled')throw Object.assign(Error('Cancelled.'),{cancelled:true});if(j.state==='failed')throw Error(j.error);show(j);await new Promise(r=>setTimeout(r,300))}};
   try{
     const split=source==='tuned'?await madeFromVocal(voice,hadVocal):hadVocal;
-    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);
-    const m=(await(await folderRequest('/api/desktop/models')).json()).models.find(x=>x.id===id);
+    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);stop();
+    const m=(await(await folderRequest('/api/desktop/models')).json()).models.find(x=>x.id===id);stop();
     if(!m)throw Error('this version of Tandem has no '+TIMBRE_INSTRUMENTS[instrument]+' model.');
     if(m.missing_packages.length)throw Error('it needs the Python packages '+m.missing_packages.join(', ')+' (python -m pip install -r requirements-models.txt).');
     const mb=(m.size/1e6).toFixed(0)+' MB';
@@ -1732,11 +1734,11 @@ $('gentimbre').onclick=async()=>{
     if(!m.installed){info('Downloading the '+TIMBRE_INSTRUMENTS[instrument]+' model ('+mb+', once)…');await wait(m.download_job||(await(await folderRequest('/api/desktop/models/'+id+'/download',{method:'POST'})).json()).id,j=>info(j.message+pct(j)))}
     info('Preparing your voice…');
     const wav=monoWav(await decoded(voice));
-    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);
+    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);stop();
     const job=await(await folderRequest('/api/desktop/timbre?instrument='+instrument,{method:'POST',headers:{'content-type':'audio/wav'},body:wav})).json();
     const done=await wait(job.id,j=>info((j.message||'Playing your voice on the instrument')+'…'+pct(j)));
     const blob=new Blob([await(await folderRequest('/api/desktop/timbre/'+job.id+'/timbre.wav')).arrayBuffer()],{type:'audio/wav'}),pid=crypto.randomUUID();
-    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);
+    if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);stop();
     generated.set(pid,blob);editIn(startedIn,'Play voice as '+an(TIMBRE_INSTRUMENTS[instrument]),()=>{state.timbre={id:pid,instrument,source,seconds:done.result.seconds,muted:false,model:'rave',...(split?{separated:true}:{})};followVoice('timbre')});
     info('Your '+(source==='tuned'?'tuned voice':'take')+' played as '+an(TIMBRE_INSTRUMENTS[instrument])+' ('+done.result.seconds+' s). Press Play to hear it with your parts; Undo brings back what was there before.');
   }catch(e){info(e.cancelled?'Cancelled.':'Could not play your voice on the instrument: '+e.message)}

@@ -612,3 +612,80 @@ def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):
     back = zip_names(pj.bundle_from_files(pj.read_folder(folder)))
     assert json.loads(back["project.json"])["made"] == made
     assert "made.txt" not in back
+
+
+def test_a_save_stopped_between_made_txt_and_tandem_json_can_be_saved_again(tmp_path, monkeypatch):
+    """#198 review round 17: the hash of the made.txt about to be written is recorded in tandem.json first, so a save
+    that stops after made.txt and before the new tandem.json (a full disk) is Tandem's to save again, with the same
+    credits or new ones."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    old, new, newer = b"Melody: Made by you.\n", b"Melody: Made by you.\nDrums: Made by you.\n", b"Drums: Made by you.\n"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": old})))
+    replace, metas = pj.os.replace, []
+
+    def full_on_final_meta(source, target):
+        if target.name == "tandem.json":
+            metas.append(target)
+            if len(metas) == 2:
+                raise OSError(28, "No space left on device")
+        return replace(source, target)
+
+    monkeypatch.setattr(pj.os, "replace", full_on_final_meta)
+    with pytest.raises(OSError):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": new})))
+    monkeypatch.setattr(pj.os, "replace", replace)
+    assert (folder / "made.txt").read_bytes() == new
+    assert not [p for p in folder.iterdir() if p.name.endswith(".tmp")]
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": newer})))
+    assert (folder / "made.txt").read_bytes() == newer
+    meta = json.loads((folder / "tandem.json").read_bytes())
+    assert meta["made"] == hashlib.sha256(newer).hexdigest() and "madePending" not in meta
+    assert json.loads(pj.read_folder(folder)["tandem.json"]).keys() == {"format", "version", "name", "savedAt"}
+
+
+@pytest.mark.parametrize("with_made", [True, False])
+def test_a_made_txt_changed_while_the_save_runs_is_kept(tmp_path, monkeypatch, with_made):
+    """#198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings are
+    written, so credits the person edits or puts there meanwhile are kept, and the save still finishes."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old_wav, new_wav = wav_bytes(0.1), wav_bytes(0.2)
+    ours = b"Melody: Made by you.\n"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": old_wav, "made.txt": ours})))
+    human = ours + b"Mixed by Rosa.\n"
+    replace = pj.os.replace
+
+    def edit_meanwhile(source, target):
+        if target.name == "original.wav":
+            (folder / "made.txt").write_bytes(human)
+        return replace(source, target)
+
+    monkeypatch.setattr(pj.os, "replace", edit_meanwhile)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav, **({"made.txt": ours + b"Drums.\n"} if with_made else {})})))
+    monkeypatch.setattr(pj.os, "replace", replace)
+    assert (folder / "made.txt").read_bytes() == human
+    assert (folder / "original.wav").read_bytes() == new_wav
+    assert "made" not in json.loads((folder / "tandem.json").read_bytes())
+    # Kept from then on: the person's file is not Tandem's.
+    with pytest.raises(pj.ProjectError, match="was not written by Tandem"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": new_wav, "made.txt": ours})))
+
+
+def test_a_made_txt_put_in_the_folder_while_the_save_runs_is_kept(tmp_path, monkeypatch):
+    """#198 review round 17: a made.txt that appears during a save (none was there when it started) is the person's."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    replace = pj.os.replace
+
+    def put_meanwhile(source, target):
+        if target.name == "original.wav":
+            (folder / "made.txt").write_text("Session notes")
+        return replace(source, target)
+
+    monkeypatch.setattr(pj.os, "replace", put_meanwhile)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Melody: Made by you.\n"})))
+    monkeypatch.setattr(pj.os, "replace", replace)
+    assert (folder / "made.txt").read_text() == "Session notes"

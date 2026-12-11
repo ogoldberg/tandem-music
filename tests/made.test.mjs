@@ -897,3 +897,34 @@ test("#198 review round 16: Play my voice on it sends only the voice of the proj
   assert.deepEqual(sent, [], "project A's voice is never sent once project B is open");
   assert.match(controls.timbrestatus.textContent, /Stale/);
 });
+
+test("#198 review round 17: Cancel on Play my voice on it is honoured between steps, also when the job ends before its cancel", async () => {
+  const run = async cancelAt => {
+    const controls = {}, $ = id => (controls[id] ??= { value: "sax", hidden: true });
+    let resume, posts = 0, attached = 0, page;
+    const pending = new Promise(r => { resume = r });
+    page = studio(["$('gentimbre').onclick=async()=>{"], {
+      $, projectEpoch: 1, tuned: "A", vocal: null, audio: null, gview: null, generated: new Map(),
+      madeFromVocal: () => pending, timbreJob: null, cancelTimbre: false, timbreConfirmed: new Set(),
+      STALE_TIMBRE: "Stale", TIMBRE_INSTRUMENTS: { sax: "soprano sax" }, TIMBRE_LICENCE: "", an: x => x, take: () => null,
+      state: { bpm: 120, notes: [], harmony: [], voice2: [], drums: [], made: {} }, decoded: x => x, monoWav: x => x, followVoice: () => { attached++ }, crypto: { randomUUID: () => "id" },
+      async folderRequest(path, { method } = {}) {
+        if (method === "DELETE") return {};
+        if (path === "/api/desktop/models") return { json: async () => ({ models: [{ id: "rave-sax", missing_packages: [], installed: true, size: 1 }] }) };
+        if (path.startsWith("/api/desktop/timbre?")) { posts++; return { json: async () => ({ id: "fast" }) } }
+        // The job is already done when it is first asked about: a Cancel pressed meanwhile came too late for the server.
+        if (path === "/api/desktop/jobs/fast") { if (cancelAt === "job") await page.click(); return { json: async () => ({ state: "done", result: { seconds: 1 } }) } }
+        if (path.endsWith("/timbre.wav")) return { arrayBuffer: async () => new ArrayBuffer(4) };
+        throw Error(path);
+      },
+    }, "return {click:()=>$('gentimbre').onclick()}");
+    const work = page.click();
+    if (cancelAt === "read") await page.click();
+    resume(false);
+    await work;
+    return { posts, attached, said: controls.timbrestatus.textContent };
+  };
+  assert.deepEqual(await run("read"), { posts: 0, attached: 0, said: "Cancelled." }, "Cancel while the voice's source is read sends nothing");
+  assert.deepEqual(await run("job"), { posts: 1, attached: 0, said: "Cancelled." }, "a job that ended before its cancel is not added");
+  assert.deepEqual((await run(null)).attached, 1, "without Cancel the recording is added");
+});

@@ -45,6 +45,9 @@ MAX_MADE = 64 * 1024
 # #198 review round 16: a made.txt is Tandem's own, which a save replaces or removes, only when the folder's tandem.json
 # names its SHA-256 under this key, which write_folder records when it writes made.txt.
 MADE_KEY = "made"
+# #198 review round 17: the hash of a made.txt Tandem is about to write, recorded before it is written, so a save
+# interrupted between made.txt and tandem.json can be retried.
+MADE_PENDING_KEY = "madePending"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -199,7 +202,55 @@ def _is_tandem_made(folder):
         made = _read_plain(path, folder.name, MAX_MADE)
     except (ProjectError, ValueError):
         return False
-    return isinstance(meta, dict) and isinstance(meta.get(MADE_KEY), str) and meta[MADE_KEY] == hashlib.sha256(made).hexdigest()
+    if not isinstance(meta, dict):
+        return False
+    digest = hashlib.sha256(made).hexdigest()
+    return any(isinstance(meta.get(key), str) and meta[key] == digest for key in (MADE_KEY, MADE_PENDING_KEY))
+
+
+def _made_present(folder):
+    return (folder / MADE).exists() or (folder / MADE).is_symlink()
+
+
+def _write_file(folder, name, data):
+    """Write one file beside its final name and move it into place."""
+    tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, folder / name)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _made_digest(folder):
+    """The SHA-256 of the folder's made.txt when it is Tandem's (`_is_tandem_made`), else None."""
+    if not _is_tandem_made(folder):
+        return None
+    try:
+        return hashlib.sha256(_read_plain(folder / MADE, folder.name, MAX_MADE)).hexdigest()
+    except ProjectError:
+        return None
+
+
+def _record_pending_made(folder, files, current, digest):
+    """Record in the folder's tandem.json the hash of the made.txt about to be written beside the hash of the one there
+    now (`current`, None when there is none), so Tandem still knows the file as its own if the save stops before the
+    new tandem.json is in place."""
+    meta = None
+    try:
+        meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
+    except (ProjectError, ValueError):
+        meta = None
+    if not isinstance(meta, dict):
+        meta = json.loads(_meta(files, folder.name))
+    meta.pop(MADE_KEY, None)
+    if current:
+        meta[MADE_KEY] = current
+    meta[MADE_PENDING_KEY] = digest
+    _write_file(folder, FILES["meta"], json.dumps(meta, indent=2).encode())
 
 
 def write_folder(folder, files):
@@ -208,8 +259,8 @@ def write_folder(folder, files):
     tuned take that was dropped) are removed, and every other file in the folder is left alone."""
     folder = Path(folder)
     files = dict(files)
-    files[FILES["meta"]] = _meta(files, folder.name, hashlib.sha256(files[MADE]).hexdigest() if MADE in files else None)
-    order = _recordings(files) + ([MADE] if MADE in files else []) + [FILES["project"], FILES["meta"]]
+    made = files.pop(MADE, None)
+    order = _recordings(files) + [FILES["project"], FILES["meta"]]
     # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
     # first file is written, so the folder never holds the new recordings beside the old project.json.
     for name in dict.fromkeys([*order, *RECORDINGS, MADE]):
@@ -217,25 +268,29 @@ def write_folder(folder, files):
             raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
     # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
     # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
-    made_here = (folder / MADE).exists() or (folder / MADE).is_symlink()
-    ours = made_here and _is_tandem_made(folder)
-    if MADE in files and made_here and not ours:
+    if made is not None and _made_present(folder) and not _is_tandem_made(folder):
         raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
+    written = None
     for name in order:
-        tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
-        try:
-            with open(tmp, "wb") as f:
-                f.write(files[name])
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, folder / name)
-        finally:
-            tmp.unlink(missing_ok=True)
+        if name == FILES["meta"]:
+            # #198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings,
+            # so a made.txt the person changed or put there while the save ran is kept as it is.
+            present = _made_present(folder)
+            current = _made_digest(folder) if present else None
+            if made is not None and (not present or current):
+                digest = hashlib.sha256(made).hexdigest()
+                _record_pending_made(folder, files, current, digest)
+                if (_made_digest(folder) == current) if current else not _made_present(folder):
+                    _write_file(folder, MADE, made)
+                    written = digest
+            elif made is None and current:
+                (folder / MADE).unlink(missing_ok=True)
+            _write_file(folder, name, _meta(files, folder.name, written))
+        else:
+            _write_file(folder, name, files[name])
     for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)
-    if MADE not in files and ours:
-        (folder / MADE).unlink(missing_ok=True)
     # A layer or take the project no longer has: its recording goes too. Only plain files named like one.
     for path in folder.iterdir():
         if _extra(path.name) and path.name not in files and path.is_file() and not path.is_symlink():
