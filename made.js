@@ -61,17 +61,33 @@ export function trackMade(before, after, marks = {}) {
     const old = Array.isArray(before?.[part]) ? before[part] : [], now = Array.isArray(after?.[part]) ? after[part] : [];
     if (!now.length) continue;
     let list = was[part] ?? (old.length ? [UNKNOWN] : []);
-    const named = [].concat(marks[part] ?? []), writers = named.filter(m => MAKERS.includes(m));
+    const named = [].concat(marks[part] ?? []);
+    // UNKNOWN names a maker only first (a part copied from one of unknown origin, copiedMakers), as in cleanMade.
+    const writers = named.filter((m, i) => MAKERS.includes(m) || (m === UNKNOWN && i === 0));
     if (named.includes("replace") && writers.length) list = [...new Set(writers)];
     else if (key(old) !== key(now) && !(named.includes("keep") && !writers.length && old.length)) {
       const who = writers.length ? [...new Set(writers)] : ["person"];
       const kept = new Set(old.map(key));
       const replaced = !old.length || named.includes("replace") || (!named.includes("edit") && !now.some(n => kept.has(key(n))));
-      list = replaced ? who : [...list, ...who.filter(m => !list.includes(m))];
+      list = replaced ? who : [...list, ...who.filter(m => m !== UNKNOWN && !list.includes(m))];
     }
     if (list.length && !(list.length === 1 && list[0] === UNKNOWN)) out[part] = list;
   }
   return out;
+}
+
+// The makers of `part` in `project`, for a part copied from it (Duplicate melody into the harmony voice): its own list,
+// unknown when it has notes nobody knew the maker of, none when it is empty. #198 review round 5.
+export function copiedMakers(project, part) {
+  const list = cleanMade(project?.made)[part];
+  return list ? [...list] : (Array.isArray(project?.[part]) && project[part].length ? [UNKNOWN] : []);
+}
+
+// Whether `after` holds a note or hit `before` did not: an edit that copies or writes notes, even one that also cuts
+// the part shorter (Make it a song repeats a verse, writes an ending and cuts what ran on after it). #198 review round 5.
+export function wroteNew(before, after) {
+  const had = new Set((Array.isArray(before) ? before : []).map(key));
+  return (Array.isArray(after) ? after : []).some(n => !had.has(key(n)));
 }
 
 // The makers the chat's actions name, by note part, for trackMade's marks: notes the model wrote itself are the AI's;

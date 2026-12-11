@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   MADE_PARTS, MAKERS, UNKNOWN, CHAT_ACTIONS, cleanMade, trackMade, chatMarks, makersLine, partMadeLine, madeEntries,
-  madeText, madeComment, MADE_FILE, downloadComment,
+  madeText, madeComment, MADE_FILE, downloadComment, copiedMakers, wroteNew,
 } from "../made.js";
 import { midiFile, stemsZip } from "../daw.js";
 import { musicXml } from "../notation.js";
@@ -358,4 +358,31 @@ test("an action the song cannot take names no maker: hand-written chords stay th
   assert.equal(problems.length, 1);
   assert.deepEqual(steps, []);
   assert.deepEqual(p.made.harmony, ["person"]);
+});
+
+test("#198 review round 5: a part copied from another keeps that part's makers, then the person who copied it", () => {
+  const melody = [N(60, 0), N(64, 1)], third = [N(64, 0), N(67, 1)];
+  const before = song({ notes: melody, made: { notes: ["ai"] } });
+  const marks = { voice2: [...copiedMakers(before, "notes"), "person"] };
+  assert.deepEqual(trackMade(before, { ...before, voice2: third }, marks), { notes: ["ai"], voice2: ["ai", "person"] },
+    "a duplicated AI melody is the AI's, then changed by you");
+  const withVoice = { ...before, voice2: [N(55, 3)], made: { notes: ["ai"], voice2: ["tandem"] } };
+  assert.deepEqual(trackMade(withVoice, { ...withVoice, voice2: [N(55, 3), ...third] }, marks).voice2, ["tandem", "ai", "person"],
+    "copied into a harmony voice that was there, its makers stay and the melody's are added");
+  const old = song({ notes: melody });
+  assert.deepEqual(copiedMakers(old, "notes"), [UNKNOWN]);
+  assert.deepEqual(trackMade(old, { ...old, voice2: third }, { voice2: [...copiedMakers(old, "notes"), "person"] }).voice2, [UNKNOWN, "person"],
+    "a melody of unknown origin copied is still of unknown origin, then changed by you");
+  assert.deepEqual(trackMade(withVoice, { ...withVoice, voice2: [N(55, 3), ...third] }, { voice2: [UNKNOWN, "person"] }).voice2, ["tandem", "person"],
+    "unknown is never added after a known maker");
+  assert.deepEqual(copiedMakers(song(), "notes"), []);
+});
+
+test("#198 review round 5: wroteNew says whether a part holds anything it did not, even when it got shorter", () => {
+  const kick = { k: "kick", t: 0 }, hats = Array.from({ length: 16 }, (_, i) => ({ k: "hat", t: 2 + i * 0.25 }));
+  const shaped = [kick, { k: "kick", t: 2 }, { k: "kick", t: 4 }, { k: "kick", t: 8 }, { k: "snare", t: 8 }];
+  assert.equal(wroteNew([kick, ...hats], shaped), true, "the copies and the ending's snare are new, though the beat is shorter");
+  assert.equal(wroteNew([kick, ...hats], [kick, ...hats.slice(0, 4)]), false, "only cut: nothing new");
+  assert.equal(wroteNew([], []), false);
+  assert.equal(wroteNew(undefined, [kick]), true);
 });
