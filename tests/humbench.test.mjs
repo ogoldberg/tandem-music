@@ -44,6 +44,10 @@ test("Molina errors count a single bad dimension and match each guess once per k
   assert.deepEqual(molinaErrors([note(60, 0), note(60, 0.1, 0.3)], [note(60, 0)]), { OBOn: 0, OBP: 0, OBOff: 0 });
   // Pitch and offset both wrong is two bad dimensions, so it is not only bad pitch (#204 review round 5).
   assert.deepEqual(molinaErrors([note(60, 0, 0.4)], [note(61, 0, 0.7)]), { OBOn: 0, OBP: 0, OBOff: 0 });
+  // Onset and pitch both wrong, the offset right: neither only a bad onset nor only a bad pitch (#204 review round 6).
+  assert.deepEqual(molinaErrors([note(60, 0, 0.4)], [note(61, 0.1, 0.3)]), { OBOn: 0, OBP: 0, OBOff: 0 });
+  // Onset and offset both wrong, the pitch right: neither only a bad onset nor only a bad offset.
+  assert.deepEqual(molinaErrors([note(60, 0, 0.4)], [note(60, 0.1, 0.6)]), { OBOn: 0, OBP: 0, OBOff: 0 });
 });
 
 test("matching finds the largest pairing, not the first one that fits", () => {
@@ -264,19 +268,24 @@ test("the summary excludes absent references and preserves the existing metrics"
       ["one", "molina-dev", true, { frames, data }, sung([{ m: 61, t: 0, d: 0.5 }])],
       // Three true notes, the first starting 100 ms late: OBOn 33.3 for the take.
       ["three", "molina-dev", true, { frames, data }, sung([{ m: 60, t: 0.1, d: 0.4 }, { m: 65, t: 2, d: 0.3 }, { m: 67, t: 3, d: 0.3 }])],
+      // The sung note starts 50.1 ms late, past the 50 ms tolerance; its rounded key note starts on time.
+      // The take is scored on the sung notes: OBOn 100, not the key notes' clean match (#204 review round 6).
+      ["edge", "molina-dev", true, { frames, data }, { bpm: null, score: null, sung: [{ m: 60, t: 0.0501, d: 0.4489 }], notes: [{ m: 60, t: 0, d: 0.499 }] }],
     ];
     inFolder(clips, (bench, out) => {
       const r = bench("--sets", "molina-", "--save", "check");
       assert.equal(r.status, 0, r.stderr);
-      // Two errors in four true notes, not the mean of the takes' rates (OBOn 16.7, OBP 50).
-      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-dev\s+OBOn 25  OBP 25  OBOff 0\n/);
-      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-\*\s+OBOn 25  OBP 25  OBOff 0/);
+      // Three errors in five true notes, not the mean of the takes' rates (OBOn 44.4, OBP 33.3).
+      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-dev\s+OBOn 40  OBP 20  OBOff 0\n/);
+      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-\*\s+OBOn 40  OBP 20  OBOff 0/);
       const saved = JSON.parse(readFileSync(join(out, "results", "check.json"), "utf8"));
       const rows = Object.fromEntries(saved.rows.map(row => [row.name, row]));
       assert.deepEqual(rows.one.molinaErrors, { OBOn: 0, OBP: 100, OBOff: 0 });
       assert.deepEqual(rows.three.molinaErrors, { OBOn: 100 / 3, OBP: 0, OBOff: 0 });
-      assert.deepEqual(saved.molinaErrors["molina-dev"], { OBOn: 25, OBP: 25, OBOff: 0 });
-      assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 25, OBP: 25, OBOff: 0 });
+      assert.deepEqual(rows.edge.molinaErrors, { OBOn: 100, OBP: 0, OBOff: 0 });
+      assert.equal(rows.edge.conp, 0);
+      assert.deepEqual(saved.molinaErrors["molina-dev"], { OBOn: 40, OBP: 20, OBOff: 0 });
+      assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 40, OBP: 20, OBOff: 0 });
     });
   });
 
@@ -485,8 +494,10 @@ test("a Molina take left out on a new import loses the clip an earlier import wr
     }
     // Now child1's annotation has no note in it, child2's is fine, child3 has no annotation and child4 is not in the source.
     writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child1.GroundTruth.txt"), "invalid row\n");
-    // child2's annotation changed since: the import writes the new one.
+    // child2's annotation and recording changed since: the import writes the new ones (#204 review round 6).
     writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child2.GroundTruth.txt"), "0.01 0.51 62.75\n");
+    const newWav = wavBytes(new Float32Array(22050).fill(0.25), 44100);
+    writeFileSync(join(d, "Audios", "child2.wav"), newWav);
     const r = spawnSync(process.execPath, [clips, "--out", out, "--molina", d], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /1 sung takes from Molina/);
@@ -495,6 +506,7 @@ test("a Molina take left out on a new import loses the clip an earlier import wr
     const kept = JSON.parse(readFileSync(join(folder, "molina-child2.truth.json"), "utf8"));
     assert.deepEqual(kept.sung, [{ m: 62.75, t: 0.01, d: 0.5 }]);
     assert.deepEqual(kept.notes, [{ m: 63, t: 0.01, d: 0.5 }]);
+    assert.ok(Buffer.from(newWav).equals(readFileSync(join(folder, "molina-child2.wav"))), "child2's WAV is the new recording");
     for (const name of ["child3", "child4"]) for (const ext of [".wav", ".truth.json"]) assert.equal(existsSync(join(folder, `molina-${name}${ext}`)), false, name + ext);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
