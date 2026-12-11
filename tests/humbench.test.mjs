@@ -39,6 +39,10 @@ test("Molina errors count a single bad dimension and match each guess once per k
   const guess = [note(60, 0.1, 0.3), note(64, 1), note(65, 2, 0.6), note(67, 3)];
   assert.deepEqual(molinaErrors(truth, guess), { OBOn: 25, OBP: 25, OBOff: 25 });
   assert.deepEqual(molinaErrors([truth[0], truth[0]], [guess[0]]), { OBOn: 50, OBP: 0, OBOff: 0 });
+  // Two adjacent 40 ms true notes and one guess that fits both: it is one bad pitch or one bad offset, not two (#204 review round 8).
+  const pair = [note(60, 0, 0.04), note(60, 0.04, 0.04)];
+  assert.deepEqual(molinaErrors(pair, [note(61, 0.02, 0.04)]), { OBOn: 0, OBP: 50, OBOff: 0 });
+  assert.deepEqual(molinaErrors(pair, [note(60, 0.02, 0.2)]), { OBOn: 0, OBP: 0, OBOff: 50 });
   assert.deepEqual(molinaErrors([truth[3]], [guess[3], note(68, 3)]), { OBOn: 0, OBP: 0, OBOff: 0 });
   // A guess already matched in every dimension is not matched again: the second true note has no guess left.
   assert.deepEqual(molinaErrors([note(60, 0), note(60, 0.1, 0.3)], [note(60, 0)]), { OBOn: 0, OBP: 0, OBOff: 0 });
