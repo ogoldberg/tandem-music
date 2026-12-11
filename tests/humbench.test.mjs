@@ -271,21 +271,31 @@ test("the summary excludes absent references and preserves the existing metrics"
       // The sung note starts 50.1 ms late, past the 50 ms tolerance; its rounded key note starts on time.
       // The take is scored on the sung notes: OBOn 100, not the key notes' clean match (#204 review round 6).
       ["edge", "molina-dev", true, { frames, data }, { bpm: null, score: null, sung: [{ m: 60, t: 0.0501, d: 0.4489 }], notes: [{ m: 60, t: 0, d: 0.499 }] }],
+      // A quarter tone sharp, inside the 50 cents: no error. Rounded to MIDI 61 it would be OBP (#204 review round 7).
+      ["cents", "molina-dev", true, { frames, data }, { bpm: null, score: null, sung: [{ m: 60.5, t: 0, d: 0.499 }], notes: [{ m: 61, t: 0, d: 0.499 }] }],
+      // The note ends 83.2 ms before the transcribed one, past 20% of its 415.8 ms: OBOff. Rounded to 416 ms it
+      // would be inside 83.2 ms. The second true note is missed, which is no Molina error.
+      ["offset", "molina-dev", true, { frames, data }, { bpm: null, score: null, sung: [{ m: 60, t: 0, d: 0.4158 }, { m: 65, t: 2, d: 0.3 }], notes: [{ m: 60, t: 0, d: 0.416 }, { m: 65, t: 2, d: 0.3 }] }],
     ];
     inFolder(clips, (bench, out) => {
       const r = bench("--sets", "molina-", "--save", "check");
       assert.equal(r.status, 0, r.stderr);
-      // Three errors in five true notes, not the mean of the takes' rates (OBOn 44.4, OBP 33.3).
-      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-dev\s+OBOn 40  OBP 20  OBOff 0\n/);
-      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-\*\s+OBOn 40  OBP 20  OBOff 0/);
+      // Four errors in eight true notes, not the mean of the takes' rates (OBOn 26.7, OBP 20, OBOff 10).
+      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-dev\s+OBOn 25  OBP 12.5  OBOff 12.5\n/);
+      assert.match(r.stdout, /Molina errors per 100 true notes:\n(?:.*\n)*molina-\*\s+OBOn 25  OBP 12.5  OBOff 12.5/);
       const saved = JSON.parse(readFileSync(join(out, "results", "check.json"), "utf8"));
       const rows = Object.fromEntries(saved.rows.map(row => [row.name, row]));
       assert.deepEqual(rows.one.molinaErrors, { OBOn: 0, OBP: 100, OBOff: 0 });
       assert.deepEqual(rows.three.molinaErrors, { OBOn: 100 / 3, OBP: 0, OBOff: 0 });
       assert.deepEqual(rows.edge.molinaErrors, { OBOn: 100, OBP: 0, OBOff: 0 });
       assert.equal(rows.edge.conp, 0);
-      assert.deepEqual(saved.molinaErrors["molina-dev"], { OBOn: 40, OBP: 20, OBOff: 0 });
-      assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 40, OBP: 20, OBOff: 0 });
+      assert.deepEqual(rows.cents.molinaErrors, { OBOn: 0, OBP: 0, OBOff: 0 });
+      assert.equal(rows.cents.conpoff, 1);
+      assert.deepEqual(rows.offset.molinaErrors, { OBOn: 0, OBP: 0, OBOff: 50 });
+      assert.equal(rows.offset.conp, 2 / 3);
+      assert.equal(rows.offset.conpoff, 0);
+      assert.deepEqual(saved.molinaErrors["molina-dev"], { OBOn: 25, OBP: 12.5, OBOff: 12.5 });
+      assert.deepEqual(saved.molinaErrors["molina-*"], { OBOn: 25, OBP: 12.5, OBOff: 12.5 });
     });
   });
 
