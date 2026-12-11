@@ -10,6 +10,7 @@ import json
 import socket
 import wave
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -689,3 +690,74 @@ def test_a_made_txt_put_in_the_folder_while_the_save_runs_is_kept(tmp_path, monk
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Melody: Made by you.\n"})))
     monkeypatch.setattr(pj.os, "replace", replace)
     assert (folder / "made.txt").read_text() == "Session notes"
+
+
+@pytest.mark.parametrize("with_made", [True, False])
+def test_a_made_txt_edited_right_after_tandem_checks_it_is_kept(tmp_path, monkeypatch, with_made):
+    """#198 review round 19: the bytes Tandem checks as its own are the bytes whose hash it journals, and made.txt is
+    checked again as it is moved aside, so credits edited just after the check, while the new file is staged, are
+    kept, whether the save replaces made.txt or removes it."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    ours, human = b"Melody: Made by you.\n", b"Credits edited during Save\n"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": ours})))
+    read_plain, edited = pj._read_plain, []
+
+    def edit_after_read(path, *args):
+        data = read_plain(path, *args)
+        if Path(path).name == "made.txt" and not edited:
+            edited.append(path)
+            Path(path).write_bytes(human)
+        return data
+
+    monkeypatch.setattr(pj, "_read_plain", edit_after_read)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, **({"made.txt": b"New credits\n"} if with_made else {})})))
+    monkeypatch.setattr(pj, "_read_plain", read_plain)
+    assert edited
+    assert (folder / "made.txt").read_bytes() == human
+    assert "made" not in json.loads((folder / "tandem.json").read_bytes())
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]
+
+
+def test_a_made_txt_edited_while_the_new_one_is_staged_is_kept(tmp_path, monkeypatch):
+    """#198 review round 19: the new made.txt is staged before made.txt is checked and moved, so an edit made while it is
+    written and synced is kept."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    human = b"Credits edited during Save"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Old generated credits"})))
+    real_open = open
+
+    def edit_while_staging(path, *args, **kwargs):
+        if Path(path).name.startswith(".made.txt."):
+            (folder / "made.txt").write_bytes(human)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(pj, "open", edit_while_staging, raising=False)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
+    monkeypatch.delattr(pj, "open")
+    assert (folder / "made.txt").read_bytes() == human
+    assert "made" not in json.loads((folder / "tandem.json").read_bytes())
+
+
+def test_a_made_txt_put_back_while_tandems_is_moved_aside_is_kept(tmp_path, monkeypatch):
+    """#198 review round 19: the new made.txt never replaces a file that appears where Tandem's own was just moved
+    aside; Tandem's old one is dropped and the person's stays."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Old generated credits"})))
+    rename = pj.os.rename
+
+    def put_after_aside(source, target):
+        rename(source, target)
+        if Path(source).name == "made.txt":
+            (folder / "made.txt").write_text("Session notes")
+
+    monkeypatch.setattr(pj.os, "rename", put_after_aside)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
+    monkeypatch.setattr(pj.os, "rename", rename)
+    assert (folder / "made.txt").read_text() == "Session notes"
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]

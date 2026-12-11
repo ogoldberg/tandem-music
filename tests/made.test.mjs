@@ -901,13 +901,13 @@ test("#198 review round 16: Play my voice on it sends only the voice of the proj
 test("#198 review round 17: Cancel on Play my voice on it is honoured between steps, also when the job ends before its cancel", async () => {
   const run = async cancelAt => {
     const controls = {}, $ = id => (controls[id] ??= { value: "sax", hidden: true });
-    let resume, posts = 0, attached = 0, page;
+    let resume, resumeDecode, posts = 0, attached = 0, page;
     const pending = new Promise(r => { resume = r });
     page = studio(["$('gentimbre').onclick=async()=>{"], {
       $, projectEpoch: 1, tuned: "A", vocal: null, audio: null, gview: null, generated: new Map(),
       madeFromVocal: () => pending, timbreJob: null, cancelTimbre: false, timbreConfirmed: new Set(),
       STALE_TIMBRE: "Stale", TIMBRE_INSTRUMENTS: { sax: "soprano sax" }, TIMBRE_LICENCE: "", an: x => x, take: () => null,
-      state: { bpm: 120, notes: [], harmony: [], voice2: [], drums: [], made: {} }, decoded: x => x, monoWav: x => x, followVoice: () => { attached++ }, crypto: { randomUUID: () => "id" },
+      state: { bpm: 120, notes: [], harmony: [], voice2: [], drums: [], made: {} }, decoded: x => cancelAt === "decode" ? new Promise(r => { resumeDecode = () => r(x) }) : x, monoWav: x => x, followVoice: () => { attached++ }, crypto: { randomUUID: () => "id" },
       async folderRequest(path, { method } = {}) {
         if (method === "DELETE") return {};
         if (path === "/api/desktop/models") return { json: async () => ({ models: [{ id: "rave-sax", missing_packages: [], installed: true, size: 1 }] }) };
@@ -921,10 +921,17 @@ test("#198 review round 17: Cancel on Play my voice on it is honoured between st
     const work = page.click();
     if (cancelAt === "read") await page.click();
     resume(false);
+    if (cancelAt === "decode") {
+      // #198 review round 19: Cancel while the voice is decoded, before anything is uploaded.
+      while (!resumeDecode) await new Promise(r => setTimeout(r, 0));
+      await page.click();
+      resumeDecode();
+    }
     await work;
     return { posts, attached, said: controls.timbrestatus.textContent };
   };
   assert.deepEqual(await run("read"), { posts: 0, attached: 0, said: "Cancelled." }, "Cancel while the voice's source is read sends nothing");
+  assert.deepEqual(await run("decode"), { posts: 0, attached: 0, said: "Cancelled." }, "Cancel while the voice is decoded sends no audio");
   assert.deepEqual(await run("job"), { posts: 1, attached: 0, said: "Cancelled." }, "a job that ended before its cancel is not added");
   assert.deepEqual((await run(null)).attached, 1, "without Cancel the recording is added");
 });

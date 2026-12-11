@@ -190,22 +190,27 @@ def prepare_save_folder(path):
     return path
 
 
-def _is_tandem_made(folder):
-    """Whether the folder's made.txt is the one Tandem last wrote there (#198 review rounds 15 and 16): a plain file
-    whose SHA-256 is the one the folder's tandem.json records. A made.txt from before PROV.1, one the person edited or
-    wrote, or a link is the person's and is never replaced or removed."""
+def _made_digest(folder):
+    """The SHA-256 of the folder's made.txt when it is the one Tandem last wrote there (#198 review rounds 15 and 16): a
+    plain file whose SHA-256 is the one the folder's tandem.json records; else None. A made.txt from before PROV.1, one
+    the person edited or wrote, or a link is the person's and is never replaced or removed. #198 review round 19: the
+    file is read once, so the hash returned is the hash of the very bytes checked."""
     path = folder / MADE
     if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MADE:
-        return False
+        return None
     try:
         meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
         made = _read_plain(path, folder.name, MAX_MADE)
     except (ProjectError, ValueError):
-        return False
+        return None
     if not isinstance(meta, dict):
-        return False
+        return None
     digest = hashlib.sha256(made).hexdigest()
-    return any(isinstance(meta.get(key), str) and meta[key] == digest for key in (MADE_KEY, MADE_PENDING_KEY))
+    return digest if any(isinstance(meta.get(key), str) and meta[key] == digest for key in (MADE_KEY, MADE_PENDING_KEY)) else None
+
+
+def _is_tandem_made(folder):
+    return _made_digest(folder) is not None
 
 
 def _made_present(folder):
@@ -225,14 +230,61 @@ def _write_file(folder, name, data):
         tmp.unlink(missing_ok=True)
 
 
-def _made_digest(folder):
-    """The SHA-256 of the folder's made.txt when it is Tandem's (`_is_tandem_made`), else None."""
-    if not _is_tandem_made(folder):
-        return None
+def _stage_file(folder, name, data):
+    """Write data beside its final name and sync it; the temporary file's path."""
+    tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
     try:
-        return hashlib.sha256(_read_plain(folder / MADE, folder.name, MAX_MADE)).hexdigest()
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
+
+
+def _digest_of(path, folder):
+    try:
+        return hashlib.sha256(_read_plain(path, folder.name, MAX_MADE)).hexdigest()
     except ProjectError:
         return None
+
+
+def _swap_made(folder, expected, data):
+    """Put data in place of made.txt (None removes it) only while made.txt is what Tandem checked: the bytes whose hash
+    is `expected`, or no file when `expected` is None. #198 review round 19: the new file is staged first; then made.txt
+    is moved aside in one step and the bytes moved are checked, and the new file is linked in, which never replaces a
+    file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when its
+    name was taken meanwhile. Whether the change was made."""
+    path = folder / MADE
+    tmp = _stage_file(folder, MADE, data) if data is not None else None
+    aside = None
+    try:
+        if expected is not None:
+            aside = folder / f".{MADE}.{secrets.token_hex(4)}.aside"
+            try:
+                os.rename(path, aside)
+            except FileNotFoundError:
+                return False
+            if aside.is_symlink() or _digest_of(aside, folder) != expected:
+                try:
+                    os.link(aside, path, follow_symlinks=False)
+                except FileExistsError:
+                    os.rename(aside, folder / f"made-kept-{secrets.token_hex(4)}.txt")
+                    aside = None
+                return False
+        if tmp is not None:
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                return False
+        return True
+    finally:
+        if aside is not None:
+            aside.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def _record_pending_made(folder, files, current, digest):
@@ -280,11 +332,10 @@ def write_folder(folder, files):
             if made is not None and (not present or current):
                 digest = hashlib.sha256(made).hexdigest()
                 _record_pending_made(folder, files, current, digest)
-                if (_made_digest(folder) == current) if current else not _made_present(folder):
-                    _write_file(folder, MADE, made)
+                if _swap_made(folder, current, made):
                     written = digest
             elif made is None and current:
-                (folder / MADE).unlink(missing_ok=True)
+                _swap_made(folder, current, None)
             _write_file(folder, name, _meta(files, folder.name, written))
         else:
             _write_file(folder, name, files[name])
