@@ -58,9 +58,9 @@ the start of a clip's `set` (`hum-`, `hum-scoops`, `csd-dev`) and without it `hu
 Each held-out set (`csd-test` or `molina-test`) is scored only when named exactly in `--sets`. A chosen clip with no model output
 stops the run unless `--partial` is given, and one whose model output is not as long as its frames, has no length in
 time, has another number of frames than that length gives, or is of another recording than the WAV now in `clips/`
-(or names none) always stops it, saying to run the model on it again; a `--save` run that scores no clip (the sets
-asked for have none, say after an import left their takes out) stops naming those sets and leaves a result saved under
-that name as it was; `--against` prints a change only for a set that
+(or names none) always stops it, saying to run the model on it again; a `--save` run in which a set named in `--sets`
+scores no clip (say after an import left its takes out), even while the other sets score, or that scores no clip at all,
+stops naming those sets and leaves a result saved under that name as it was; `--against` prints a change only for a set that
 has the same clips as the saved run, each with the same truth file, recording and model output, all three known by
 their SHA-256 (a run saved before the benchmark kept those shows no change: save it again); `--sung '{"strike":null}'` passes
 `contour.js` `sungNotes` options (that one turns HUM.1's strike rule off); `--tuning null` reads every take against concert pitch (HUM.3 off) and

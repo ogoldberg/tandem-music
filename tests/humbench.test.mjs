@@ -433,6 +433,28 @@ test("the summary excludes absent references and preserves the existing metrics"
       assert.equal(readFileSync(file, "utf8"), was);
     });
   });
+
+  test("a saved result is never replaced while one of the sets asked for has no clip, even if another has", () => {
+    inFolder([["dev", "molina-dev"], ["trained", "csd-dev"]], (bench, out) => {
+      assert.equal(bench("--sets", "molina-dev,csd-dev", "--save", "baseline").status, 0);
+      const file = join(out, "results", "baseline.json"), was = readFileSync(file, "utf8");
+      assert.deepEqual(JSON.parse(was).rows.map(r => r.set), ["molina-dev", "csd-dev"]);
+      // An import left out the last Molina take: CSD still scores, but the run is not the one saved.
+      rmSync(join(out, "clips", "dev.truth.json"));
+      const mixed = bench("--sets", "molina-dev,csd-dev", "--save", "baseline");
+      assert.notEqual(mixed.status, 0);
+      assert.match(mixed.stderr, /no clip in molina-dev was scored/);
+      assert.doesNotMatch(mixed.stderr, /csd-dev/);
+      assert.equal(readFileSync(file, "utf8"), was);
+      // A prefix counts as asked for too.
+      const prefix = bench("--sets", "molina-,csd-", "--save", "baseline");
+      assert.notEqual(prefix.status, 0);
+      assert.match(prefix.stderr, /no clip in molina- was scored/);
+      assert.equal(readFileSync(file, "utf8"), was);
+      // Without --save the run still prints what it scored.
+      assert.equal(bench("--sets", "molina-dev,csd-dev").status, 0);
+    });
+  });
 }
 
 test("a Molina take left out on a new import loses the clip an earlier import wrote, so a reused folder never scores it", async () => {

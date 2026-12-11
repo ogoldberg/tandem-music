@@ -158,9 +158,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const n of names) { try { checkTruth(n); loadModel(n); } catch (e) { broken.push(e.message); } }
   if (broken.length) { console.error(broken.join("\n")); process.exit(1); }
   for (const n of names) rows.push(scoreClip(n));
-  // A run that scored nothing is no result: it never replaces a saved one (an import may have left every take of a set out).
-  if (args.save && !rows.length) {
-    console.error(`no clip in ${sets.join(", ")}${args.clip ? ` named ${args.clip}` : ""} was scored: "${args.save}" is not saved, and a result saved under that name stays.`);
+  // A saved result is about every set named in --sets: a run where one of them scored nothing (an import may have left
+  // every take of a set out) never replaces it, even when the other sets scored. The default sets need only score at all.
+  const matches = (s, set) => (HELD_OUT.includes(set) ? set === s : set.startsWith(s));
+  const unscored = args.clip || !args.sets ? (rows.length ? [] : sets) : sets.filter(s => !rows.some(r => matches(s, r.set)));
+  if (args.save && unscored.length) {
+    console.error(`no clip in ${unscored.join(", ")}${args.clip ? ` named ${args.clip}` : ""} was scored: "${args.save}" is not saved, and a result saved under that name stays.`);
     process.exit(1);
   }
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }
