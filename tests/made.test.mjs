@@ -16,6 +16,11 @@ import { proposeShapes } from "../shape.js";
 import { harmonyFingerprint, harmonyTargets, keepSpans, HARMONY_LOWEST, HARMONY_HIGHEST } from "../tuning.js";
 import { addEnding, SECTION_PARTS } from "../sections.js";
 import { isLayerKey } from "../layers.js";
+import { barGrid } from "../bars.js";
+import { barPattern, toggleStep, scopeBars, withPattern, tapFields } from "../steps.js";
+import { placeSamples, placeKey, isPlaced } from "../placement.js";
+import { mixGains, channel, scaled, dbToGain } from "../mixer.js";
+import { arrangementSeconds } from "../daw.js";
 import { madeSong, madeDrums, madeOutputs, MADE_AUDIO } from "./fixtures/make_made_fixture.mjs";
 
 const N = (m, t) => ({ m, t, d: 0.5 });
@@ -451,7 +456,11 @@ function studio(starts, scope, body = "") {
   const src = ["let madeMarks=null;function madeBy(", ...starts].map(s => {
     const i = PAGE.findIndex(l => l.startsWith(s));
     assert.ok(i >= 0, `index.html has a line starting ${s}`);
-    return PAGE[i].endsWith("{") ? PAGE.slice(i, PAGE.indexOf("};", i) + 1).join("\n") : PAGE[i];
+    if (PAGE[i].endsWith("{")) return PAGE.slice(i, PAGE.indexOf("};", i) + 1).join("\n");
+    // A statement goes on over the lines after it that start with one space (renderParts, tapStep).
+    let j = i + 1;
+    while (j < PAGE.length && /^ \S/.test(PAGE[j])) j++;
+    return PAGE.slice(i, j).join("\n");
   }).join("\n");
   const edit = "function edit(label,fn){const before=structuredClone(state),madeWas=state.made;madeMarks={};try{fn()}finally{"
     + "state.made=state.made===madeWas?trackMade(before,state,madeMarks):cleanMade(state.made);madeMarks=null}return true}"
@@ -539,4 +548,86 @@ test("#198 review round 8: a harmony sung on a line of unknown origin stays unkn
   assert.equal(harmonyFingerprint(later.voice2), state.voice2_sung.line);
   assert.match(madeText(later, { recordings: ["voice2_sung"], heard: true }), /The notes it follows: Of unknown origin/);
   assert.doesNotMatch(madeText(later, { recordings: ["voice2_sung"], heard: true }), /Sung harmony:.*Tandem's own generator/);
+});
+
+test("#198 review round 9: a tap that snaps the AI's only off-grid hit to a step keeps the AI's credit and adds the person", () => {
+  const state = { bpm: 120, grid: { origin: 0 }, drums: [{ k: "kick", t: 0.15, v: 0.4 }], made: { drums: ["ai"] }, sections: [] };
+  const { $ } = controls();
+  $("stepscope").value = "bar";
+  const tap = studio(["function tapStep("], { state, $, barGrid, barPattern, toggleStep, scopeBars, withPattern, tapFields,
+    STEP_NAMES: { kick: "Kick" } }, "let stepBar=0;return tapStep;");
+  tap("kick", 1);
+  assert.deepEqual(state.drums, [{ k: "kick", t: 0.125, v: 0.4 }], "the hit snapped to step 2 with its level");
+  assert.deepEqual(state.made.drums, ["ai", "person"]);
+  tap("kick", 1);
+  assert.deepEqual(state.drums, [], "a second tap clears the step");
+  tap("kick", 0);
+  assert.deepEqual(state.made.drums, ["person"], "a hit tapped into empty drums is the person's");
+});
+
+test("#198 review round 9: Add ending that replaces every chord is Tandem's, even when its chord starts a discarded note's pitch at its time", () => {
+  const run = (harmony, drums = []) => {
+    const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.9 }, { m: 64, t: 2.5, d: 0.9 }], harmony, voice2: [], drums,
+      sections: [], placed: null, made: { harmony: ["person"], ...(drums.length ? { drums: ["ai"] } : {}) } };
+    const { els, $ } = controls();
+    studio(["function sectionEdit(", "$('addending').onclick"], {
+      state, $, addEnding, SECTION_PARTS, recordingLengths: () => ({}), presentParts: () => [], mixGains: () => ({}),
+      rollKey: () => ({ tonic: 0, mode: "major" }) }, "let selSection,loopZone,loopOn;");
+    els.addending.onclick();
+    return state;
+  };
+  const coincident = run([{ m: 52, t: 2, d: 0.25, v: 0.4 }], [{ k: "kick", t: 2 }]);
+  assert.ok(coincident.harmony.some(n => n.m === 52 && n.t === 2), "the tonic chord holds an E at 2 s, as the discarded note did");
+  assert.deepEqual(coincident.made.harmony, ["tandem"], "nothing of the person's chords is left");
+  assert.deepEqual(coincident.made.drums, ["tandem"], "nothing of the AI's beat is left, though the new kick is where its kick was");
+  const shortened = run([{ m: 50, t: 0, d: 2.8 }]);
+  assert.deepEqual(shortened.made.harmony, ["person", "tandem"], "a chord only shortened keeps its maker (round 8)");
+});
+
+test("#198 review round 9: a recording with no clips on the timeline is not in the mix, and Export WAV does not name it", async () => {
+  const take = new Blob(["take"]), samples = Float32Array.from({ length: 4000 }, (_, i) => Math.sin(i / 10) * 0.3);
+  const run = async placed => {
+    const state = { bpm: 120, notes: [{ m: 60, t: 0, d: 0.5 }], harmony: [], voice2: [], drums: [], made: { notes: ["person"] },
+      mix: { voice: { mute: false } }, layers: [], placed };
+    const render = studio(["const fitted=", "async function renderParts(", "const madeOptions=", "async function renderAudio(", "const laid="], {
+      state, bestTake: () => take, voiceSource: () => ({ voiceFrom: "vocal", separated: true }), loadWithin: async () => {},
+      samples: null, sampleParts: () => [], EXPORT_WAIT_MS: 0, sampleNote: () => "", GEN_KEYS: [], generated: new Map(),
+      layerAudio: () => ({}), mixGains, channel, scaled, dbToGain, withRoom: async x => x, vocalStem: async () => samples,
+      arrangementSeconds, STEM_RATE, placeSamples, placeKey, isPlaced, renderPart: async (p, part, frames) => new Float32Array(frames).fill(0.1),
+      levelExport, levelLine, encodeWav, madeComment }, "return async()=>({rendered:await renderParts(structuredClone(state)),audio:await renderAudio()});");
+    const { rendered, audio } = await render();
+    return { parts: Object.keys(rendered.parts).sort(), comment: wavComment(new Uint8Array(await audio.blob.arrayBuffer())) };
+  };
+  const heard = await run(null);
+  assert.deepEqual(heard.parts, ["melody", "voice"]);
+  assert.match(heard.comment, /Demucs/, "the separated voice in the mix is named");
+  const away = await run({ voice: [] });
+  assert.deepEqual(away.parts, ["melody"], "the voice plays nowhere: it is not a part of the mix");
+  assert.equal(away.comment, "Made with Tandem. Who made each part: Melody: Made by you.");
+});
+
+test("#198 review round 9: Download tuned voice names Demucs only when the tuned voice was made from the separated vocal", async () => {
+  const tunedWav = new Blob([encodeWav(Float32Array.from({ length: 100 }, (_, i) => Math.sin(i) * 0.4), 8000)], { type: "audio/wav" });
+  for (const separated of [false, true]) {
+    const { els, $ } = controls();
+    let got = null;
+    studio(["async function downloadMade(", "$('downloadtuned').onclick"], {
+      $, tuned: tunedWav, vocal: separated ? new Blob(["vocal"]) : null, downloadComment, withWavComment,
+      download: (blob, name) => { got = { blob, name }; }, fileFor: k => k + ".wav" });
+    await els.downloadtuned.onclick();
+    assert.equal(got?.name, "tuned.wav");
+    const comment = wavComment(new Uint8Array(await got.blob.arrayBuffer()));
+    if (separated) assert.equal(comment, downloadComment("tuned", { separated: true }), "the tuned voice from the separated vocal names Demucs");
+    else assert.equal(comment, null, "the person's own voice, tuned, carries no comment");
+  }
+});
+
+test("#198 review round 9: MusicXML names only the parts in the score: drums are never written as notation", () => {
+  const xml = musicXml({ bpm: 120, instrument: "piano", notes: [{ m: 60, t: 0, d: 0.5 }], drums: [{ k: "kick", t: 0 }],
+    made: { notes: ["person"], drums: ["ai"] } });
+  assert.doesNotMatch(xml, /made-drums/);
+  assert.doesNotMatch(xml, /<miscellaneous>/, "a score the person made alone says nothing of who made it");
+  const chords = musicXml({ bpm: 120, instrument: "piano", notes: [{ m: 60, t: 0, d: 0.5 }], harmony: [{ m: 48, t: 0, d: 0.5 }],
+    voice2: [], drums: [{ k: "kick", t: 0 }], made: { notes: ["person"], harmony: ["tandem"], voice2: ["ai"], drums: ["ai"] } });
+  assert.deepEqual([...chords.matchAll(/name="(made-[a-z0-9]+)"/g)].map(m => m[1]), ["made-harmony"], "an empty harmony voice is not in the score either");
 });
