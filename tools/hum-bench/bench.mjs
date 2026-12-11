@@ -158,6 +158,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const n of names) { try { checkTruth(n); loadModel(n); } catch (e) { broken.push(e.message); } }
   if (broken.length) { console.error(broken.join("\n")); process.exit(1); }
   for (const n of names) rows.push(scoreClip(n));
+  // A run that scored nothing is no result: it never replaces a saved one (an import may have left every take of a set out).
+  if (args.save && !rows.length) {
+    console.error(`no clip in ${sets.join(", ")}${args.clip ? ` named ${args.clip}` : ""} was scored: "${args.save}" is not saved, and a result saved under that name stays.`);
+    process.exit(1);
+  }
   if (args.clip) { console.log(JSON.stringify(rows, null, 1)); process.exit(0); }
   const bySet = new Map();
   for (const r of rows) bySet.set(r.set, [...(bySet.get(r.set) || []), r]);

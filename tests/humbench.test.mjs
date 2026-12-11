@@ -420,10 +420,23 @@ test("the summary excludes absent references and preserves the existing metrics"
     // A clip outside the chosen sets is not asked for.
     assert.equal(run([["ready", "csd-dev"], ["held", "csd-test", false]]).status, 0);
   });
+
+  test("a run that scores no clip never overwrites a saved result", () => {
+    inFolder([["dev", "csd-dev"]], (bench, out) => {
+      assert.equal(bench("--sets", "csd-dev", "--save", "kept").status, 0);
+      const file = join(out, "results", "kept.json"), was = readFileSync(file, "utf8");
+      assert.equal(JSON.parse(was).rows.length, 1);
+      // The set asked for has no clip now (an import left its takes out): refused by the set's name, the result kept.
+      const empty = bench("--sets", "molina-dev", "--save", "kept");
+      assert.notEqual(empty.status, 0);
+      assert.match(empty.stderr, /no clip in molina-dev/);
+      assert.equal(readFileSync(file, "utf8"), was);
+    });
+  });
 }
 
 test("a Molina take left out on a new import loses the clip an earlier import wrote, so a reused folder never scores it", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
   const { spawnSync } = await import("node:child_process");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -441,13 +454,16 @@ test("a Molina take left out on a new import loses the clip an earlier import wr
     }
     // Now child1's annotation has no note in it, child2's is fine, child3 has no annotation and child4 is not in the source.
     writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child1.GroundTruth.txt"), "invalid row\n");
-    writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child2.GroundTruth.txt"), "0.01 0.51 60.25\n");
+    // child2's annotation changed since: the import writes the new one.
+    writeFileSync(join(d, "Groundtruth_And_SotaTranscriptions", "child2.GroundTruth.txt"), "0.01 0.51 62.75\n");
     const r = spawnSync(process.execPath, [clips, "--out", out, "--molina", d], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /1 sung takes from Molina/);
     assert.equal(existsSync(join(folder, "molina-child1.wav")), false);
     assert.equal(existsSync(join(folder, "molina-child1.truth.json")), false);
-    assert.equal(existsSync(join(folder, "molina-child2.truth.json")), true);
+    const kept = JSON.parse(readFileSync(join(folder, "molina-child2.truth.json"), "utf8"));
+    assert.deepEqual(kept.sung, [{ m: 62.75, t: 0.01, d: 0.5 }]);
+    assert.deepEqual(kept.notes, [{ m: 63, t: 0.01, d: 0.5 }]);
     for (const name of ["child3", "child4"]) for (const ext of [".wav", ".truth.json"]) assert.equal(existsSync(join(folder, `molina-${name}${ext}`)), false, name + ext);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
