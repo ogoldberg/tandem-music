@@ -11,6 +11,7 @@ import { assignLyrics, sixteenth, GRID } from "./lyrics.js";
 import { readChords } from "./harmony.js";
 import { fromBarLine } from "./bars.js";
 import { levelOf, dynamicsPercent } from "./levels.js";
+import { MADE_PARTS, partMadeLine } from "./made.js";
 
 // Divisions per quarter note: the grid is a sixteenth note, and a 4/4 measure is 16 of them.
 export const DIVISIONS = GRID;
@@ -186,6 +187,14 @@ function noteXml(e, sf, lyric = null) {
 // The project's melody (with its lyrics, LYR.1, and the chord symbols over it, SHEET.1) and harmony as a MusicXML 4.0 partwise score: one part per part with notes,
 // named and with its General MIDI program, the key signature (and mode) when the key is known, 4/4
 // and the tempo. Throws when neither part has a note: drums are not written as notation.
+// PROV.1: who made each note part someone other than the person had a hand in, as identification's miscellaneous
+// fields (name "made-<part>"); nothing when the person made them alone, so such a score is as before. Only the
+// parts the score holds (`inScore`) are named: the drums are never notation (#198 review round 9).
+function madeXml(song, inScore) {
+  const fields = MADE_PARTS.filter(part => inScore.includes(part)).map(part => [part, partMadeLine(song, part)]).filter(([, line]) => line);
+  return fields.length ? `<miscellaneous>${fields.map(([part, line]) => `<miscellaneous-field name="made-${part}">${escape(line)}</miscellaneous-field>`).join("")}</miscellaneous>` : "";
+}
+
 export function musicXml(song, { key = null, title = "Tandem" } = {}) {
   const bpm = finite(song.bpm) && song.bpm > 0 ? song.bpm : 100;
   // HUM.2: the bars are counted from the song's own first bar line (a take sung in free time does not start at zero).
@@ -212,7 +221,7 @@ export function musicXml(song, { key = null, title = "Tandem" } = {}) {
     '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">',
     '<score-partwise version="4.0">',
     `  <work><work-title>${escape(title)}</work-title></work>`,
-    "  <identification><encoding><software>Tandem</software></encoding></identification>",
+    `  <identification><encoding><software>Tandem</software></encoding>${madeXml(song, parts.map(p => p.key))}</identification>`,
     "  <part-list>",
   ];
   parts.forEach((p, i) => {

@@ -8,6 +8,8 @@ A project folder holds exactly the files of a Tandem file (bundle.js, MOB.3), un
                   accompaniment.wav when it was separated (SEP.1); band.wav when a band was generated (GEN.2);
                   timbre.wav when the voice was played as an instrument (TIMBRE.1)
                   harmony-voice-sung.wav when the take was sung on the harmony voice (HARM.3)
+    made.txt      who made each part (PROV.1), written beside the project; never read back (the project's
+                  own `made` field is the record)
 
 The page and the local server pass a project as that zip, so the studio reuses bundle.js both ways:
 Save to folder sends the zip it would share, the server unpacks it into the folder the person picks in
@@ -18,6 +20,7 @@ names in a folder the person chose in the dialog. Nothing here imports pywebview
 the window's dialogs in (WindowDialogs), and tests pass a stand-in.
 """
 import errno
+import hashlib
 import io
 import json
 import os
@@ -36,6 +39,15 @@ FILES = {"meta": "tandem.json", "project": "project.json", "original": "original
          "voice2_sung": "harmony-voice-sung.wav"}
 RECORDINGS = ("original.wav", "polished.wav", "tuned.wav", "vocal.wav", "accompaniment.wav", "band.wav", "timbre.wav",
               "harmony-voice-sung.wav")
+# PROV.1: who made each part, for people and other apps; the studio writes it with every save and never reads it.
+MADE = "made.txt"
+MAX_MADE = 64 * 1024
+# #198 review round 16: a made.txt is Tandem's own, which a save replaces or removes, only when the folder's tandem.json
+# names its SHA-256 under this key, which write_folder records when it writes made.txt.
+MADE_KEY = "made"
+# #198 review round 17: the hash of a made.txt Tandem is about to write, recorded before it is written, so a save
+# interrupted between made.txt and tandem.json can be retried.
+MADE_PENDING_KEY = "madePending"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -98,6 +110,8 @@ def _check(files):
         raise ProjectError(f"A project holds at most {MAX_LAYERS} layer recordings.")
     if sum(1 for n in files if TAKE_FILE.match(n)) > MAX_TAKES:
         raise ProjectError(f"A project holds at most {MAX_TAKES} take recordings.")
+    if MADE in files and len(files[MADE]) > MAX_MADE:
+        raise ProjectError(f"{MADE} is too large.")
     return files
 
 
@@ -110,7 +124,7 @@ def files_from_bundle(data):
     with archive:
         infos = archive.infolist()
         for info in infos:
-            if info.filename not in NAMES and not _extra(info.filename):
+            if info.filename not in NAMES and info.filename != MADE and not _extra(info.filename):
                 raise ProjectError(f"A Tandem file holds only {', '.join(sorted(NAMES))}, layer and take recordings, not {info.filename}.")
         if len({i.filename for i in infos}) != len(infos):
             raise ProjectError("The Tandem file names a file twice.")
@@ -123,14 +137,17 @@ def files_from_bundle(data):
     return _check(files)
 
 
-def _meta(files, name):
-    """tandem.json naming the project after its folder, keeping the time it was saved."""
+def _meta(files, name, made=None):
+    """tandem.json naming the project after its folder, keeping the time it was saved; in a folder, `made` is the
+    SHA-256 of the made.txt written beside it."""
     saved_at = None
     if FILES["meta"] in files:
         old = _json(files[FILES["meta"]], "tandem.json")
         if isinstance(old, dict) and isinstance(old.get("savedAt"), (int, float)) and not isinstance(old.get("savedAt"), bool):
             saved_at = old["savedAt"]
     meta = {"format": "tandem-bundle", "version": 1, "name": name[:MAX_NAME], "savedAt": saved_at}
+    if made:
+        meta[MADE_KEY] = made
     return json.dumps(meta, indent=2).encode()
 
 
@@ -173,24 +190,367 @@ def prepare_save_folder(path):
     return path
 
 
+def _made_digest(folder):
+    """The SHA-256 of the folder's made.txt when it is the one Tandem last wrote there (#198 review rounds 15 and 16): a
+    plain file whose SHA-256 is the one the folder's tandem.json records; else None. A made.txt from before PROV.1, one
+    the person edited or wrote, or a link is the person's and is never replaced or removed. #198 review round 19: the
+    file is read once, so the hash returned is the hash of the very bytes checked."""
+    path = folder / MADE
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MADE:
+        return None
+    try:
+        meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
+        made = _read_plain(path, folder.name, MAX_MADE)
+    except (ProjectError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    digest = hashlib.sha256(made).hexdigest()
+    return digest if any(isinstance(meta.get(key), str) and meta[key] == digest for key in (MADE_KEY, MADE_PENDING_KEY)) else None
+
+
+def _is_tandem_made(folder):
+    return _made_digest(folder) is not None
+
+
+def _made_present(folder):
+    return (folder / MADE).exists() or (folder / MADE).is_symlink()
+
+
+def _write_file(folder, name, data):
+    """Write one file beside its final name and move it into place."""
+    tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, folder / name)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _stage_file(folder, name, data):
+    """Write data beside its final name and sync it; the temporary file's path."""
+    tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
+
+
+def _digest_of(path, folder):
+    try:
+        return hashlib.sha256(_read_plain(path, folder.name, MAX_MADE)).hexdigest()
+    except ProjectError:
+        return None
+
+
+def _libc():
+    import ctypes
+    import ctypes.util
+
+    return ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
+
+
+def _rename_noreplace(source, target):
+    """os.rename that fails with FileExistsError rather than replace a file at target, in one step (#198 review round
+    21): renamex_np(RENAME_EXCL) on macOS, renameat2(RENAME_NOREPLACE) on Linux. OSError(ENOTSUP) where the system or
+    the file system has no such call."""
+    import ctypes
+    import sys
+
+    src, dst = os.fsencode(source), os.fsencode(target)
+    try:
+        libc = _libc()
+        if sys.platform == "darwin":
+            result = libc.renamex_np(src, dst, ctypes.c_uint(0x4))
+        else:
+            result = libc.renameat2(ctypes.c_int(-100), src, ctypes.c_int(-100), dst, ctypes.c_uint(1))
+    except (AttributeError, OSError):
+        raise OSError(errno.ENOTSUP, "no rename without replace", str(target)) from None
+    if result != 0:
+        code = ctypes.get_errno()
+        if code in (errno.EINVAL, errno.ENOSYS, getattr(errno, "ENOTSUP", 45), getattr(errno, "EOPNOTSUPP", 95)):
+            raise OSError(errno.ENOTSUP, "no rename without replace", str(target))
+        raise OSError(code, os.strerror(code), str(target))
+
+
+def _write_all(fd, data, progress=None):
+    """os.write until every byte is written (#198 review round 22: a short write is not the whole file). Round 24: each
+    count written is appended to `progress`, so a caller knows exactly which bytes are its own when the write fails."""
+    view = memoryview(data)
+    while view:
+        count = os.write(fd, view)
+        if count <= 0:
+            raise OSError(errno.EIO, "nothing written")
+        if progress is not None:
+            progress.append(count)
+        view = view[count:]
+
+
+def _same_file(fd, path):
+    try:
+        mine, there = os.fstat(fd), os.lstat(path)
+    except OSError:
+        return False
+    return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
+
+
+def _unlink_own(folder, path, fd):
+    """Unlink the file at path only while it is the file open as fd (#198 review round 25): it is first moved to a
+    private name of its own (`.made.txt.<hex>.drop`) and unlinked there only if that is still fd's file; anything else
+    moved (a file put at path meanwhile) goes back to path, and when that fails stays under the private name, never
+    deleted. Whether fd's file was unlinked."""
+    drop = folder / f".{MADE}.{secrets.token_hex(8)}.drop"
+    try:
+        try:
+            _rename_noreplace(path, drop)
+        except OSError as error:
+            if error.errno != errno.ENOTSUP:
+                raise
+            os.rename(path, drop)
+    except FileNotFoundError:
+        return False
+    if _same_file(fd, drop):
+        os.unlink(drop)
+        return True
+    try:
+        if _link_or_move(drop, path, keep_inode=True):
+            os.unlink(drop)
+    except OSError:
+        pass
+    return False
+
+
+def _copy_new(source, target):
+    """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced. #198
+    review round 22: every byte is written before it counts; when the copy fails, whatever is at target then is moved
+    aside in one step, and anything else (a file an editor put there meanwhile) is put back, or kept as
+    made-kept-<hex>.txt, never deleted. Round 23: the file this copy made is retired through `_retire_aside`, which
+    treats it as Tandem's only while it holds nothing but Tandem's own bytes (a part of them, when the write stopped
+    short), so an editor's in-place write to it is kept as made-kept-<hex>.txt. Round 24: Tandem's bytes are exactly the
+    ones this copy wrote (every byte once the write returned), so an editor's truncation to a first part of them is kept
+    too. Round 26: Tandem's own bytes stay under a hidden hold name, never unlinked, since an editor may hold the file."""
+    data = Path(source).read_bytes()
+    target = Path(target)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    progress = []
+    try:
+        _write_all(fd, data, progress)
+        os.fsync(fd)
+    except BaseException:
+        aside = target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade")
+        try:
+            os.rename(target, aside)
+        except OSError:
+            aside = None
+        try:
+            if aside is not None:
+                if _same_file(fd, aside):
+                    mine = data[: sum(progress)]
+                    _retire_aside(target.parent, aside, lambda got: got == mine)
+                else:
+                    _put_back(aside, target)
+        finally:
+            os.close(fd)
+        raise
+    os.close(fd)
+
+
+def _link_or_move(source, target, keep_inode=False):
+    """Put source at target without ever replacing a file there; FileExistsError when one is there. A hard link where
+    the file system has them (source stays; True); else a move without replace (#198 review round 21: never a check
+    and then a plain rename; False); else, for Tandem's own staged bytes, a copy into a file created with O_EXCL
+    (True). With keep_inode (a person's file, which an editor may hold open) there is no copy: OSError(ENOTSUP)."""
+    try:
+        os.link(source, target, follow_symlinks=False)
+        return True
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+    try:
+        _rename_noreplace(source, target)
+        return False
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno != errno.ENOTSUP or keep_inode:
+            raise
+    _copy_new(source, target)
+    return True
+
+
+def _keep_name(folder):
+    """A free made-kept-<hex>.txt name in the folder."""
+    while True:
+        path = folder / f"made-kept-{secrets.token_hex(4)}.txt"
+        if not (path.exists() or path.is_symlink()):
+            return path
+
+
+def _put_back(aside, target):
+    """Put a moved-aside file back at target, or keep it as made-kept-<hex>.txt when that fails; it is never deleted,
+    and it stays the same file (an editor's open handle still reaches it)."""
+    try:
+        linked = _link_or_move(aside, target, keep_inode=True)
+    except OSError:
+        os.rename(aside, _keep_name(Path(target).parent))
+        return
+    if linked:
+        aside.unlink(missing_ok=True)
+
+
+def _keep_aside(folder, aside):
+    """Put a moved-aside made.txt back, or keep it as made-kept-<hex>.txt when that fails."""
+    _put_back(aside, folder / MADE)
+
+
+def _read_fd(fd):
+    chunks, offset = [], 0
+    while chunk := os.pread(fd, 1 << 16, offset):
+        chunks.append(chunk)
+        offset += len(chunk)
+    return b"".join(chunks)
+
+
+def _retire_aside(folder, aside, ours):
+    """Retire a moved-aside made.txt that holds only Tandem's own bytes: `ours` is their SHA-256, or a test that, given
+    the bytes, says whether they are Tandem's.
+    #198 review round 20: bytes an editor wrote meanwhile through a handle it already held are kept. Round 21: the file
+    is read through an open handle while it still has its name; changed bytes keep the file itself, renamed to
+    made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Round 24: before its visible name goes, the file gets
+    a hidden hard-linked name (`.made.txt.<hex>.hold`), and it is read again through the handle once the other name is
+    gone: a change seen there keeps the held file itself as made-kept-<hex>.txt, every byte, with no copy. Round 26:
+    the hold, the file's last name, is never unlinked, on any volume: an editor that still holds the file open writes
+    into a file that is still in the folder, so no edit is lost however late it lands, however large, and however full
+    the disk (no clone, reserve or copy is needed to recover it). Tandem's old credits stay under the hidden `.hold`
+    name, one such small file for each save that changed the credits (a save whose credits are unchanged moves
+    nothing). On a volume without hard links nothing is unlinked: they stay under their hidden `.aside` name. The one
+    unlink here is of the file Tandem holds open (`_unlink_own`), never of a file put at its name meanwhile."""
+    if isinstance(ours, str):
+        expected = ours
+        ours = lambda got: hashlib.sha256(got).hexdigest() == expected  # noqa: E731
+    fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if not ours(_read_fd(fd)):
+            os.rename(aside, _keep_name(folder))
+            return
+        hold = folder / f".{MADE}.{secrets.token_hex(4)}.hold"
+        try:
+            os.link(aside, hold, follow_symlinks=False)
+        except OSError:
+            return
+        _unlink_own(folder, aside, fd)
+        if not ours(_read_fd(fd)):
+            os.rename(hold, _keep_name(folder))
+    finally:
+        os.close(fd)
+
+
+def _swap_made(folder, expected, data):
+    """Put data in place of made.txt (None removes it) only while made.txt is what Tandem checked: the bytes whose hash
+    is `expected`, or no file when `expected` is None. #198 review round 19: the new file is staged first; then made.txt
+    is moved aside in one step and the bytes moved are checked, and the new file is linked in, which never replaces a
+    file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when that
+    fails; round 20: Tandem's own moved-aside file is read once more as it is dropped (`_retire_aside`), and a failure
+    part way puts it back. Round 21: no step replaces a file by name (`_link_or_move`). Whether the change was made."""
+    path = folder / MADE
+    tmp = _stage_file(folder, MADE, data) if data is not None else None
+    aside = None
+    try:
+        if expected is not None:
+            aside = folder / f".{MADE}.{secrets.token_hex(4)}.aside"
+            try:
+                os.rename(path, aside)
+            except FileNotFoundError:
+                aside = None
+                return False
+            if aside.is_symlink() or _digest_of(aside, folder) != expected:
+                moved, aside = aside, None
+                _keep_aside(folder, moved)
+                return False
+        changed = True
+        if tmp is not None:
+            try:
+                _link_or_move(tmp, path)
+            except FileExistsError:
+                changed = False
+        if aside is not None:
+            moved, aside = aside, None
+            _retire_aside(folder, moved, expected)
+        return changed
+    except BaseException:
+        if aside is not None:
+            _keep_aside(folder, aside)
+        raise
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def _record_pending_made(folder, files, current, digest):
+    """Record in the folder's tandem.json the hash of the made.txt about to be written beside the hash of the one there
+    now (`current`, None when there is none), so Tandem still knows the file as its own if the save stops before the
+    new tandem.json is in place."""
+    meta = None
+    try:
+        meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
+    except (ProjectError, ValueError):
+        meta = None
+    if not isinstance(meta, dict):
+        meta = json.loads(_meta(files, folder.name))
+    meta.pop(MADE_KEY, None)
+    if current:
+        meta[MADE_KEY] = current
+    meta[MADE_PENDING_KEY] = digest
+    _write_file(folder, FILES["meta"], json.dumps(meta, indent=2).encode())
+
+
 def write_folder(folder, files):
     """Write a project's files into its folder. Each file is written beside its final name and moved
     into place, recordings first and the project last; Tandem's files the project no longer has (a
     tuned take that was dropped) are removed, and every other file in the folder is left alone."""
     folder = Path(folder)
     files = dict(files)
-    files[FILES["meta"]] = _meta(files, folder.name)
+    made = files.pop(MADE, None)
     order = _recordings(files) + [FILES["project"], FILES["meta"]]
+    # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
+    # first file is written, so the folder never holds the new recordings beside the old project.json.
+    for name in dict.fromkeys([*order, *RECORDINGS, MADE]):
+        if (folder / name).is_dir() and not (folder / name).is_symlink():
+            raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
+    # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
+    # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
+    if made is not None and _made_present(folder) and not _is_tandem_made(folder):
+        raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
+    written = None
     for name in order:
-        tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
-        try:
-            with open(tmp, "wb") as f:
-                f.write(files[name])
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, folder / name)
-        finally:
-            tmp.unlink(missing_ok=True)
+        if name == FILES["meta"]:
+            # #198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings,
+            # so a made.txt the person changed or put there while the save ran is kept as it is.
+            present = _made_present(folder)
+            current = _made_digest(folder) if present else None
+            if made is not None and (not present or current):
+                digest = hashlib.sha256(made).hexdigest()
+                if digest == current:
+                    # #198 review round 25: the credits are already these bytes; nothing is moved or unlinked.
+                    written = digest
+                else:
+                    _record_pending_made(folder, files, current, digest)
+                    if _swap_made(folder, current, made):
+                        written = digest
+            elif made is None and current:
+                _swap_made(folder, current, None)
+            _write_file(folder, name, _meta(files, folder.name, written))
+        else:
+            _write_file(folder, name, files[name])
     for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)

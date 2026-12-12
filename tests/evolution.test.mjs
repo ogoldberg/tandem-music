@@ -132,3 +132,17 @@ test("the studio sizes the sections by the stems it has", () => {
   // A generated part whose audio is not loaded has no stem, so it must not lengthen the song (review of #90).
   assert.match(html, /evolutionPlan\(Object\.keys\(stems\),contentSeconds\(p,longest\/STEM_RATE,Object\.keys\(stems\)\)/);
 });
+
+test("the mix names only the stages that put sound in it", () => {
+  // #198 review round 11: a separated vocal whose audio ends before its section starts adds nothing, so it is not credited.
+  const rate = 100, frames = 1200;
+  const plan = evolutionPlan(["original", "vocal", "melody"], 12, { fade: 0.5 });
+  const take = new Float32Array(100).fill(0.25), melody = new Float32Array(frames);
+  melody.fill(0.2, 1100);
+  const heard = [];
+  mixEvolution(plan, { original: take, vocal: take, melody }, frames, rate, heard);
+  assert.deepEqual(heard, ["original", "melody"]);
+  const none = [];
+  mixEvolution(plan, { original: new Float32Array(frames) }, frames, rate, none);
+  assert.deepEqual(none, []);
+});

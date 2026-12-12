@@ -9,6 +9,8 @@
 //                 timbre.wav when the voice was played as an instrument (TIMBRE.1); harmony-voice-sung.wav when
 //                 the take was sung back on the harmony voice (HARM.3); layer-<id>.wav for each recorded layer the
 //                 project lists (TRACK.1, layers.js); take-<id>.wav for each take it keeps (TAKE.1, takes.js)
+//   made.txt      who made each part (PROV.1, made.js madeText), when the writer gives it; never read back: the
+//                 project's own `made` field is the record
 //
 // Written uncompressed (WAV hardly compresses, and every zip tool reads stored entries); read stored or
 // deflated, at the top or inside one folder, ignoring Finder's __MACOSX entries. DOM-free so Node tests
@@ -18,6 +20,7 @@ import { AUDIO_SLOTS, monoSamples } from "./recordings.js";
 import { LAYER_FILE, isLayerKey, layerFile, layerIdOf, layerKey } from "./layers.js";
 import { TAKE_FILE, isExtraKey, takeFile, takeIdOf, takeKey } from "./takes.js";
 import { cleanBeat, grooveHits, barsToCover } from "./beats.js";
+import { MADE_FILE } from "./made.js";
 
 export const BUNDLE_EXT = ".tandem.zip";
 export const BUNDLE_TYPE = "application/zip";
@@ -144,16 +147,58 @@ export async function unzipFiles(bytes, { maxBytes = MAX_BUNDLE_BYTES } = {}) {
   return files;
 }
 
-// 16-bit PCM mono WAV.
-export function encodeWav(samples, sampleRate) {
-  const out = new Uint8Array(44 + samples.length * 2), v = new DataView(out.buffer);
+// 16-bit PCM mono WAV. PROV.1: `comment`, when given, is written after the samples as a LIST/INFO ICMT chunk (made.js
+// madeComment), which players and DAWs show as the file's comment; without one the bytes are as before.
+export function encodeWav(samples, sampleRate, { comment = null } = {}) {
+  const text = comment ? new TextEncoder().encode(comment) : null;
+  const icmt = text ? text.length + 1 : 0, info = text ? 4 + 8 + icmt + (icmt & 1) : 0, list = text ? 8 + info : 0;
+  const pcm = 44 + samples.length * 2, pad = pcm & 1 && text ? 1 : 0;
+  const out = new Uint8Array(pcm + pad + list), v = new DataView(out.buffer);
   const tag = (o, s) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
-  tag(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); tag(8, "WAVE"); tag(12, "fmt ");
+  tag(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2 + pad + list, true); tag(8, "WAVE"); tag(12, "fmt ");
   v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sampleRate, true);
   v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
   tag(36, "data"); v.setUint32(40, samples.length * 2, true);
   for (let i = 0; i < samples.length; i++) v.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), true);
+  if (text) {
+    const at = pcm + pad;
+    tag(at, "LIST"); v.setUint32(at + 4, info, true); tag(at + 8, "INFO");
+    tag(at + 12, "ICMT"); v.setUint32(at + 16, icmt, true); out.set(text, at + 20);
+  }
   return out;
+}
+
+// PROV.1: a WAV made elsewhere (a Demucs stem, a polished or tuned voice) with `comment` added as a LIST/INFO ICMT
+// chunk after its own chunks; the audio is not decoded or written again. Bytes that are not a WAV, or no comment,
+// come back as they were.
+export function withWavComment(bytes, comment) {
+  if (!comment || !isWav(bytes)) return bytes;
+  const text = new TextEncoder().encode(comment), icmt = text.length + 1, info = 4 + 8 + icmt + (icmt & 1);
+  const pad = bytes.length & 1, out = new Uint8Array(bytes.length + pad + 8 + info), v = new DataView(out.buffer);
+  const tag = (o, s) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  out.set(bytes);
+  const at = bytes.length + pad;
+  tag(at, "LIST"); v.setUint32(at + 4, info, true); tag(at + 8, "INFO");
+  tag(at + 12, "ICMT"); v.setUint32(at + 16, icmt, true); out.set(text, at + 20);
+  v.setUint32(4, out.length - 8, true);
+  return out;
+}
+
+// PROV.1: the ICMT comment of a WAV encodeWav wrote with one, else null.
+export function wavComment(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
+  for (let o = 12; o + 8 <= bytes.length;) {
+    const id = str(o, 4), size = v.getUint32(o + 4, true);
+    if (id === "LIST" && str(o + 8, 4) === "INFO") {
+      for (let p = o + 12; p + 8 <= o + 8 + size;) {
+        const sub = str(p, 4), n = v.getUint32(p + 4, true);
+        if (sub === "ICMT") return new TextDecoder().decode(bytes.subarray(p + 8, p + 8 + n)).replace(/\0+$/, "");
+        p += 8 + n + (n & 1);
+      }
+    }
+    o += 8 + size + (size & 1);
+  }
+  return null;
 }
 
 export function isWav(bytes) {
@@ -178,6 +223,7 @@ export function ideaProject(idea = null) {
   if (beat) {
     p.bpm = beat.bpm;
     p.drums = grooveHits(beat.id, { bpm: beat.bpm, bars: barsToCover(idea.duration, beat.bpm, 1) });
+    p.made = { drums: ["tandem"] }; // PROV.1: the starter beat is Tandem's
   }
   return p;
 }
@@ -185,13 +231,14 @@ export function ideaProject(idea = null) {
 const isProject = p => !!p && typeof p === "object" && !Array.isArray(p) && Array.isArray(p.notes) && Array.isArray(p.drums)
   && (p.format === undefined || p.format === "tandem-project");
 
-export function writeBundle({ name = "", savedAt = null, project, recordings = {} }, options) {
+export function writeBundle({ name = "", savedAt = null, project, recordings = {}, made = null }, options) {
   if (!isProject(project)) throw Error("Not a Tandem project: it needs notes and drums.");
   const meta = { format: "tandem-bundle", version: 1, name: String(name).trim().slice(0, MAX_NAME), savedAt: Number.isFinite(savedAt) ? savedAt : null };
   const files = [
     { name: BUNDLE_FILES.meta, data: encoder.encode(JSON.stringify(meta, null, 2)) },
     { name: BUNDLE_FILES.project, data: encoder.encode(JSON.stringify({ format: "tandem-project", version: 1, ...project }, null, 2)) },
   ];
+  if (made != null) files.push({ name: MADE_FILE, data: encoder.encode(made) });
   for (const slot of [...AUDIO_SLOTS, ...Object.keys(recordings).filter(isExtraKey)]) {
     if (!recordings[slot]) continue;
     if (!isWav(recordings[slot])) throw Error(`The ${slot} recording must be WAV.`);

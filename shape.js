@@ -103,7 +103,14 @@ export function shapeHint(sections) {
 // writes a tune, and a block's own notes are never changed. A piece a generator cannot make is left out and named.
 const ENDS = Object.freeze(["Intro", "Outro"]);
 const EDIT_KEYS = Object.freeze([...SECTION_PARTS, "placed", "sections"]);
+const ORIGINAL = Symbol("original");
+const plain = ({ [ORIGINAL]: _, ...e }) => e;
 const take = (p, r) => ({ ...p, ...Object.fromEntries(EDIT_KEYS.map(k => [k, r[k]])) });
+// PROV.1: adds to `wrote` each note part `after` holds more notes or hits of than `before`: a step that only copies
+// (Play it again, the intro's first bars) adds to a part it writes in, and only moves or cuts the others.
+const grew = (wrote, before, after) => {
+  for (const k of SECTION_PARTS) if ((after[k] || []).length > (before[k] || []).length) wrote.add(k);
+};
 
 // The song's parts: {name, index} for each block that is not an Intro or an Outro. Refused when a name comes twice
 // (the song has its repeats already) or an Intro or Outro sits between parts.
@@ -152,13 +159,15 @@ function templates(parts) {
 
 // `base` with its parts in `order`: each part repeated to the number of times it comes, then moved into place one
 // step at a time. Returns the project and nothing else changed.
-function arrange(base, parts, order, lengths) {
+function arrange(base, parts, order, lengths, wrote) {
   let p = base;
   const tags = cleanSections(p.sections).map((_, i) => parts.findIndex(x => x.index === i));
   parts.forEach((_, k) => {
     for (let need = order.filter(x => x === k).length - 1; need > 0; need--) {
       const i = tags.indexOf(k);
-      p = take(p, repeatSection(p, i, { lengths }));
+      const q = take(p, repeatSection(p, i, { lengths }));
+      grew(wrote, p, q);
+      p = q;
       tags.splice(i + 1, 0, k);
     }
   });
@@ -173,7 +182,9 @@ function arrange(base, parts, order, lengths) {
   return p;
 }
 
-// The proposals for `project`: [{id, name, why, blocks, seconds, added, left, project}]. `project` holds the fields
+// The proposals for `project`: [{id, name, why, blocks, seconds, added, left, wrote, replaced, project}]. wrote lists the note
+// parts the proposal copies or writes notes in (PROV.1: Keep it credits Tandem with those, and a part it only moves or
+// cuts keeps its makers); replaced, those of them left with none of the song's own notes (Tandem's alone). `project` holds the fields
 // Keep it writes in one edit (the note parts, placed, sections, and grid when the idea was written with it); blocks are
 // the block names in order, seconds where the song stops (the last block's end, or later when there is no ending and
 // something plays on after it), added what the generators made ("chords", "a beat",
@@ -183,7 +194,9 @@ function arrange(base, parts, order, lengths) {
 // starter beat for a song without drums. fill: the fill (the genre's when null). heard: the recordings the mix lets
 // through, by channel as lengths (none when not given): only these can make a block with no tune the block's.
 export function proposeShapes(project, { idea = null, key = null, lengths = {}, heard = {}, groove = "straight", fill = null } = {}) {
-  let base = { ...project }, grid = null;
+  // Each note and hit the song holds now is marked ORIGINAL (a symbol, so the section edits' copies keep it and the saved
+  // project does not), for build to tell a part that still holds some of them from one the ending and the cuts wrote anew.
+  let base = { ...project, ...Object.fromEntries(SECTION_PARTS.map(k => [k, (project[k] || []).map(e => ({ ...e, [ORIGINAL]: true }))])) }, grid = null;
   if (!cleanSections(base.sections).length) {
     if (!idea) throw Error("Sing or add something first: the song has nothing to shape yet.");
     // A tune that is all before the first bar line (a pickup and nothing after it) leaves the block with no tune to
@@ -201,10 +214,10 @@ export function proposeShapes(project, { idea = null, key = null, lengths = {}, 
     grid = first.grid;
   }
   const parts = shapeParts(base.sections), list = cleanSections(base.sections);
-  const added = [], left = [], tune = (base.notes || []).length > 0;
+  const added = [], left = [], tune = (base.notes || []).length > 0, wrote = new Set();
   const useKey = key ?? detectKey(base.notes || []);
   if (tune && !(base.harmony || []).length) {
-    try { base.harmony = generateHarmony(base, { style: "chords", key: useKey, feel: harmonyStyle(base.genre) }).notes; added.push("chords"); }
+    try { base.harmony = generateHarmony(base, { style: "chords", key: useKey, feel: harmonyStyle(base.genre) }).notes; added.push("chords"); wrote.add("harmony"); }
     catch (e) { left.push("No chords: " + e.message); }
   }
   if (!(base.drums || []).length) {
@@ -212,11 +225,12 @@ export function proposeShapes(project, { idea = null, key = null, lengths = {}, 
       const from = list[parts[0].index].from, to = list[parts[parts.length - 1].index].to;
       base.drums = grooveHits(groove, { bpm: base.bpm, bars: Math.max(1, barsBetween(from, to, barGrid(base))), from }).filter(h => h.t < to - EPS);
       added.push("a beat");
+      wrote.add("drums");
     } catch (e) { left.push("No beat: " + e.message); }
   }
   const out = [], errors = [];
   for (const t of templates(parts)) {
-    try { out.push(build(base, parts, t, { key: useKey, lengths, fill: fill ?? fillFor(base.genre), added, left, grid })); }
+    try { out.push(build(base, parts, t, { key: useKey, lengths, fill: fill ?? fillFor(base.genre), added, left, grid, wrote })); }
     catch (e) { errors.push(e.message); }
   }
   const seen = new Set(), unique = out.filter(x => { const k = x.blocks.join("|"); return seen.has(k) ? false : (seen.add(k), true); });
@@ -271,19 +285,19 @@ function heardEnd(p, lengths) {
     ...Object.entries(lengths || {}).map(([key, seconds]) => (seconds > 0 ? placedSeconds(placed, key, seconds) : 0)));
 }
 
-function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
-  const made = [...added], not = [...left];
-  let p = arrange(base, parts, t.order, lengths);
+function build(base, parts, t, { key, lengths, fill, added, left, grid, wrote: generated }) {
+  const made = [...added], not = [...left], wrote = new Set(generated);
+  let p = arrange(base, parts, t.order, lengths, wrote);
   const has = name => cleanSections(p.sections).some(s => s.name === name);
   if (t.intro && !has("Intro")) {
-    try { p = take(p, addIntro(p, { bars: 2, lengths })); made.push("an intro"); }
+    try { const q = take(p, addIntro(p, { bars: 2, lengths })); grew(wrote, p, q); p = q; made.push("an intro"); }
     catch (e) { not.push("No intro: " + e.message); }
   }
   if (t.fills.length && (p.drums || []).length) {
     const slots = cleanSections(p.sections).filter(s => !ENDS.includes(s.name));
     const lines = t.fills.map(i => ({ from: slots[i].from, to: slots[i].from }));
     const r = withFills(p.drums, fill, { bpm: p.bpm, origin: barGrid(p).origin, sections: lines });
-    if (r.lines.length) { p = { ...p, drums: r.drums }; made.push(r.lines.length === 1 ? "a drum fill" : "drum fills"); }
+    if (r.lines.length) { p = { ...p, drums: r.drums }; wrote.add("drums"); made.push(r.lines.length === 1 ? "a drum fill" : "drum fills"); }
   }
   if (!has("Outro")) {
     try {
@@ -294,6 +308,9 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
       const r = addEnding(p, { key, lengths, through: recordedEnd(p, lastPart, lengths) });
       if (r.sections[r.index].from < lastPart.from - EPS) throw Error("the last part has no tune to end on.");
       p = take(p, r);
+      // The ending writes its chord, and its kick and snare when there is a beat.
+      wrote.add("harmony");
+      if (r.drums.length) wrote.add("drums");
       // What was left of the last part after the ending's bar (a beat running on past the tune) goes, so the song stops there.
       for (let i = cleanSections(p.sections).length - 1; i > r.index; i--) p = take(p, deleteSection(p, i, { lengths }));
       // And what runs on after it in no block (a starter beat or a recording longer than the tune as sung).
@@ -310,9 +327,12 @@ function build(base, parts, t, { key, lengths, fill, added, left, grid }) {
     }
   }
   const sections = cleanSections(p.sections);
-  const result = Object.fromEntries(EDIT_KEYS.map(k => [k, p[k] ?? (k === "placed" ? null : [])]));
+  // A part written here that holds none of the song's own notes or hits any more (its only chord was in the ending's bar,
+  // its beat ran on past the tune and was cut) is Tandem's alone (#198 review round 10): Keep it replaces its makers.
+  const replaced = SECTION_PARTS.filter(k => wrote.has(k) && (p[k] || []).length && !p[k].some(e => e[ORIGINAL]));
+  const result = Object.fromEntries(EDIT_KEYS.map(k => [k, SECTION_PARTS.includes(k) ? (p[k] || []).map(plain) : p[k] ?? (k === "placed" ? null : [])]));
   if (grid) result.grid = grid;
-  return { id: t.id, name: t.name, why: t.why, blocks: sections.map(s => s.name), seconds: round3(Math.max(sections[sections.length - 1].to, heardEnd(p, lengths))), added: made, left: not, project: result };
+  return { id: t.id, name: t.name, why: t.why, blocks: sections.map(s => s.name), seconds: round3(Math.max(sections[sections.length - 1].to, heardEnd(p, lengths))), added: made, left: not, wrote: SECTION_PARTS.filter(k => wrote.has(k)), replaced, project: result };
 }
 
 // What a proposal did, in one sentence for the trial: "Added chords, a beat and an ending. No intro: ...".

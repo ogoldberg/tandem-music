@@ -59,6 +59,10 @@ export function cleanPlaced(placed) {
   return Object.keys(out).length ? out : null;
 }
 
+// Whether channel `key` plays anywhere in the song: no entry is the whole recording from zero; an entry with no clips
+// (every section holding it deleted) plays nowhere, so a mix leaves it out and does not name it (#198 review round 9).
+export const isPlaced = (placed, key) => !(isObject(placed) && Array.isArray(placed[key]) && placed[key].length === 0);
+
 // A channel's clips: its entry, else the whole recording (`seconds` long) from zero, else none.
 export function clipsOf(placed, key, seconds = 0) {
   const own = isObject(placed) ? placed[key] : undefined;

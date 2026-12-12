@@ -179,7 +179,7 @@ def test_a_project_saved_to_a_folder_opens_with_its_audio_after_a_relaunch(page,
     desktop["dialogs"].save = str(folder)
     page.click("#savefolder")
     expect(page.locator("#status")).to_have_text(f"Saved the project folder {folder}.")
-    assert sorted(p.name for p in folder.iterdir()) == ["original.wav", "project.json", "tandem.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]  # PROV.1
     assert (folder / "original.wav").read_bytes() == take.read_bytes()  # a WAV take is kept exactly
     assert json.loads((folder / "project.json").read_text())["bpm"] == 84
     assert json.loads((folder / "tandem.json").read_text())["name"] == "Chorus idea"
@@ -228,7 +228,7 @@ def test_a_folder_without_a_recording_keeps_the_draft_as_a_version_then_clears_i
     desktop["dialogs"].save = str(folder)
     page.click("#savefolder")
     expect(page.locator("#status")).to_have_text(f"Saved the project folder {folder}.")
-    assert sorted(p.name for p in folder.iterdir()) == ["project.json", "tandem.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "project.json", "tandem.json"]  # PROV.1
     assert not problems, "Browser reported errors:\n" + "\n".join(problems)
 
 
