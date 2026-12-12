@@ -281,13 +281,16 @@ def _rename_noreplace(source, target):
         raise OSError(code, os.strerror(code), str(target))
 
 
-def _write_all(fd, data):
-    """os.write until every byte is written (#198 review round 22: a short write is not the whole file)."""
+def _write_all(fd, data, progress=None):
+    """os.write until every byte is written (#198 review round 22: a short write is not the whole file). Round 24: each
+    count written is appended to `progress`, so a caller knows exactly which bytes are its own when the write fails."""
     view = memoryview(data)
     while view:
         count = os.write(fd, view)
         if count <= 0:
             raise OSError(errno.EIO, "nothing written")
+        if progress is not None:
+            progress.append(count)
         view = view[count:]
 
 
@@ -305,12 +308,14 @@ def _copy_new(source, target):
     aside in one step, and anything else (a file an editor put there meanwhile) is put back, or kept as
     made-kept-<hex>.txt, never deleted. Round 23: the file this copy made is dropped through `_retire_aside`, which
     unlinks it only while it holds nothing but Tandem's own bytes (a part of them, when the write stopped short), so an
-    editor's in-place write to it is kept."""
+    editor's in-place write to it is kept. Round 24: Tandem's bytes are exactly the ones this copy wrote (every byte once
+    the write returned), so an editor's truncation to a first part of them is kept too."""
     data = Path(source).read_bytes()
     target = Path(target)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    progress = []
     try:
-        _write_all(fd, data)
+        _write_all(fd, data, progress)
         os.fsync(fd)
     except BaseException:
         aside = target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade")
@@ -321,7 +326,8 @@ def _copy_new(source, target):
         try:
             if aside is not None:
                 if _same_file(fd, aside):
-                    _retire_aside(target.parent, aside, lambda got: data.startswith(got))
+                    mine = data[: sum(progress)]
+                    _retire_aside(target.parent, aside, lambda got: got == mine)
                 else:
                     _put_back(aside, target)
         finally:
@@ -409,10 +415,15 @@ RESERVE = re.compile(r"^\.made\.txt\.[0-9a-f]{8}\.reserve$")
 def _reserve(folder):
     """A hidden file holding MAX_MADE bytes of the volume's space (#198 review round 23), made before Tandem unlinks its
     own old credits, so an edit read back after the unlink can be written into blocks already the file's. It only ever
-    holds zeros under this name: it is renamed to made-kept-<hex>.txt before anything is written into it."""
+    holds zeros under this name: it is renamed to made-kept-<hex>.txt before anything is written into it. Round 24: it
+    is returned open, with an exclusive lock held for as long as it is in use, so another save never takes it for a
+    leftover (`_drop_reserves`)."""
+    import fcntl
+
     path = folder / f".{MADE}.{secrets.token_hex(4)}.reserve"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if hasattr(os, "posix_fallocate"):
             os.posix_fallocate(fd, 0, MAX_MADE)
         else:
@@ -421,18 +432,38 @@ def _reserve(folder):
         os.close(fd)
         path.unlink(missing_ok=True)
         raise
-    os.close(fd)
-    return path
+    return path, fd
 
 
 def _drop_reserves(folder):
-    """Remove reserves a save that stopped part way left behind; under that name they hold only zeros."""
+    """Remove reserves a save that stopped part way left behind. #198 review round 24: only a file Tandem can show is
+    one: named like a reserve, a plain file of exactly MAX_MADE bytes holding nothing but zeros, not locked by a save
+    still using it, and still the file at that name when it is removed. Anything else under such a name is left alone."""
+    import fcntl
+
     for path in folder.iterdir():
-        if RESERVE.match(path.name) and path.is_file() and not path.is_symlink():
+        if not RESERVE.match(path.name):
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size != MAX_MADE:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue
+            if _read_fd(fd).count(0) != MAX_MADE or not _same_file(fd, path):
+                continue
             path.unlink(missing_ok=True)
+        finally:
+            os.close(fd)
 
 
-def _keep_unlinked(folder, fd, data, reserve):
+def _keep_unlinked(folder, fd, data, reserve, out):
     """Keep the bytes of an unlinked file Tandem still holds open (an editor wrote to it): a clone of the file itself
     where the volume can clone (no free space needed, and writes up to the clone are in it). Round 23: when the clone
     fails for any reason, or cannot be synced, `data` goes into the reserve made before the unlink, renamed first to
@@ -455,18 +486,14 @@ def _keep_unlinked(folder, fd, data, reserve):
             failure = error
     keep = _keep_name(folder)
     os.rename(reserve, keep)
-    out = os.open(keep, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
-    try:
-        view, offset = memoryview(data), 0
-        while offset < len(view):
-            count = os.pwrite(out, view[offset:], offset)
-            if count <= 0:
-                raise OSError(errno.EIO, "nothing written")
-            offset += count
-        os.ftruncate(out, len(data))
-        os.fsync(out)
-    finally:
-        os.close(out)
+    view, offset = memoryview(data), 0
+    while offset < len(view):
+        count = os.pwrite(out, view[offset:], offset)
+        if count <= 0:
+            raise OSError(errno.EIO, "nothing written")
+        offset += count
+    os.ftruncate(out, len(data))
+    os.fsync(out)
     if failure is not None and failure.errno != errno.ENOTSUP:
         raise failure
     return True
@@ -489,8 +516,13 @@ def _retire_aside(folder, aside, ours):
     handle is read once more after that: a write that lands in that instant is kept as made-kept-<hex>.txt, a clone of
     the unlinked file through the handle still open (APFS: no free space needed). Round 23: where there is no clone, or
     it fails, the bytes go into a reserve made before the unlink, so they need no new space; when no reserve can be made
-    the file is not unlinked but kept by name. (Writes after this last read go to a file no longer in the folder, as for
-    any file deleted while another program has it open.)"""
+    the file is not unlinked but kept by name. Round 24: before the unlink the file gets a second, hidden name (a hard
+    link, `.made.txt.<hex>.hold`), and the read after the unlink is made while that name still holds it: a change read
+    there keeps the held file itself, renamed to made-kept-<hex>.txt, every byte with no copy, so an edit of any size on
+    a full disk is kept. Only when that read finds Tandem's bytes is the hold unlinked, and read once more; the clone or
+    the reserve is only for a write landing in that last instant. On a volume without hard links nothing is unlinked:
+    Tandem's old credits stay under their hidden `.aside` name. (Writes after the last read go to a file no longer in
+    the folder, as for any file deleted while another program has it open.)"""
     if isinstance(ours, str):
         expected = ours
         ours = lambda got: hashlib.sha256(got).hexdigest() == expected  # noqa: E731
@@ -500,16 +532,26 @@ def _retire_aside(folder, aside, ours):
             os.rename(aside, _keep_name(folder))
             return
         try:
-            reserve = _reserve(folder)
+            reserve, out = _reserve(folder)
         except OSError:
             os.rename(aside, _keep_name(folder))
             return
         try:
+            hold = folder / f".{MADE}.{secrets.token_hex(4)}.hold"
+            try:
+                os.link(aside, hold, follow_symlinks=False)
+            except OSError:
+                return
             os.unlink(aside)
+            if not ours(_read_fd(fd)):
+                os.rename(hold, _keep_name(folder))
+                return
+            os.unlink(hold)
             data = _read_fd(fd)
-            if not ours(data) and _keep_unlinked(folder, fd, data, reserve):
+            if not ours(data) and _keep_unlinked(folder, fd, data, reserve, out):
                 reserve = None
         finally:
+            os.close(out)
             if reserve is not None:
                 reserve.unlink(missing_ok=True)
     finally:
