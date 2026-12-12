@@ -281,16 +281,47 @@ def _rename_noreplace(source, target):
         raise OSError(code, os.strerror(code), str(target))
 
 
+def _write_all(fd, data):
+    """os.write until every byte is written (#198 review round 22: a short write is not the whole file)."""
+    view = memoryview(data)
+    while view:
+        count = os.write(fd, view)
+        if count <= 0:
+            raise OSError(errno.EIO, "nothing written")
+        view = view[count:]
+
+
+def _same_file(fd, path):
+    try:
+        mine, there = os.fstat(fd), os.lstat(path)
+    except OSError:
+        return False
+    return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
+
+
 def _copy_new(source, target):
-    """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced."""
+    """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced. #198
+    review round 22: every byte is written before it counts; when the copy fails, whatever is at target then is moved
+    aside in one step and unlinked only when it is the file this copy made; anything else (a file an editor put there
+    meanwhile) is put back, or kept as made-kept-<hex>.txt, never deleted."""
     data = Path(source).read_bytes()
+    target = Path(target)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
-        os.write(fd, data)
+        _write_all(fd, data)
         os.fsync(fd)
     except BaseException:
+        aside = target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade")
+        try:
+            os.rename(target, aside)
+        except OSError:
+            aside = None
+        if aside is not None:
+            if _same_file(fd, aside):
+                os.unlink(aside)
+            else:
+                _put_back(aside, target)
         os.close(fd)
-        os.unlink(target)
         raise
     os.close(fd)
 
@@ -327,16 +358,68 @@ def _keep_name(folder):
             return path
 
 
-def _keep_aside(folder, aside):
-    """Put a moved-aside made.txt back, or keep it as made-kept-<hex>.txt when that fails; it is never deleted, and it
-    stays the same file (an editor's open handle still reaches it)."""
+def _put_back(aside, target):
+    """Put a moved-aside file back at target, or keep it as made-kept-<hex>.txt when that fails; it is never deleted,
+    and it stays the same file (an editor's open handle still reaches it)."""
     try:
-        linked = _link_or_move(aside, folder / MADE, keep_inode=True)
+        linked = _link_or_move(aside, target, keep_inode=True)
     except OSError:
-        os.rename(aside, _keep_name(folder))
+        os.rename(aside, _keep_name(Path(target).parent))
         return
     if linked:
         aside.unlink(missing_ok=True)
+
+
+def _keep_aside(folder, aside):
+    """Put a moved-aside made.txt back, or keep it as made-kept-<hex>.txt when that fails."""
+    _put_back(aside, folder / MADE)
+
+
+def _clone_fd(fd, folder, name):
+    """A copy-on-write clone of the open file fd at folder/name (macOS fclonefileat: on APFS it shares the file's
+    blocks, so it needs no free space for the bytes, and it works on a file already unlinked). OSError(ENOTSUP) where
+    the system or the file system cannot clone."""
+    import ctypes
+    import sys
+
+    if sys.platform != "darwin":
+        raise OSError(errno.ENOTSUP, "no clone of an open file", str(folder / name))
+    try:
+        clone = _libc().fclonefileat
+    except (AttributeError, OSError):
+        raise OSError(errno.ENOTSUP, "no clone of an open file", str(folder / name)) from None
+    dirfd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        if clone(ctypes.c_int(fd), ctypes.c_int(dirfd), os.fsencode(name), ctypes.c_uint(0)) != 0:
+            code = ctypes.get_errno()
+            if code in (errno.EXDEV, errno.ENOSYS, getattr(errno, "ENOTSUP", 45), getattr(errno, "EOPNOTSUPP", 95)):
+                raise OSError(errno.ENOTSUP, "no clone of an open file", str(folder / name))
+            raise OSError(code, os.strerror(code), str(folder / name))
+    finally:
+        os.close(dirfd)
+
+
+def _keep_unlinked(folder, fd, data):
+    """Keep the bytes of an unlinked file Tandem still holds open (an editor wrote to it): a clone of the file itself
+    where the volume can clone (no free space needed, and writes up to the clone are in it), else a copy of `data`.
+    The kept file is synced; when the sync fails it stays and the error goes on."""
+    keep = _keep_name(folder)
+    try:
+        _clone_fd(fd, folder, keep.name)
+    except OSError as error:
+        if error.errno != errno.ENOTSUP:
+            raise
+        tmp = _stage_file(folder, "made-kept", data)
+        try:
+            _link_or_move(tmp, keep)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return
+    kept = os.open(keep, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fsync(kept)
+    finally:
+        os.close(kept)
 
 
 def _read_fd(fd):
@@ -352,7 +435,8 @@ def _retire_aside(folder, aside, expected):
     already held are kept. Round 21: the file is read through an open handle while it still has its name; changed
     bytes keep the file itself, renamed to made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Only bytes
     still Tandem's are unlinked, and the handle is read once more after that: a write that lands in that instant is
-    copied to made-kept-<hex>.txt. (Writes after this last read go to a file no longer in the folder, as for any file
+    kept as made-kept-<hex>.txt, round 22: a clone of the unlinked file through the handle still open (APFS: no free
+    space needed), a copy only where the volume cannot clone. (Writes after this last read go to a file no longer in the folder, as for any file
     deleted while another program has it open.)"""
     fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
@@ -361,14 +445,10 @@ def _retire_aside(folder, aside, expected):
             return
         os.unlink(aside)
         data = _read_fd(fd)
+        if hashlib.sha256(data).hexdigest() != expected:
+            _keep_unlinked(folder, fd, data)
     finally:
         os.close(fd)
-    if hashlib.sha256(data).hexdigest() != expected:
-        tmp = _stage_file(folder, "made-kept", data)
-        try:
-            _link_or_move(tmp, _keep_name(folder))
-        finally:
-            tmp.unlink(missing_ok=True)
 
 
 def _swap_made(folder, expected, data):

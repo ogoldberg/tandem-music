@@ -945,3 +945,103 @@ def test_credits_written_through_an_open_handle_survive_a_full_disk(tmp_path, mo
     assert written
     credits = [p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
     assert human in credits
+
+
+def test_credits_edited_just_before_tandems_old_file_is_unlinked_survive_a_full_disk(tmp_path, monkeypatch):
+    """#198 review round 22 (PROV.1a): an edit that lands through an open handle just before Tandem unlinks its own old
+    credits is read back after the unlink and kept as a clone of that file (APFS: no new data blocks), so a disk that
+    fills then cannot lose it."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    human = b"My edited liner notes"
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"})))
+    unlink, fsync, written = pj.os.unlink, pj.os.fsync, []
+    with (folder / "made.txt").open("r+b", buffering=0) as editor:
+        def edit_before_unlink(path, *args, **kwargs):
+            if str(path).endswith(".aside") and not written:
+                editor.seek(0)
+                editor.write(human)
+                editor.truncate()
+                written.append(True)
+            return unlink(path, *args, **kwargs)
+
+        def disk_fills(fd):
+            if written:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return fsync(fd)
+
+        monkeypatch.setattr(pj.os, "unlink", edit_before_unlink)
+        monkeypatch.setattr(pj.os, "fsync", disk_fills)
+        try:
+            pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
+        except OSError as error:
+            assert error.errno == errno.ENOSPC
+        monkeypatch.undo()
+    assert written
+    credits = {p.name: p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")}
+    assert human in credits.values()
+    assert credits["made.txt"] == b"New generated credits"
+
+
+def test_a_replacement_put_in_place_while_the_exclusive_copy_fails_is_kept(tmp_path, monkeypatch):
+    """#198 review round 22 (PROV.1a): when the copy into a new made.txt fails (no hard links, no move without replace),
+    the file then at made.txt is moved aside and checked before anything is deleted, so an editor's replacement put
+    there meanwhile is never unlinked by name."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    human = b"My edited liner notes"
+    other = folder / "editor-save.tmp"
+    other.write_bytes(human)
+    fsync, write, copying = pj.os.fsync, pj.os.write, []
+
+    def begin_copy(fd, data):
+        copying.append(True)
+        return write(fd, data)
+
+    def editor_replaces_then_disk_fills(fd):
+        if copying:
+            other.replace(folder / "made.txt")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return fsync(fd)
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "no hard links or move without replace")
+
+    monkeypatch.setattr(pj.os, "link", unsupported)
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    monkeypatch.setattr(pj.os, "write", begin_copy)
+    monkeypatch.setattr(pj.os, "fsync", editor_replaces_then_disk_fills)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
+    monkeypatch.undo()
+    assert error.value.errno == errno.ENOSPC
+    credits = [p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
+    assert human in credits
+
+
+def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(tmp_path, monkeypatch):
+    """#198 review round 22 (PROV.1a): os.write may write less than it was given; the copy goes on until every byte is
+    written, so the hash recorded in tandem.json is the hash of the file on disk and the next save still knows it."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    credits = b"New generated credits"
+    write = pj.os.write
+
+    def short(fd, data):
+        return write(fd, bytes(data[: max(1, len(data) // 2)]))
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "no hard links or move without replace")
+
+    monkeypatch.setattr(pj.os, "link", unsupported)
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    monkeypatch.setattr(pj.os, "write", short)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": credits})))
+    assert (folder / "made.txt").read_bytes() == credits
+    assert json.loads((folder / "tandem.json").read_bytes())["made"] == hashlib.sha256(credits).hexdigest()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Newer credits"})))
+    monkeypatch.undo()
+    assert (folder / "made.txt").read_bytes() == b"Newer credits"
