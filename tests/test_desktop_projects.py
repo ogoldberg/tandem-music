@@ -53,6 +53,42 @@ def zip_names(data):
         return {i.filename: z.read(i.filename) for i in z.infolist()}
 
 
+def clone_works(monkeypatch, works):
+    """Make the volume one that can clone an open file (a stand-in writing the file's bytes under the name) or one that
+    cannot, whatever the test machine's own file system does (#198 review round 25: the last name of Tandem's old credits
+    is unlinked only where a clone works)."""
+    def clone(fd, where, name):
+        (where / name).write_bytes(pj._read_fd(fd))
+
+    def no_clone(*args):
+        raise OSError(errno.ENOTSUP, "no clone")
+
+    monkeypatch.setattr(pj, "_clone_fd", clone if works else no_clone)
+
+
+def hidden_holds(folder, data):
+    """Whether every hidden file in the folder is a hold of Tandem's old credits holding `data`; the list of them."""
+    hidden = [p for p in folder.iterdir() if p.name.startswith(".")]
+    assert all(p.name.startswith(".made.txt.") and p.name.endswith(".hold") and p.read_bytes() == data for p in hidden), hidden
+    return hidden
+
+
+def unlinks_of(handle, links):
+    """Whether os.unlink(path) is about to remove a name of the file open as handle while it has `links` names (2: the
+    first of Tandem's two names for its old credits; 1: the last). #198 review round 25: Tandem moves a file to a private
+    name before it unlinks it, so tests find the file by inode, not by name."""
+    def check(path):
+        try:
+            there = os.lstat(path)
+        except OSError:
+            return False
+        mine = os.fstat(handle.fileno())
+        return (there.st_dev, there.st_ino) == (mine.st_dev, mine.st_ino) and there.st_nlink == links
+
+    return check
+
+
+
 # The folder format
 
 def test_a_bundle_becomes_a_folder_and_the_folder_becomes_the_same_bundle(tmp_path):
@@ -632,16 +668,17 @@ def test_a_save_stopped_between_made_txt_and_tandem_json_can_be_saved_again(tmp_
     replace, metas = pj.os.replace, []
 
     def full_on_final_meta(source, target):
-        if target.name == "tandem.json":
+        # The final tandem.json is the one without the pending hash (round 25: the reserve's record is written too).
+        if target.name == "tandem.json" and b"madePending" not in Path(source).read_bytes():
             metas.append(target)
-            if len(metas) == 2:
-                raise OSError(28, "No space left on device")
+            raise OSError(28, "No space left on device")
         return replace(source, target)
 
     monkeypatch.setattr(pj.os, "replace", full_on_final_meta)
     with pytest.raises(OSError):
         pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": new})))
     monkeypatch.setattr(pj.os, "replace", replace)
+    assert metas
     assert (folder / "made.txt").read_bytes() == new
     assert not [p for p in folder.iterdir() if p.name.endswith(".tmp")]
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": newer})))
@@ -747,9 +784,12 @@ def test_a_made_txt_edited_while_the_new_one_is_staged_is_kept(tmp_path, monkeyp
     assert "made" not in json.loads((folder / "tandem.json").read_bytes())
 
 
-def test_a_made_txt_put_back_while_tandems_is_moved_aside_is_kept(tmp_path, monkeypatch):
+@pytest.mark.parametrize("clone", [True, False])
+def test_a_made_txt_put_back_while_tandems_is_moved_aside_is_kept(tmp_path, monkeypatch, clone):
     """#198 review round 19: the new made.txt never replaces a file that appears where Tandem's own was just moved
-    aside; Tandem's old one is dropped and the person's stays."""
+    aside; Tandem's old one is dropped and the person's stays. Round 25: on a volume that cannot clone, Tandem's old one
+    stays under one hidden hold name instead."""
+    clone_works(monkeypatch, clone)
     folder = tmp_path / "Song"
     folder.mkdir()
     wav = wav_bytes(0.1)
@@ -765,7 +805,8 @@ def test_a_made_txt_put_back_while_tandems_is_moved_aside_is_kept(tmp_path, monk
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
     monkeypatch.setattr(pj.os, "rename", rename)
     assert (folder / "made.txt").read_text() == "Session notes"
-    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]
+    assert len(hidden_holds(folder, b"Old generated credits")) == (0 if clone else 1)
+    assert sorted(p.name for p in folder.iterdir() if not p.name.startswith(".")) == ["made.txt", "original.wav", "project.json", "tandem.json"]
 
 
 def test_credits_written_through_a_handle_held_open_during_the_save_are_kept(tmp_path, monkeypatch):
@@ -964,8 +1005,10 @@ def test_credits_edited_just_before_tandems_old_file_is_unlinked_survive_a_full_
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"})))
     unlink, fsync, written = pj.os.unlink, pj.os.fsync, []
     with (folder / "made.txt").open("r+b", buffering=0) as editor:
+        first_name = unlinks_of(editor, 2)
+
         def edit_before_unlink(path, *args, **kwargs):
-            if str(path).endswith(".aside") and not written:
+            if first_name(path) and not written:
                 editor.seek(0)
                 editor.write(human)
                 editor.truncate()
@@ -1032,33 +1075,39 @@ def test_a_late_edit_survives_a_full_disk_when_the_clone_cannot_be_made(tmp_path
     """#198 review round 23 (PROV.1a): where the unlinked file cannot be cloned (no APFS, or the clone itself fails), an
     edit read back after the unlink goes into a reserve made before it, renamed to made-kept-<hex>.txt first, so a disk
     that is full by then (every sync fails) still keeps it. Round 24: that is the edit landing in the last instant,
-    just before the hidden hold name is unlinked."""
+    just before the hidden hold name is unlinked. Round 25: the hold is unlinked only after a probe clone worked, so this
+    is a clone that fails after its probe."""
     folder = tmp_path / "Song"
     folder.mkdir()
     aside = folder / ".made.txt.0000.aside"
     aside.write_bytes(b"Generated credits")
-    unlink, written = pj.os.unlink, []
+    unlink, written, calls = pj.os.unlink, [], []
     with aside.open("r+b", buffering=0) as editor:
+        last_name = unlinks_of(editor, 1)
+
         def edit_before_unlink(path, *args, **kwargs):
-            if str(path).endswith(".hold") and not written:
+            if last_name(path) and not written:
                 editor.seek(0)
                 editor.write(b"My edited liner notes")
                 written.append(True)
             return unlink(path, *args, **kwargs)
 
-        def no_clone(*args):
-            raise OSError(clone_error, "no clone")
+        def clone_once(fd, where, name):
+            calls.append(name)
+            if len(calls) > 1:
+                raise OSError(clone_error, "no clone")
+            (where / name).write_bytes(pj._read_fd(fd))
 
         def disk_full(fd):
             raise OSError(errno.ENOSPC, "No space left on device")
 
         monkeypatch.setattr(pj.os, "unlink", edit_before_unlink)
-        monkeypatch.setattr(pj, "_clone_fd", no_clone)
+        monkeypatch.setattr(pj, "_clone_fd", clone_once)
         monkeypatch.setattr(pj.os, "fsync", disk_full)
         with pytest.raises(OSError) as error:
             pj._retire_aside(folder, aside, hashlib.sha256(b"Generated credits").hexdigest())
         monkeypatch.undo()
-    assert written and error.value.errno == errno.ENOSPC
+    assert written and len(calls) == 2 and error.value.errno == errno.ENOSPC
     kept = [p for p in folder.iterdir() if p.name.startswith("made-kept-")]
     assert [p.read_bytes() for p in kept] == [b"My edited liner notes"]
     assert sorted(p.name for p in folder.iterdir()) == [kept[0].name]
@@ -1102,10 +1151,13 @@ def test_an_in_place_edit_to_the_failed_exclusive_copy_is_kept(tmp_path, monkeyp
     assert b"Editor credits" in credits
 
 
+@pytest.mark.parametrize("clone", [True, False])
 @pytest.mark.parametrize("written", [b"", b"Tandem", b"Tandem credits"])
-def test_a_failed_exclusive_copy_that_holds_only_tandems_bytes_is_removed(tmp_path, monkeypatch, written):
+def test_a_failed_exclusive_copy_that_holds_only_tandems_bytes_is_removed(tmp_path, monkeypatch, written, clone):
     """#198 review round 23: a made.txt the failed copy made, holding all or a first part of Tandem's bytes and nothing
-    else, is removed, leaving no file behind."""
+    else, is removed, leaving no file behind. Round 25: on a volume that cannot clone it stays under one hidden hold
+    name, holding those bytes, since an editor may hold it open."""
+    clone_works(monkeypatch, clone)
     source, target = tmp_path / "stage", tmp_path / "made.txt"
     source.write_bytes(b"Tandem credits")
 
@@ -1123,25 +1175,64 @@ def test_a_failed_exclusive_copy_that_holds_only_tandems_bytes_is_removed(tmp_pa
     with pytest.raises(OSError):
         pj._copy_new(source, target)
     monkeypatch.undo()
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["stage"]
+    assert len(hidden_holds(tmp_path, written)) == (0 if clone else 1)
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.startswith(".")) == ["stage"]
 
 
 def test_a_reserve_left_by_a_stopped_save_is_removed_by_the_next(tmp_path):
     """#198 review round 23: a reserve (zeros under a hidden name) left when a save stopped part way is removed by the
     next save; other hidden files are left alone. Round 24: only a file that is one (exactly MAX_MADE zero bytes, not
-    locked by a save using it): a file of the person's under a reserve's name, or a short one, stays."""
+    locked by a save using it). Round 25: and only one tandem.json records as a reserve Tandem made: a zero-filled file
+    of the right size under a reserve's name that Tandem did not make stays (the reviewer's repro), and so does a
+    recorded reserve's name holding another file now."""
     folder = tmp_path / "Song"
     folder.mkdir()
     wav = wav_bytes(0.1)
+    files = pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"}))
+    pj.write_folder(folder, files)
+    left, fd = pj._reserve(folder)
+    os.close(fd)  # the save that made it stopped here
+    swapped, fd = pj._reserve(folder)
+    os.close(fd)
+    (folder / "elsewhere").write_bytes(bytes(pj.MAX_MADE))
+    os.replace(folder / "elsewhere", swapped)  # another file of the same bytes under the recorded name
+    recorded = {e["name"] for e in json.loads((folder / "tandem.json").read_bytes())["madeReserves"]}
+    assert recorded == {left.name, swapped.name}
     (folder / ".made.txt.0a1b2c3d.reserve").write_bytes(bytes(pj.MAX_MADE))
     (folder / ".made.txt.0a1b2c3e.reserve").write_bytes(bytes(16))
-    (folder / ".made.txt.0a1b2c3f.reserve").write_bytes(b"x" + bytes(pj.MAX_MADE - 1))
     (folder / ".made.txt.notmine.reserve").write_bytes(b"keep")
-    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"})))
-    assert sorted(p.name for p in folder.iterdir()) == [
-        ".made.txt.0a1b2c3e.reserve", ".made.txt.0a1b2c3f.reserve", ".made.txt.notmine.reserve",
+    pj.write_folder(folder, files)
+    assert sorted(p.name for p in folder.iterdir()) == sorted([
+        ".made.txt.0a1b2c3d.reserve", ".made.txt.0a1b2c3e.reserve", ".made.txt.notmine.reserve", swapped.name,
         "made.txt", "original.wav", "project.json", "tandem.json",
-    ]
+    ])
+    assert "madeReserves" not in json.loads((folder / "tandem.json").read_bytes())
+
+
+def test_a_file_put_at_a_reserves_name_as_it_is_removed_is_kept(tmp_path, monkeypatch):
+    """#198 review round 25 (the reviewer's second case): a file put at a leftover reserve's name after Tandem checked the
+    reserve, just before it is removed, is never unlinked: the removal moves the name to a private one first and unlinks
+    only the reserve it checked, putting anything else back."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    files = {"project.json": b'{"notes":[],"drums":[]}'}
+    pj.write_folder(folder, files)
+    left, fd = pj._reserve(folder)
+    os.close(fd)
+    rename, swapped = pj._rename_noreplace, []
+
+    def swap_first(source, target):
+        if Path(source) == left and not swapped:
+            (folder / "note").write_bytes(b"Unrelated liner notes")
+            os.replace(folder / "note", left)
+            swapped.append(True)
+        return rename(source, target)
+
+    monkeypatch.setattr(pj, "_rename_noreplace", swap_first)
+    pj.write_folder(folder, files)
+    monkeypatch.undo()
+    assert swapped and left.read_bytes() == b"Unrelated liner notes"
+    assert not [p for p in folder.iterdir() if p.name.endswith(".drop")]
 
 
 def test_a_file_named_like_a_reserve_is_never_removed_by_a_save(tmp_path):
@@ -1161,6 +1252,7 @@ def test_a_reserve_still_in_use_is_not_taken_for_a_leftover(tmp_path):
     """#198 review round 24: a reserve another save holds (locked) is left alone by this save's clean-up."""
     folder = tmp_path / "Song"
     folder.mkdir()
+    pj.write_folder(folder, {"project.json": b'{"notes":[],"drums":[]}'})
     path, fd = pj._reserve(folder)
     try:
         pj._drop_reserves(folder)
@@ -1183,8 +1275,10 @@ def test_a_late_edit_larger_than_the_reserve_is_kept_whole_on_a_full_disk(tmp_pa
     aside.write_bytes(old)
     unlink, pwrite = os.unlink, os.pwrite
     with aside.open("r+b", buffering=0) as editor:
+        first_name = unlinks_of(editor, 2)
+
         def edit_before_unlink(path, *args, **kwargs):
-            if Path(path) == aside:
+            if first_name(path):
                 editor.write(edited)
                 editor.truncate()
             return unlink(path, *args, **kwargs)
@@ -1209,6 +1303,105 @@ def test_a_late_edit_larger_than_the_reserve_is_kept_whole_on_a_full_disk(tmp_pa
     files = [p for p in folder.iterdir()]
     assert len(files) == 1 and files[0].name.startswith("made-kept-")
     assert files[0].read_bytes() == edited
+
+
+def test_tandems_old_credits_keep_a_name_on_a_volume_that_cannot_clone(tmp_path, monkeypatch):
+    """#198 review round 25: where the file cannot be cloned, the last name of Tandem's old credits (the hidden hold) is
+    never unlinked, so an editor still holding the file writes to a file in the folder: an edit of any size, made
+    after the save, is in the folder whole."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".made.txt.0000.aside"
+    aside.write_bytes(b"Generated credits")
+
+    def no_clone(*args):
+        raise OSError(errno.ENOTSUP, "no clone")
+
+    with aside.open("r+b", buffering=0) as editor:
+        monkeypatch.setattr(pj, "_clone_fd", no_clone)
+        pj._retire_aside(folder, aside, hashlib.sha256(b"Generated credits").hexdigest())
+        monkeypatch.undo()
+        names = [p.name for p in folder.iterdir()]
+        assert len(names) == 1 and names[0].startswith(".made.txt.") and names[0].endswith(".hold")
+        assert os.stat(folder / names[0]).st_ino == os.fstat(editor.fileno()).st_ino
+        edited = b"x" * 70000
+        editor.write(edited)
+    assert (folder / names[0]).read_bytes() == edited
+
+
+def test_a_late_edit_on_a_volume_that_cannot_clone_is_kept_whole(tmp_path, monkeypatch):
+    """#198 review round 25 (the reviewer's first case): an editor holding made.txt through a save that replaces it, on a
+    volume that can neither clone nor extend a file, writes 70,000 bytes at the last moment; every byte is in the
+    folder, because the file's last name is not unlinked there."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    files = {"project.json": b'{"notes":[],"drums":[]}', "made.txt": b"Generated credits"}
+    pj.write_folder(folder, files)
+    data = b"x" * 70000
+    unlink, pwrite, edited = os.unlink, os.pwrite, []
+    with (folder / "made.txt").open("r+b", buffering=0) as editor:
+        last_name = unlinks_of(editor, 1)
+
+        def edit_before_last_unlink(path, *args, **kwargs):
+            if last_name(path) and not edited:
+                editor.write(data)
+                edited.append(True)
+            return unlink(path, *args, **kwargs)
+
+        def full(fd, view, offset):
+            room = os.fstat(fd).st_size - offset
+            if room <= 0:
+                raise OSError(errno.ENOSPC, "full")
+            return pwrite(fd, view[:room], offset)
+
+        def no_clone(*args):
+            raise OSError(errno.ENOTSUP, "no clone")
+
+        monkeypatch.setattr(pj.os, "unlink", edit_before_last_unlink)
+        monkeypatch.setattr(pj.os, "pwrite", full)
+        monkeypatch.setattr(pj, "_clone_fd", no_clone)
+        pj.write_folder(folder, {**files, "made.txt": b"New credits"})
+        monkeypatch.undo()
+        if not edited:
+            editor.write(data)
+    assert (folder / "made.txt").read_bytes() == b"New credits"
+    assert any(p.read_bytes() == data for p in folder.iterdir() if p.is_file())
+
+
+def test_saving_the_same_credits_again_leaves_made_txt_as_it_is(tmp_path, monkeypatch):
+    """#198 review round 25: a save whose credits are the bytes already in Tandem's made.txt moves and unlinks nothing:
+    the file stays the same file, and a volume that cannot clone gets no hidden hold for it."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    files = {"project.json": b'{"notes":[],"drums":[]}', "made.txt": b"Generated credits"}
+    pj.write_folder(folder, files)
+    inode = (folder / "made.txt").stat().st_ino
+    clone_works(monkeypatch, False)
+    pj.write_folder(folder, files)
+    monkeypatch.undo()
+    assert (folder / "made.txt").stat().st_ino == inode
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "project.json", "tandem.json"]
+    assert json.loads((folder / "tandem.json").read_bytes())["made"] == hashlib.sha256(b"Generated credits").hexdigest()
+
+
+def test_tandems_old_credits_are_unlinked_where_the_file_can_be_cloned(tmp_path, monkeypatch):
+    """#198 review round 25: where a probe clone works, Tandem's old credits are removed: the probe, the hold and the
+    reserve all go, and nothing is left in the folder."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".made.txt.0000.aside"
+    aside.write_bytes(b"Generated credits")
+    probes = []
+
+    def clone(fd, where, name):
+        probes.append(name)
+        (where / name).write_bytes(pj._read_fd(fd))
+
+    monkeypatch.setattr(pj, "_clone_fd", clone)
+    pj._retire_aside(folder, aside, hashlib.sha256(b"Generated credits").hexdigest())
+    monkeypatch.undo()
+    assert len(probes) == 1 and probes[0].endswith(".probe")
+    assert list(folder.iterdir()) == []
 
 
 def test_tandems_old_credits_stay_hidden_on_a_volume_without_hard_links(tmp_path, monkeypatch):

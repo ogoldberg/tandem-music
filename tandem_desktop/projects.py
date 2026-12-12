@@ -48,6 +48,9 @@ MADE_KEY = "made"
 # #198 review round 17: the hash of a made.txt Tandem is about to write, recorded before it is written, so a save
 # interrupted between made.txt and tandem.json can be retried.
 MADE_PENDING_KEY = "madePending"
+# #198 review round 25: the reserves (`_reserve`) a save made, recorded in tandem.json while that save runs, so only a
+# file Tandem made is ever taken for a leftover; the new tandem.json each save ends with clears the list.
+MADE_RESERVES_KEY = "madeReserves"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -302,6 +305,32 @@ def _same_file(fd, path):
     return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
 
 
+def _unlink_own(folder, path, fd):
+    """Unlink the file at path only while it is the file open as fd (#198 review round 25): it is first moved to a
+    private name of its own (`.made.txt.<hex>.drop`) and unlinked there only if that is still fd's file; anything else
+    moved (a file put at path meanwhile) goes back to path, and when that fails stays under the private name, never
+    deleted. Whether fd's file was unlinked."""
+    drop = folder / f".{MADE}.{secrets.token_hex(8)}.drop"
+    try:
+        try:
+            _rename_noreplace(path, drop)
+        except OSError as error:
+            if error.errno != errno.ENOTSUP:
+                raise
+            os.rename(path, drop)
+    except FileNotFoundError:
+        return False
+    if _same_file(fd, drop):
+        os.unlink(drop)
+        return True
+    try:
+        if _link_or_move(drop, path, keep_inode=True):
+            os.unlink(drop)
+    except OSError:
+        pass
+    return False
+
+
 def _copy_new(source, target):
     """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced. #198
     review round 22: every byte is written before it counts; when the copy fails, whatever is at target then is moved
@@ -409,7 +438,53 @@ def _clone_fd(fd, folder, name):
         os.close(dirfd)
 
 
+def _can_clone(folder, fd):
+    """Whether the open file fd can be cloned in folder right now (#198 review round 25): a probe clone is made under a
+    hidden name and removed again (`_unlink_own`). Tandem unlinks the last name of its old credits only when it can,
+    since then any edit read after the unlink is kept whole, at any size, with no free space."""
+    probe = folder / f".{MADE}.{secrets.token_hex(4)}.probe"
+    try:
+        _clone_fd(fd, folder, probe.name)
+    except OSError:
+        return False
+    try:
+        cloned = os.open(probe, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return True
+    try:
+        _unlink_own(folder, probe, cloned)
+    finally:
+        os.close(cloned)
+    return True
+
+
 RESERVE = re.compile(r"^\.made\.txt\.[0-9a-f]{8}\.reserve$")
+
+
+def _folder_meta(folder):
+    """The folder's tandem.json as a dict, or None when it is missing, unreadable or not an object."""
+    try:
+        meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
+    except (ProjectError, ValueError, OSError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _record_reserve(folder, path, fd):
+    """Add a reserve Tandem just made to the folder's tandem.json (#198 review round 25), by name and file identity, so
+    a later save can tell it from any other file under such a name. Skipped when there is no readable tandem.json or it
+    cannot be written: an unrecorded reserve is never removed by a later save, only by the save that made it."""
+    meta = _folder_meta(folder)
+    if meta is None:
+        return
+    info = os.fstat(fd)
+    recorded = meta.get(MADE_RESERVES_KEY)
+    recorded = [entry for entry in recorded if isinstance(entry, dict)] if isinstance(recorded, list) else []
+    meta[MADE_RESERVES_KEY] = [*recorded, {"name": path.name, "dev": info.st_dev, "ino": info.st_ino}][-64:]
+    try:
+        _write_file(folder, FILES["meta"], json.dumps(meta, indent=2).encode())
+    except OSError:
+        pass
 
 
 def _reserve(folder):
@@ -429,36 +504,48 @@ def _reserve(folder):
         else:
             _write_all(fd, bytes(MAX_MADE))
     except BaseException:
-        os.close(fd)
-        path.unlink(missing_ok=True)
+        try:
+            _unlink_own(folder, path, fd)
+        finally:
+            os.close(fd)
         raise
+    _record_reserve(folder, path, fd)
     return path, fd
 
 
 def _drop_reserves(folder):
     """Remove reserves a save that stopped part way left behind. #198 review round 24: only a file Tandem can show is
-    one: named like a reserve, a plain file of exactly MAX_MADE bytes holding nothing but zeros, not locked by a save
-    still using it, and still the file at that name when it is removed. Anything else under such a name is left alone."""
+    one: a plain file of exactly MAX_MADE bytes holding nothing but zeros, not locked by a save still using it. Round
+    25: and only one tandem.json records as a reserve Tandem made, the same file (device and inode) under that name,
+    removed through `_unlink_own`, so a file put there in its place is never unlinked. Anything else is left alone."""
     import fcntl
 
-    for path in folder.iterdir():
-        if not RESERVE.match(path.name):
+    meta = _folder_meta(folder)
+    recorded = meta.get(MADE_RESERVES_KEY) if meta is not None else None
+    if not isinstance(recorded, list):
+        return
+    for entry in recorded:
+        if not isinstance(entry, dict):
             continue
+        name, dev, ino = entry.get("name"), entry.get("dev"), entry.get("ino")
+        if not (isinstance(name, str) and RESERVE.match(name) and type(dev) is int and type(ino) is int):
+            continue
+        path = folder / name
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
         except OSError:
             continue
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size != MAX_MADE:
+            if (info.st_dev, info.st_ino) != (dev, ino) or not stat.S_ISREG(info.st_mode) or info.st_size != MAX_MADE:
                 continue
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 continue
-            if _read_fd(fd).count(0) != MAX_MADE or not _same_file(fd, path):
+            if _read_fd(fd).count(0) != MAX_MADE:
                 continue
-            path.unlink(missing_ok=True)
+            _unlink_own(folder, path, fd)
         finally:
             os.close(fd)
 
@@ -522,7 +609,12 @@ def _retire_aside(folder, aside, ours):
     a full disk is kept. Only when that read finds Tandem's bytes is the hold unlinked, and read once more; the clone or
     the reserve is only for a write landing in that last instant. On a volume without hard links nothing is unlinked:
     Tandem's old credits stay under their hidden `.aside` name. (Writes after the last read go to a file no longer in
-    the folder, as for any file deleted while another program has it open.)"""
+    the folder, as for any file deleted while another program has it open.) Round 25: the hold, the last name, is
+    unlinked only where a probe clone of the file just worked (`_can_clone`), so an edit landing in that last instant is
+    kept whole by a clone; elsewhere (a volume that cannot clone) Tandem's old credits stay under the hidden `.hold`
+    name, one such file for each save that replaced them, and the reserve is only for a clone failing after its probe
+    worked (then an edit over MAX_MADE in that instant keeps its first MAX_MADE bytes and the error is raised). Every
+    unlink here is of the file Tandem holds open (`_unlink_own`), never of a file put at its name meanwhile."""
     if isinstance(ours, str):
         expected = ours
         ours = lambda got: hashlib.sha256(got).hexdigest() == expected  # noqa: E731
@@ -542,18 +634,23 @@ def _retire_aside(folder, aside, ours):
                 os.link(aside, hold, follow_symlinks=False)
             except OSError:
                 return
-            os.unlink(aside)
+            _unlink_own(folder, aside, fd)
             if not ours(_read_fd(fd)):
                 os.rename(hold, _keep_name(folder))
                 return
-            os.unlink(hold)
+            if not _can_clone(folder, fd):
+                return
+            if not _unlink_own(folder, hold, fd):
+                return
             data = _read_fd(fd)
             if not ours(data) and _keep_unlinked(folder, fd, data, reserve, out):
                 reserve = None
         finally:
-            os.close(out)
-            if reserve is not None:
-                reserve.unlink(missing_ok=True)
+            try:
+                if reserve is not None:
+                    _unlink_own(folder, reserve, out)
+            finally:
+                os.close(out)
     finally:
         os.close(fd)
 
@@ -644,9 +741,13 @@ def write_folder(folder, files):
             current = _made_digest(folder) if present else None
             if made is not None and (not present or current):
                 digest = hashlib.sha256(made).hexdigest()
-                _record_pending_made(folder, files, current, digest)
-                if _swap_made(folder, current, made):
+                if digest == current:
+                    # #198 review round 25: the credits are already these bytes; nothing is moved or unlinked.
                     written = digest
+                else:
+                    _record_pending_made(folder, files, current, digest)
+                    if _swap_made(folder, current, made):
+                        written = digest
             elif made is None and current:
                 _swap_made(folder, current, None)
             _write_file(folder, name, _meta(files, folder.name, written))
