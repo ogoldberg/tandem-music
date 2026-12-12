@@ -8,6 +8,7 @@ import errno
 import hashlib
 import io
 import json
+import os
 import socket
 import wave
 import zipfile
@@ -1019,6 +1020,115 @@ def test_a_replacement_put_in_place_while_the_exclusive_copy_fails_is_kept(tmp_p
     assert error.value.errno == errno.ENOSPC
     credits = [p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
     assert human in credits
+
+
+@pytest.mark.parametrize("clone_error", [errno.ENOTSUP, errno.ENOSPC])
+def test_a_late_edit_survives_a_full_disk_when_the_clone_cannot_be_made(tmp_path, monkeypatch, clone_error):
+    """#198 review round 23 (PROV.1a): where the unlinked file cannot be cloned (no APFS, or the clone itself fails), an
+    edit read back after the unlink goes into a reserve made before it, renamed to made-kept-<hex>.txt first, so a disk
+    that is full by then (every sync fails) still keeps it."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".made.txt.0000.aside"
+    aside.write_bytes(b"Generated credits")
+    unlink, written = pj.os.unlink, []
+    with aside.open("r+b", buffering=0) as editor:
+        def edit_before_unlink(path, *args, **kwargs):
+            if str(path).endswith(".aside") and not written:
+                editor.seek(0)
+                editor.write(b"My edited liner notes")
+                written.append(True)
+            return unlink(path, *args, **kwargs)
+
+        def no_clone(*args):
+            raise OSError(clone_error, "no clone")
+
+        def disk_full(fd):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(pj.os, "unlink", edit_before_unlink)
+        monkeypatch.setattr(pj, "_clone_fd", no_clone)
+        monkeypatch.setattr(pj.os, "fsync", disk_full)
+        with pytest.raises(OSError) as error:
+            pj._retire_aside(folder, aside, hashlib.sha256(b"Generated credits").hexdigest())
+        monkeypatch.undo()
+    assert written and error.value.errno == errno.ENOSPC
+    kept = [p for p in folder.iterdir() if p.name.startswith("made-kept-")]
+    assert [p.read_bytes() for p in kept] == [b"My edited liner notes"]
+    assert sorted(p.name for p in folder.iterdir()) == [kept[0].name]
+
+
+def test_tandems_old_credits_are_kept_by_name_when_no_reserve_can_be_made(tmp_path, monkeypatch):
+    """#198 review round 23 (PROV.1a): when the reserve for a late edit cannot be made (the disk is full), Tandem's old
+    credits are not unlinked at all but kept as made-kept-<hex>.txt, so an editor holding the file loses nothing."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".made.txt.0000.aside"
+    aside.write_bytes(b"Generated credits")
+
+    def no_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(pj, "_reserve", no_space)
+    pj._retire_aside(folder, aside, hashlib.sha256(b"Generated credits").hexdigest())
+    monkeypatch.undo()
+    names = [p.name for p in folder.iterdir()]
+    assert len(names) == 1 and names[0].startswith("made-kept-")
+    assert (folder / names[0]).read_bytes() == b"Generated credits"
+
+
+def test_an_in_place_edit_to_the_failed_exclusive_copy_is_kept(tmp_path, monkeypatch):
+    """#198 review round 23 (PROV.1a): an editor that opens the made.txt the exclusive copy is writing and overwrites it
+    in place (the same file) before the copy's sync fails keeps its bytes: the file is unlinked only while it holds
+    nothing but Tandem's own bytes."""
+    source, target = tmp_path / "stage", tmp_path / "made.txt"
+    source.write_bytes(b"Tandem credits")
+
+    def editor_writes_then_disk_fills(fd):
+        target.write_bytes(b"Editor credits")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(pj.os, "fsync", editor_writes_then_disk_fills)
+    with pytest.raises(OSError):
+        pj._copy_new(source, target)
+    monkeypatch.undo()
+    credits = [p.read_bytes() for p in tmp_path.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
+    assert b"Editor credits" in credits
+
+
+@pytest.mark.parametrize("written", [b"", b"Tandem", b"Tandem credits"])
+def test_a_failed_exclusive_copy_that_holds_only_tandems_bytes_is_removed(tmp_path, monkeypatch, written):
+    """#198 review round 23: a made.txt the failed copy made, holding all or a first part of Tandem's bytes and nothing
+    else, is removed, leaving no file behind."""
+    source, target = tmp_path / "stage", tmp_path / "made.txt"
+    source.write_bytes(b"Tandem credits")
+
+    write_all, calls = pj._write_all, []
+
+    def short_write(fd, data):
+        if calls:
+            return write_all(fd, data)
+        calls.append(True)
+        os.write(fd, written)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(pj, "_write_all", short_write)
+    with pytest.raises(OSError):
+        pj._copy_new(source, target)
+    monkeypatch.undo()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["stage"]
+
+
+def test_a_reserve_left_by_a_stopped_save_is_removed_by_the_next(tmp_path):
+    """#198 review round 23: a reserve (zeros under a hidden name) left when a save stopped part way is removed by the
+    next save; other hidden files are left alone."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    (folder / ".made.txt.0a1b2c3d.reserve").write_bytes(bytes(16))
+    (folder / ".made.txt.notmine.reserve").write_bytes(b"keep")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Generated credits"})))
+    assert sorted(p.name for p in folder.iterdir()) == [".made.txt.notmine.reserve", "made.txt", "original.wav", "project.json", "tandem.json"]
 
 
 def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(tmp_path, monkeypatch):

@@ -302,8 +302,10 @@ def _same_file(fd, path):
 def _copy_new(source, target):
     """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced. #198
     review round 22: every byte is written before it counts; when the copy fails, whatever is at target then is moved
-    aside in one step and unlinked only when it is the file this copy made; anything else (a file an editor put there
-    meanwhile) is put back, or kept as made-kept-<hex>.txt, never deleted."""
+    aside in one step, and anything else (a file an editor put there meanwhile) is put back, or kept as
+    made-kept-<hex>.txt, never deleted. Round 23: the file this copy made is dropped through `_retire_aside`, which
+    unlinks it only while it holds nothing but Tandem's own bytes (a part of them, when the write stopped short), so an
+    editor's in-place write to it is kept."""
     data = Path(source).read_bytes()
     target = Path(target)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
@@ -316,12 +318,14 @@ def _copy_new(source, target):
             os.rename(target, aside)
         except OSError:
             aside = None
-        if aside is not None:
-            if _same_file(fd, aside):
-                os.unlink(aside)
-            else:
-                _put_back(aside, target)
-        os.close(fd)
+        try:
+            if aside is not None:
+                if _same_file(fd, aside):
+                    _retire_aside(target.parent, aside, lambda got: data.startswith(got))
+                else:
+                    _put_back(aside, target)
+        finally:
+            os.close(fd)
         raise
     os.close(fd)
 
@@ -399,27 +403,73 @@ def _clone_fd(fd, folder, name):
         os.close(dirfd)
 
 
-def _keep_unlinked(folder, fd, data):
+RESERVE = re.compile(r"^\.made\.txt\.[0-9a-f]{8}\.reserve$")
+
+
+def _reserve(folder):
+    """A hidden file holding MAX_MADE bytes of the volume's space (#198 review round 23), made before Tandem unlinks its
+    own old credits, so an edit read back after the unlink can be written into blocks already the file's. It only ever
+    holds zeros under this name: it is renamed to made-kept-<hex>.txt before anything is written into it."""
+    path = folder / f".{MADE}.{secrets.token_hex(4)}.reserve"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        if hasattr(os, "posix_fallocate"):
+            os.posix_fallocate(fd, 0, MAX_MADE)
+        else:
+            _write_all(fd, bytes(MAX_MADE))
+    except BaseException:
+        os.close(fd)
+        path.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    return path
+
+
+def _drop_reserves(folder):
+    """Remove reserves a save that stopped part way left behind; under that name they hold only zeros."""
+    for path in folder.iterdir():
+        if RESERVE.match(path.name) and path.is_file() and not path.is_symlink():
+            path.unlink(missing_ok=True)
+
+
+def _keep_unlinked(folder, fd, data, reserve):
     """Keep the bytes of an unlinked file Tandem still holds open (an editor wrote to it): a clone of the file itself
-    where the volume can clone (no free space needed, and writes up to the clone are in it), else a copy of `data`.
-    The kept file is synced; when the sync fails it stays and the error goes on."""
+    where the volume can clone (no free space needed, and writes up to the clone are in it). Round 23: when the clone
+    fails for any reason, or cannot be synced, `data` goes into the reserve made before the unlink, renamed first to
+    made-kept-<hex>.txt, so a failed write or sync leaves the file there rather than deleting it; the error goes on."""
+    failure = None
     keep = _keep_name(folder)
     try:
         _clone_fd(fd, folder, keep.name)
     except OSError as error:
-        if error.errno != errno.ENOTSUP:
-            raise
-        tmp = _stage_file(folder, "made-kept", data)
+        failure = error
+    else:
         try:
-            _link_or_move(tmp, keep)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return
-    kept = os.open(keep, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            kept = os.open(keep, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                os.fsync(kept)
+            finally:
+                os.close(kept)
+            return False
+        except OSError as error:
+            failure = error
+    keep = _keep_name(folder)
+    os.rename(reserve, keep)
+    out = os.open(keep, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
-        os.fsync(kept)
+        view, offset = memoryview(data), 0
+        while offset < len(view):
+            count = os.pwrite(out, view[offset:], offset)
+            if count <= 0:
+                raise OSError(errno.EIO, "nothing written")
+            offset += count
+        os.ftruncate(out, len(data))
+        os.fsync(out)
     finally:
-        os.close(kept)
+        os.close(out)
+    if failure is not None and failure.errno != errno.ENOTSUP:
+        raise failure
+    return True
 
 
 def _read_fd(fd):
@@ -430,23 +480,38 @@ def _read_fd(fd):
     return b"".join(chunks)
 
 
-def _retire_aside(folder, aside, expected):
-    """Drop Tandem's own moved-aside made.txt. #198 review round 20: bytes an editor wrote meanwhile through a handle it
-    already held are kept. Round 21: the file is read through an open handle while it still has its name; changed
-    bytes keep the file itself, renamed to made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Only bytes
-    still Tandem's are unlinked, and the handle is read once more after that: a write that lands in that instant is
-    kept as made-kept-<hex>.txt, round 22: a clone of the unlinked file through the handle still open (APFS: no free
-    space needed), a copy only where the volume cannot clone. (Writes after this last read go to a file no longer in the folder, as for any file
-    deleted while another program has it open.)"""
+def _retire_aside(folder, aside, ours):
+    """Drop a moved-aside made.txt that holds only Tandem's own bytes: `ours` is their SHA-256, or a test that, given
+    the bytes, says whether they are Tandem's.
+    #198 review round 20: bytes an editor wrote meanwhile through a handle it already held are kept. Round 21: the file
+    is read through an open handle while it still has its name; changed bytes keep the file itself, renamed to
+    made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Only bytes still Tandem's are unlinked, and the
+    handle is read once more after that: a write that lands in that instant is kept as made-kept-<hex>.txt, a clone of
+    the unlinked file through the handle still open (APFS: no free space needed). Round 23: where there is no clone, or
+    it fails, the bytes go into a reserve made before the unlink, so they need no new space; when no reserve can be made
+    the file is not unlinked but kept by name. (Writes after this last read go to a file no longer in the folder, as for
+    any file deleted while another program has it open.)"""
+    if isinstance(ours, str):
+        expected = ours
+        ours = lambda got: hashlib.sha256(got).hexdigest() == expected  # noqa: E731
     fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
-        if hashlib.sha256(_read_fd(fd)).hexdigest() != expected:
+        if not ours(_read_fd(fd)):
             os.rename(aside, _keep_name(folder))
             return
-        os.unlink(aside)
-        data = _read_fd(fd)
-        if hashlib.sha256(data).hexdigest() != expected:
-            _keep_unlinked(folder, fd, data)
+        try:
+            reserve = _reserve(folder)
+        except OSError:
+            os.rename(aside, _keep_name(folder))
+            return
+        try:
+            os.unlink(aside)
+            data = _read_fd(fd)
+            if not ours(data) and _keep_unlinked(folder, fd, data, reserve):
+                reserve = None
+        finally:
+            if reserve is not None:
+                reserve.unlink(missing_ok=True)
     finally:
         os.close(fd)
 
@@ -517,6 +582,7 @@ def write_folder(folder, files):
     folder = Path(folder)
     files = dict(files)
     made = files.pop(MADE, None)
+    _drop_reserves(folder)
     order = _recordings(files) + [FILES["project"], FILES["meta"]]
     # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
     # first file is written, so the folder never holds the new recordings beside the old project.json.
