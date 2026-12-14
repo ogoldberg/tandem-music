@@ -148,9 +148,11 @@ export async function unzipFiles(bytes, { maxBytes = MAX_BUNDLE_BYTES } = {}) {
 }
 
 // 16-bit PCM mono WAV. PROV.1: `comment`, when given, is written after the samples as a LIST/INFO ICMT chunk (made.js
-// madeComment), which players and DAWs show as the file's comment; without one the bytes are as before.
+// madeComment), which players and DAWs show as the file's comment; without one the bytes are as before. ICMT text ends
+// at its first NUL, so a NUL inside the comment (a band style holding one, say) is left out: the credits after it stay.
 export function encodeWav(samples, sampleRate, { comment = null } = {}) {
-  const text = comment ? new TextEncoder().encode(comment) : null;
+  const clean = comment ? String(comment).replace(/\0/g, "") : "";
+  const text = clean ? new TextEncoder().encode(clean) : null;
   const icmt = text ? text.length + 1 : 0, info = text ? 4 + 8 + icmt + (icmt & 1) : 0, list = text ? 8 + info : 0;
   const pcm = 44 + samples.length * 2, pad = pcm & 1 && text ? 1 : 0;
   const out = new Uint8Array(pcm + pad + list), v = new DataView(out.buffer);
@@ -176,6 +178,7 @@ export function encodeWav(samples, sampleRate, { comment = null } = {}) {
 // (optional metadata, unreadable as it is) is dropped; a data chunk that declares more than the file holds keeps the
 // samples there are. A file whose chunks cannot be walked to its samples comes back as it was.
 export function withWavComment(bytes, comment) {
+  comment = comment ? String(comment).replace(/\0/g, "") : "";
   if (!comment || !isWav(bytes)) return bytes;
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
   const enc = new TextEncoder(), chunk = (id, data) => {

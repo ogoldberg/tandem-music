@@ -187,6 +187,10 @@ test("a credit or name holding a character XML cannot hold still writes well-for
   assert.doesNotMatch(meta, XML_INVALID);
   assert.doesNotMatch(proj, XML_INVALID);
   assert.match(meta, /lo-fiband/);
+  // round 35: project.xml's own text goes through the same filter: a section named with one keeps the rest of its name.
+  const marked = projectXml({ notes: [{ m: 60, t: 0, d: 1 }], drums: [], bpm: 120, sections: [{ name: "In\u0000tro\uFFFF", from: 0, to: 2 }] }, { audio: {}, rate: 44100 });
+  assert.doesNotMatch(marked, XML_INVALID);
+  assert.deepEqual([...marked.matchAll(/<Marker ([^>]*)\/>/g)].map(([, a]) => attrs(a).name), ["Intro"]);
   assert.doesNotMatch(metadataXml({ title: "a\u0001b￿\uD800c" }), XML_INVALID);
   assert.match(metadataXml({ title: "a\u0001b￿\uD800c" }), /<Title>abc<\/Title>/);
 });

@@ -163,6 +163,19 @@ test("MusicXML and DAWproject carry the same lines; without made they are as bef
   assert.match(new TextDecoder().decode(zip.get(MADE_FILE)), /^Your voice as recorded: Your recording, as you sang it\.$/m);
 });
 
+// #198 review round 35: ICMT text ends at its first NUL, so a NUL in a band style would hide every credit after it.
+test("a NUL inside a WAV's credits is left out, so the credits after it stay", () => {
+  const project = { band: { style: "lo-fi\u0000band", follows: "melody" }, voice2_sung: { made: ["ai"] } };
+  const comment = madeComment(project, { recordings: ["band", "voice2_sung"], heard: true });
+  assert.match(comment, /\u0000/, "the credit text itself still holds the style as typed");
+  for (const bytes of [encodeWav(Float32Array.of(0.25), 44100, { comment }), withWavComment(encodeWav(Float32Array.of(0.25), 44100), comment)]) {
+    const read = wavComment(bytes);
+    assert.doesNotMatch(read, /\u0000/);
+    assert.match(read, /lo-fiband/);
+    assert.match(read, /Written by the AI chat/);
+  }
+});
+
 test("a WAV whose LIST chunk is cut short has no comment and never throws (#198 review round 29)", () => {
   const plain = encodeWav(Float32Array.of(0.25), 44100);
   const riff = (bytes) => { const out = Uint8Array.from(bytes); new DataView(out.buffer).setUint32(4, out.length - 8, true); return out; };
