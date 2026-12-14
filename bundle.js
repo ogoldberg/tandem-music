@@ -170,17 +170,57 @@ export function encodeWav(samples, sampleRate, { comment = null } = {}) {
 
 // PROV.1: a WAV made elsewhere (a Demucs stem, a polished or tuned voice) with `comment` added as a LIST/INFO ICMT
 // chunk after its own chunks; the audio is not decoded or written again. Bytes that are not a WAV, or no comment,
-// come back as they were.
+// come back as they were. #198 review round 31: the file is rebuilt chunk by chunk, so the comment always starts at a
+// chunk boundary a RIFF reader reaches: an ICMT the file already has is taken out of its INFO list (its text kept
+// after the credit), so the credit is the first comment; a chunk after the samples that runs past the end of the file
+// (optional metadata, unreadable as it is) is dropped; a data chunk that declares more than the file holds keeps the
+// samples there are. A file whose chunks cannot be walked to its samples comes back as it was.
 export function withWavComment(bytes, comment) {
   if (!comment || !isWav(bytes)) return bytes;
-  const text = new TextEncoder().encode(comment), icmt = text.length + 1, info = 4 + 8 + icmt + (icmt & 1);
-  const pad = bytes.length & 1, out = new Uint8Array(bytes.length + pad + 8 + info), v = new DataView(out.buffer);
-  const tag = (o, s) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
-  out.set(bytes);
-  const at = bytes.length + pad;
-  tag(at, "LIST"); v.setUint32(at + 4, info, true); tag(at + 8, "INFO");
-  tag(at + 12, "ICMT"); v.setUint32(at + 16, icmt, true); out.set(text, at + 20);
-  v.setUint32(4, out.length - 8, true);
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
+  const enc = new TextEncoder(), chunk = (id, data) => {
+    const out = new Uint8Array(8 + data.length + (data.length & 1));
+    for (let i = 0; i < 4; i++) out[i] = id.charCodeAt(i);
+    new DataView(out.buffer).setUint32(4, data.length, true); out.set(data, 8);
+    return out;
+  };
+  const parts = [], earlier = [];
+  let samples = false;
+  for (let o = 12; o + 8 <= bytes.length;) {
+    const id = str(o, 4), size = v.getUint32(o + 4, true), end = o + 8 + size;
+    if (end > bytes.length) {
+      if (id === "data") { parts.push(chunk("data", bytes.subarray(o + 8))); samples = true; }
+      break;
+    }
+    if (id === "data") samples = true;
+    const data = bytes.subarray(o + 8, end);
+    if (id === "LIST" && size >= 4 && str(o + 8, 4) === "INFO") {
+      const subs = [];
+      let ok = true;
+      for (let p = o + 12; p + 8 <= end;) {
+        const sub = str(p, 4), n = v.getUint32(p + 4, true);
+        if (p + 8 + n > end) { ok = false; break; }
+        if (sub === "ICMT") earlier.push(new TextDecoder().decode(bytes.subarray(p + 8, p + 8 + n)).replace(/\0+$/, ""));
+        else subs.push(chunk(sub, bytes.subarray(p + 8, p + 8 + n)));
+        p += 8 + n + (n & 1);
+      }
+      if (ok && subs.length) parts.push(chunk("LIST", concat([enc.encode("INFO"), ...subs])));
+    } else parts.push(chunk(id, data));
+    o = end + (size & 1);
+  }
+  if (!samples) return bytes;
+  const kept = earlier.filter(t => t && t !== comment && !comment.includes(t));
+  const text = enc.encode([comment, ...kept].join("\n\n") + "\0");
+  parts.push(chunk("LIST", concat([enc.encode("INFO"), chunk("ICMT", text)])));
+  const out = concat([bytes.subarray(0, 12), ...parts]);
+  new DataView(out.buffer).setUint32(4, out.length - 8, true);
+  return out;
+}
+
+function concat(list) {
+  const out = new Uint8Array(list.reduce((n, b) => n + b.length, 0));
+  let at = 0;
+  for (const b of list) { out.set(b, at); at += b.length; }
   return out;
 }
 

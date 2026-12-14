@@ -279,6 +279,58 @@ test("withWavComment adds the comment to a WAV made elsewhere and leaves its aud
   assert.equal(withWavComment(plain, null), plain);
 });
 
+test("#198 review round 31: Download music's credit is the first comment a RIFF reader finds, whatever metadata the WAV had", async () => {
+  const pcm = encodeWav(Float32Array.from({ length: 100 }, (_, i) => Math.sin(i) * 0.4), 8000);
+  const riff = (bytes) => { const out = Uint8Array.from(bytes); new DataView(out.buffer).setUint32(4, out.length - 8, true); return out; };
+  const join = (...parts) => riff(parts.reduce((a, b) => Uint8Array.from([...a, ...b])));
+  const hex = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
+  const samples = (wav) => { const v = new DataView(wav.buffer, wav.byteOffset); for (let o = 12; o + 8 <= wav.length;) {
+    const id = String.fromCharCode(...wav.subarray(o, o + 4)), n = v.getUint32(o + 4, true);
+    if (id === "data") return [...wav.subarray(o + 8, Math.min(wav.length, o + 8 + n))]; o += 8 + n + (n & 1); } return null; };
+  // Every chunk of the result lies inside the file, and the RIFF size covers them.
+  const walks = (wav) => { const v = new DataView(wav.buffer, wav.byteOffset); let o = 12;
+    while (o + 8 <= wav.length) { const n = v.getUint32(o + 4, true); if (o + 8 + n > wav.length) return false; o += 8 + n + (n & 1); }
+    return o === wav.length && v.getUint32(4, true) === wav.length - 8; };
+  const credit = downloadComment("accompaniment");
+  const someone = encodeWav(Float32Array.from({ length: 100 }, (_, i) => Math.sin(i) * 0.4), 8000, { comment: "Mastered by Sam" });
+  // An INFO list with a title (INAM "Song!") and a comment of its own (ICMT "ABC").
+  const titled = join(pcm, hex("4c4953541e000000494e464f" + "494e414d06000000536f6e672100" + "49434d540400000041424300"));
+  const cases = [
+    ["an ICMT of its own", someone, `${credit}\n\nMastered by Sam`],
+    ["an INFO list that declares more than it holds", join(pcm, hex("4c49535410000000494e464f")), credit],
+    ["a chunk after the samples cut off", join(pcm, hex("6a756e6b20000000")), credit],
+    ["no metadata", pcm, credit]];
+  for (const [what, wav, comment] of cases) {
+    let got = null;
+    const { els, $ } = controls();
+    studio(["async function downloadMade(", "$('downloadband').onclick"], {
+      $, accompaniment: new Blob([wav], { type: "audio/wav" }), vocal: null, downloadComment, withWavComment, wavComment, recordingMadeFrom,
+      download: (blob, name) => { got = { blob, name }; }, fileFor: k => k + ".wav" });
+    await els.downloadband.onclick();
+    const out = new Uint8Array(await got.blob.arrayBuffer());
+    assert.equal(wavComment(out), comment, what);
+    assert.ok(walks(out), `${what}: every chunk is inside the file`);
+    assert.deepEqual(samples(out), samples(wav), `${what}: the samples are as they were`);
+  }
+  // A data chunk that declares more than the file holds keeps the samples there are; other INFO entries stay.
+  const long = Uint8Array.from(pcm); new DataView(long.buffer).setUint32(40, 1 << 20, true);
+  const out = withWavComment(long, credit);
+  assert.equal(wavComment(out), credit);
+  assert.ok(walks(out));
+  assert.deepEqual(samples(out), samples(pcm));
+  const kept = withWavComment(titled, credit);
+  assert.equal(wavComment(kept), `${credit}\n\nABC`, "the credit first, the file's own comment kept after it");
+  assert.match(String.fromCharCode(...kept), /INAM\x06\0\0\0Song!/, "the WAV's title is kept");
+});
+
+test("#198 review round 31: Save song's made.txt credits every kept take it holds", () => {
+  const takes = { list: [{ id: "one", name: "Take 1", seconds: 1 }, { id: "two", name: "Take 2", seconds: 1 }], comp: [{ take: "two", from: 0, to: 1 }] };
+  const text = madeText({ notes: [], drums: [], takes }, { recordings: ["original", "take-one", "take-two"] });
+  assert.match(text, /^Take 1: Your recording, as you sang it\.$/m);
+  assert.match(text, /^Take 2: Your recording, as you sang it\.$/m);
+  assert.doesNotMatch(madeText({ notes: [], drums: [], takes }, { recordings: ["original", "take-two"] }), /Take 1/, "only the takes the file holds");
+});
+
 test("a person's edit of a part's own notes keeps who wrote them, even when every note moves", () => {
   const ai = song({ notes: [N(60, 0), N(64, 1)], made: { notes: ["ai"] } });
   const octave = { ...ai, notes: [N(72, 0), N(76, 1)] };

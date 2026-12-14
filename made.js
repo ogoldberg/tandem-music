@@ -174,7 +174,7 @@ function voiceMade(from, separated) {
 
 // Every part and recording the export holds, each {name, made}: the note parts that have notes, then the recordings
 // named in `recordings` (the stem names the export holds: "voice" with `voiceFrom` naming the recording it is,
-// "original", "polished", "tuned", "vocal", "accompaniment", "band", "timbre", "voice2_sung", and "layer-<id>").
+// "original", "polished", "tuned", "vocal", "accompaniment", "band", "timbre", "voice2_sung", "layer-<id>" and "take-<id>").
 // With `heard`, a note part is listed only when `recordings` holds its stem (melody, harmony, voice2, drums), as a mix
 // or stems export holds only the parts the mixer lets through; without it every note part with notes is.
 const STEM_OF = { notes: "melody", harmony: "harmony", voice2: "voice2", drums: "drums" };
@@ -208,6 +208,10 @@ export function madeEntries(project, { recordings = [], voiceFrom = "original", 
   }
   for (const l of Array.isArray(project?.layers) ? project.layers : []) {
     if (has.has(`layer-${l.id}`)) out.push({ name: l.name, made: "Your recording." });
+  }
+  // #198 review round 31: every kept take (TAKE.1, `take-<id>`) the export holds is a recording of its own.
+  for (const t of Array.isArray(project?.takes?.list) ? project.takes.list : []) {
+    if (has.has(`take-${t.id}`)) out.push({ name: t.name, made: "Your recording, as you sang it." });
   }
   return out;
 }
