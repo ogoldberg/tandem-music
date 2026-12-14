@@ -981,9 +981,10 @@ async function renderParts(p,minFrames=0,{voice=true}={}){const take=voice?bestT
 // #198 review round 15: a polished or tuned voice keeps what it was made from in its own WAV (made.js recordingComment,
 // written by Polish and Tune); one made before Tandem kept it is read by the rule kept until then (recordingMadeFrom):
 // made from the separated vocal when one was there with it (`hadVocal`, taken when the export or download starts).
-async function madeFromVocal(blob,hadVocal){return recordingMadeFrom(wavComment(new Uint8Array(await blob.arrayBuffer())))??hadVocal}
+// #198 review round 33: only the recording's own slot's comment counts (a polished voice's comment on the tuned one is none).
+async function madeFromVocal(blob,hadVocal,slot){return recordingMadeFrom(wavComment(new Uint8Array(await blob.arrayBuffer())),slot)??hadVocal}
 // The polished and tuned voice as they are now, taken at once, and whether each was made from the separated vocal.
-function madeFromNow(){const pl=polished,tu=tuned,v=!!vocal;return (async()=>({polished:pl?await madeFromVocal(pl,v):null,tuned:tu?await madeFromVocal(tu,v):null}))()}
+function madeFromNow(){const pl=polished,tu=tuned,v=!!vocal;return (async()=>({polished:pl?await madeFromVocal(pl,v,'polished'):null,tuned:tu?await madeFromVocal(tu,v,'tuned'):null}))()}
 // A recording that already says what made it is downloaded as it is; an older one gets the comment its rule gives.
 async function downloadMade(blob,slot){const hadVocal=!!vocal,bytes=new Uint8Array(await blob.arrayBuffer()),comment=recordingMadeFrom(wavComment(bytes),slot)===null?downloadComment(slot,{separated:hadVocal}):null;download(comment?new Blob([withWavComment(bytes,comment)],{type:'audio/wav'}):blob,fileFor(slot==='accompaniment'?'music':slot))}
 // A new polished or tuned voice as a WAV that says what it was made from.
@@ -1524,7 +1525,7 @@ if(launch){$('savefolder').hidden=$('openfolder').hidden=false}
 const projectSnapshot=()=>({name:projectName,project:JSON.parse(JSON.stringify(projectFromState(state))),blobs:currentAudio()});
 async function projectFile(snap=projectSnapshot()){const recs={};
   for(const s of Object.keys(snap.blobs))if(snap.blobs[s])recs[s]=await toWav(snap.blobs[s],b=>context().decodeAudioData(b));
-  return writeBundle({name:snap.name,savedAt:Date.now(),project:snap.project,recordings:recs,made:madeText(snap.project,{recordings:Object.keys(recs),madeFrom:Object.fromEntries(['polished','tuned'].map(s=>[s,recs[s]?recordingMadeFrom(wavComment(recs[s]))??!!recs.vocal:null]))})})}
+  return writeBundle({name:snap.name,savedAt:Date.now(),project:snap.project,recordings:recs,made:madeText(snap.project,{recordings:Object.keys(recs),madeFrom:Object.fromEntries(['polished','tuned'].map(s=>[s,recs[s]?recordingMadeFrom(wavComment(recs[s]),s)??!!recs.vocal:null]))})})}
 // FIX.6: a recording the device could not keep is downloaded with its project as a Tandem file (Open project reads it).
 // FIX.8: the warning is cleared only if the file still holds the project and every recording as they are when it is ready.
 $('audiorescue').onclick=async()=>{try{status('Preparing the Tandem file…');const snap=projectSnapshot(),file=await projectFile(snap);download(new Blob([file],{type:BUNDLE_TYPE}),bundleFileName(snap.name));
@@ -1724,7 +1725,7 @@ $('gentimbre').onclick=async()=>{
   const stop=()=>{if(cancelTimbre)throw Object.assign(Error('Cancelled.'),{cancelled:true})};
   const wait=async(job,show)=>{timbreJob=job;if(cancelTimbre)folderRequest('/api/desktop/jobs/'+job,{method:'DELETE'}).catch(()=>{});for(;;){const j=await(await folderRequest('/api/desktop/jobs/'+job)).json();if(j.state==='done'){stop();return j}if(j.state==='cancelled')throw Object.assign(Error('Cancelled.'),{cancelled:true});if(j.state==='failed')throw Error(j.error);show(j);await new Promise(r=>setTimeout(r,300))}};
   try{
-    const split=source==='tuned'?await madeFromVocal(voice,hadVocal):hadVocal;
+    const split=source==='tuned'?await madeFromVocal(voice,hadVocal,'tuned'):hadVocal;
     if(epoch!==projectEpoch)throw Error(STALE_TIMBRE);stop();
     const m=(await(await folderRequest('/api/desktop/models')).json()).models.find(x=>x.id===id);stop();
     if(!m)throw Error('this version of Tandem has no '+TIMBRE_INSTRUMENTS[instrument]+' model.');

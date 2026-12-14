@@ -588,3 +588,19 @@ def test_a_voice_polished_from_the_separated_voice_keeps_its_demucs_credit_witho
     daw = zipfile.ZipFile(io.BytesIO(download(page, "#exportdawproject")))
     assert SPLIT_POLISHED in daw.read("made.txt").decode()
     assert "Demucs" in daw.read("metadata.xml").decode()
+
+
+def test_save_song_credits_both_kept_takes(studio, tmp_path):
+    """#198 review round 33: the Save song button itself, with two kept takes, writes both take WAVs and a made.txt
+    line for each (the unit test calls projectFile with a snapshot it makes, so it cannot see the button's handoff)."""
+    from test_studio import import_recording, tone_wav
+    page = studio
+    import_recording(page, tone_wav(tmp_path / "take-1.wav"))
+    page.set_input_files("#audiofile", str(tone_wav(tmp_path / "take-2.wav", seconds=0.5)))
+    expect(page.locator("#status")).to_contain_text("Recorded Take 2.", timeout=10000)
+    song = zipfile.ZipFile(io.BytesIO(download(page, "#savebundle")))
+    takes = sorted(n for n in song.namelist() if n.startswith("take-") and n.endswith(".wav"))
+    assert len(takes) == 2, song.namelist()
+    made_txt = song.read("made.txt").decode()
+    assert re.search(r"^Take 1: Your recording, as you sang it\.$", made_txt, re.M), made_txt
+    assert re.search(r"^Take 2: Your recording, as you sang it\.$", made_txt, re.M), made_txt

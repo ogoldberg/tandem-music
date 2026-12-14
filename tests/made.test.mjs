@@ -349,6 +349,26 @@ test("#198 review round 31: Save song's made.txt credits every kept take it hold
   assert.match(made, /^Take 2: Your recording, as you sang it\.$/m, "Save song credits the second kept take");
 });
 
+test("#198 review round 33: a recording's credit counts only in its own slot, in Save song and in the mix", async () => {
+  // A Tandem file whose tuned.wav carries a polished voice's comment (made without the separated vocal), beside a vocal.wav.
+  const at = PAGE.findIndex(l => l.startsWith("async function projectFile("));
+  let end = at + 1;
+  while (end < PAGE.length && PAGE[end].startsWith("  ")) end++;
+  const projectFile = new Function("toWav", "context", "writeBundle", "madeText", "recordingMadeFrom", "wavComment",
+    `${PAGE.slice(at, end).join("\n")}\nreturn projectFile`)(
+    async blob => new Uint8Array(await blob.arrayBuffer()), () => ({}), writeBundle, madeText, recordingMadeFrom, wavComment);
+  const wav = comment => new Blob([encodeWav(Float32Array.of(0.25), 44100, { comment })], { type: "audio/wav" });
+  const files = await unzipFiles(await projectFile({ name: "Slots", project: { notes: [], drums: [] },
+    blobs: { original: wav(), vocal: wav(), tuned: wav(recordingComment("polished")) } }));
+  const line = new TextDecoder().decode(files.get("made.txt")).split("\n").find(x => x.startsWith("Your voice, pitch-corrected:"));
+  assert.match(line ?? "", /Demucs/, "Save song reads the tuned voice by the separated-vocal rule, not the polished comment");
+  // The mix (Export WAV, Share the song, Export DAWproject, Play my voice on it) reads it the same way.
+  const { madeFromNow } = studio(["async function madeFromVocal(", "function madeFromNow("], {
+    polished: wav(recordingComment("tuned")), tuned: wav(recordingComment("polished")), vocal: wav(), recordingMadeFrom, wavComment },
+    "return {madeFromNow}");
+  assert.deepEqual(await madeFromNow(), { polished: true, tuned: true }, "each voice's comment for the other slot is none for it");
+});
+
 test("#198 review round 32: Download music credits Demucs whatever comment the music carries, and an old comment's bytes stay", async () => {
   const polished = encodeWav(Float32Array.of(0.25), 44100, { comment: recordingComment("polished") });
   let got = null;
