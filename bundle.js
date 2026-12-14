@@ -200,7 +200,14 @@ export function withWavComment(bytes, comment) {
       for (let p = o + 12; p + 8 <= end;) {
         const sub = str(p, 4), n = v.getUint32(p + 4, true);
         if (p + 8 + n > end) { ok = false; break; }
-        if (sub === "ICMT") earlier.push(new TextDecoder().decode(bytes.subarray(p + 8, p + 8 + n)).replace(/\0+$/, ""));
+        if (sub === "ICMT") {
+          // #198 review round 32: the old comment's bytes are kept as they are (its encoding is not known); they are
+          // decoded only to tell whether the credit already says it.
+          let raw = bytes.subarray(p + 8, p + 8 + n), len = raw.length;
+          while (len && raw[len - 1] === 0) len--;
+          raw = raw.subarray(0, len);
+          earlier.push({ raw, text: new TextDecoder().decode(raw) });
+        }
         else subs.push(chunk(sub, bytes.subarray(p + 8, p + 8 + n)));
         p += 8 + n + (n & 1);
       }
@@ -209,8 +216,9 @@ export function withWavComment(bytes, comment) {
     o = end + (size & 1);
   }
   if (!samples) return bytes;
-  const kept = earlier.filter(t => t && t !== comment && !comment.includes(t));
-  const text = enc.encode([comment, ...kept].join("\n\n") + "\0");
+  const kept = earlier.filter(({ raw, text }) => raw.length && text !== comment && !comment.includes(text));
+  const gap = enc.encode("\n\n");
+  const text = concat([enc.encode(comment), ...kept.flatMap(({ raw }) => [gap, raw]), Uint8Array.of(0)]);
   parts.push(chunk("LIST", concat([enc.encode("INFO"), chunk("ICMT", text)])));
   const out = concat([bytes.subarray(0, 12), ...parts]);
   new DataView(out.buffer).setUint32(4, out.length - 8, true);

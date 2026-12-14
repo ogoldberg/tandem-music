@@ -260,11 +260,13 @@ export function recordingComment(slot, { separated = false } = {}) {
 // Whether a polished or tuned voice was made from Demucs' separated vocal, read from the comment recordingComment
 // wrote into it; null for a recording with no such comment (made before Tandem kept it), which the studio then reads
 // by the rule Tandem kept until then: separating, or going back to the full recording, dropped the polished and tuned
-// voice, so one beside a separated vocal was made from it and one without was not.
-export function recordingMadeFrom(comment) {
+// voice, so one beside a separated vocal was made from it and one without was not. #198 review round 32: given a
+// slot, only that slot's own comment is read (a polished voice's comment on the music, say, is none for it).
+export function recordingMadeFrom(comment, slot) {
   if (typeof comment !== "string" || !comment.startsWith(HEADING)) return null;
   const entry = comment.slice(HEADING.length).trim();
-  if (!Object.values(DOWNLOAD_NAMES).some(n => entry.startsWith(`${n}: `))) return null;
+  const names = slot === undefined ? Object.values(DOWNLOAD_NAMES) : DOWNLOAD_NAMES[slot] ? [DOWNLOAD_NAMES[slot]] : [];
+  if (!names.some(n => entry.startsWith(`${n}: `))) return null;
   return entry.includes(SEPARATED);
 }
 

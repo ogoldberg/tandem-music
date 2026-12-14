@@ -985,7 +985,7 @@ async function madeFromVocal(blob,hadVocal){return recordingMadeFrom(wavComment(
 // The polished and tuned voice as they are now, taken at once, and whether each was made from the separated vocal.
 function madeFromNow(){const pl=polished,tu=tuned,v=!!vocal;return (async()=>({polished:pl?await madeFromVocal(pl,v):null,tuned:tu?await madeFromVocal(tu,v):null}))()}
 // A recording that already says what made it is downloaded as it is; an older one gets the comment its rule gives.
-async function downloadMade(blob,slot){const hadVocal=!!vocal,bytes=new Uint8Array(await blob.arrayBuffer()),comment=recordingMadeFrom(wavComment(bytes))===null?downloadComment(slot,{separated:hadVocal}):null;download(comment?new Blob([withWavComment(bytes,comment)],{type:'audio/wav'}):blob,fileFor(slot==='accompaniment'?'music':slot))}
+async function downloadMade(blob,slot){const hadVocal=!!vocal,bytes=new Uint8Array(await blob.arrayBuffer()),comment=recordingMadeFrom(wavComment(bytes),slot)===null?downloadComment(slot,{separated:hadVocal}):null;download(comment?new Blob([withWavComment(bytes,comment)],{type:'audio/wav'}):blob,fileFor(slot==='accompaniment'?'music':slot))}
 // A new polished or tuned voice as a WAV that says what it was made from.
 const madeWav=(slot,samples,rate,separated)=>new Blob([encodeWav(samples,rate,{comment:recordingComment(slot,{separated})})],{type:'audio/wav'});
 // The voice the export renders (bestTake()) and whether the take was separated, read when the export starts with the take

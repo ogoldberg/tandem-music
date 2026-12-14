@@ -10,7 +10,7 @@ import {
 import { midiFile, stemsZip, levelExport, levelLine, STEM_RATE } from "../daw.js";
 import { musicXml } from "../notation.js";
 import { projectXml, dawProject } from "../dawproject.js";
-import { encodeWav, wavComment, withWavComment, unzipFiles } from "../bundle.js";
+import { encodeWav, wavComment, withWavComment, unzipFiles, writeBundle } from "../bundle.js";
 import { projectFromState } from "../versions.js";
 import { proposeShapes } from "../shape.js";
 import { harmonyFingerprint, harmonyTargets, keepSpans, HARMONY_LOWEST, HARMONY_HIGHEST } from "../tuning.js";
@@ -323,12 +323,50 @@ test("#198 review round 31: Download music's credit is the first comment a RIFF 
   assert.match(String.fromCharCode(...kept), /INAM\x06\0\0\0Song!/, "the WAV's title is kept");
 });
 
-test("#198 review round 31: Save song's made.txt credits every kept take it holds", () => {
+test("#198 review round 31: Save song's made.txt credits every kept take it holds", async () => {
   const takes = { list: [{ id: "one", name: "Take 1", seconds: 1 }, { id: "two", name: "Take 2", seconds: 1 }], comp: [{ take: "two", from: 0, to: 1 }] };
   const text = madeText({ notes: [], drums: [], takes }, { recordings: ["original", "take-one", "take-two"] });
   assert.match(text, /^Take 1: Your recording, as you sang it\.$/m);
   assert.match(text, /^Take 2: Your recording, as you sang it\.$/m);
   assert.doesNotMatch(madeText({ notes: [], drums: [], takes }, { recordings: ["original", "take-two"] }), /Take 1/, "only the takes the file holds");
+  // #198 review round 32: the studio's own Save song (projectFile) writes a Tandem file whose made.txt credits both
+  // kept takes beside their WAVs.
+  const at = PAGE.findIndex(l => l.startsWith("async function projectFile("));
+  assert.ok(at >= 0, "index.html has projectFile");
+  let end = at + 1;
+  while (end < PAGE.length && PAGE[end].startsWith("  ")) end++;
+  const projectFile = new Function("toWav", "context", "writeBundle", "madeText", "recordingMadeFrom", "wavComment",
+    `${PAGE.slice(at, end).join("\n")}\nreturn projectFile`)(
+    async blob => new Uint8Array(await blob.arrayBuffer()), () => ({}), writeBundle, madeText, recordingMadeFrom, wavComment);
+  const wav = () => new Blob([encodeWav(Float32Array.of(0.25, -0.25), 8000)], { type: "audio/wav" });
+  const file = await projectFile({ name: "Two takes", project: { notes: [], drums: [], takes },
+    blobs: { original: wav(), "take-one": wav(), "take-two": wav() } });
+  const files = await unzipFiles(file);
+  const names = [...files.keys()];
+  assert.ok(names.includes("take-one.wav") && names.includes("take-two.wav"), `both takes are in the file: ${names}`);
+  const made = new TextDecoder().decode(files.get("made.txt"));
+  assert.match(made, /^Take 1: Your recording, as you sang it\.$/m, "Save song credits the first kept take");
+  assert.match(made, /^Take 2: Your recording, as you sang it\.$/m, "Save song credits the second kept take");
+});
+
+test("#198 review round 32: Download music credits Demucs whatever comment the music carries, and an old comment's bytes stay", async () => {
+  const polished = encodeWav(Float32Array.of(0.25), 44100, { comment: recordingComment("polished") });
+  let got = null;
+  const { els, $ } = controls();
+  studio(["async function downloadMade(", "$('downloadband').onclick"], {
+    $, accompaniment: new Blob([polished], { type: "audio/wav" }), vocal: null, downloadComment, withWavComment, wavComment, recordingMadeFrom,
+    download: blob => { got = blob; }, fileFor: k => k + ".wav" });
+  await els.downloadband.onclick();
+  assert.match(wavComment(new Uint8Array(await got.arrayBuffer())), /The music behind your voice: Separated from your recording by an AI model \(Demucs\)/);
+  assert.equal(recordingMadeFrom(recordingComment("polished"), "accompaniment"), null, "a polished voice's comment says nothing of the music");
+  assert.equal(recordingMadeFrom(recordingComment("polished"), "tuned"), null);
+  assert.equal(recordingMadeFrom(recordingComment("tuned", { separated: true }), "tuned"), true);
+  // An ICMT written in a single-byte encoding ("Caf\xe9") is kept byte for byte after the credit.
+  const pcm = encodeWav(Float32Array.of(0.25), 44100), list = Uint8Array.from(Buffer.from("4c49535412000000494e464f49434d5405000000436166e90000", "hex"));
+  const legacy = new Uint8Array(pcm.length + list.length); legacy.set(pcm); legacy.set(list, pcm.length);
+  new DataView(legacy.buffer).setUint32(4, legacy.length - 8, true);
+  const out = Buffer.from(withWavComment(legacy, "Demucs credit"));
+  assert.ok(out.includes(Buffer.from("Demucs credit\n\nCaf\xe9\0", "latin1")), "the old comment's bytes follow the credit unchanged");
 });
 
 test("a person's edit of a part's own notes keeps who wrote them, even when every note moves", () => {
