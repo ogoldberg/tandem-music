@@ -10,6 +10,7 @@ import io
 import json
 import os
 import socket
+import sys
 import wave
 import zipfile
 from pathlib import Path
@@ -668,21 +669,84 @@ def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):
     assert "made.txt" not in back
 
 
-def test_a_file_at_the_staging_name_is_never_overwritten_or_removed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["made.txt", "original.wav", "project.json", "tandem.json"])
+def test_a_file_at_the_staging_name_is_never_overwritten_or_removed(tmp_path, monkeypatch, name):
     """#198 review round 28: a staging file is created exclusively, so a file already at the name the save picks
-    (an editor's copy) keeps its bytes, and the save passes over the taken name and still finishes."""
+    (an editor's copy) keeps its bytes, and the save passes over the taken name and still finishes. Round 29: each
+    file's staging name is taken on its own, so every file's first pick meets the taken name."""
     folder = tmp_path / "Song"
     folder.mkdir()
     wav = wav_bytes(0.1)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"old\n"})))
-    taken = [folder / f".{name}.01234567.tmp" for name in ("made.txt", "original.wav", "project.json", "tandem.json")]
-    for path in taken:
-        path.write_bytes(b"edited")
-    real, repeats = pj.secrets.token_hex, iter(["01234567"] * 12)
-    monkeypatch.setattr(pj.secrets, "token_hex", lambda size: next(repeats, None) or real(size))
+    taken = folder / f".{name}.01234567.tmp"
+    taken.write_bytes(b"edited")
+    real, picked = pj.secrets.token_hex, []
+
+    def token_hex(size):
+        # The first staging name picked for `name` is the taken one; every other pick is fresh.
+        if sys._getframe(1).f_locals.get("name") == name and not picked:
+            picked.append(name)
+            return "01234567"
+        return real(size)
+
+    monkeypatch.setattr(pj.secrets, "token_hex", token_hex)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(0.2), "made.txt": b"new\n"})))
-    assert [path.read_bytes() for path in taken] == [b"edited"] * 4
+    assert picked == [name]
+    assert taken.read_bytes() == b"edited"
     assert (folder / "made.txt").read_bytes() == b"new\n" and (folder / "original.wav").read_bytes() == wav_bytes(0.2)
+
+
+def test_staged_credits_replaced_by_a_sync_are_never_published(tmp_path, monkeypatch):
+    """#198 review round 29: a file a sync puts at made.txt's staging name is not published as Tandem's credits; the
+    save stops, the synced file stays, made.txt keeps Tandem's old credits, and the next save writes the new ones."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"old credits"})))
+    stage = pj._stage_file
+
+    def replace_staged(where, name, data):
+        staged = stage(where, name, data)
+        if name == "made.txt":
+            (folder / "sync.tmp").write_bytes(b"synced copy")
+            (folder / "sync.tmp").replace(staged)
+        return staged
+
+    monkeypatch.setattr(pj, "_stage_file", replace_staged)
+    new = pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"new credits"}))
+    with pytest.raises(pj.ProjectError, match="changed by another app"):
+        pj.write_folder(folder, new)
+    monkeypatch.setattr(pj, "_stage_file", stage)
+    assert (folder / "made.txt").read_bytes() == b"old credits"
+    assert [f.read_bytes() for f in folder.glob(".made.txt.*.tmp")] == [b"synced copy"]
+    pj.write_folder(folder, new)
+    assert (folder / "made.txt").read_bytes() == b"new credits"
+
+
+def test_staged_credits_replaced_as_they_are_published_stay_and_are_not_tandems(tmp_path, monkeypatch):
+    """#198 review round 29: a file put at the staging name just before it is linked in is published by the link, but
+    the save stops and tandem.json never records it as Tandem's, so it is never replaced by a later save."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"old credits"})))
+    link = pj._link_or_move
+
+    def replace_then_link(source, target, keep_inode=False):
+        if Path(target).name == "made.txt" and Path(source).name.startswith(".made.txt.") and str(source).endswith(".tmp"):
+            (folder / "sync.tmp").write_bytes(b"synced copy")
+            (folder / "sync.tmp").replace(source)
+        return link(source, target, keep_inode)
+
+    monkeypatch.setattr(pj, "_link_or_move", replace_then_link)
+    new = pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"new credits"}))
+    with pytest.raises(pj.ProjectError, match="changed by another app"):
+        pj.write_folder(folder, new)
+    monkeypatch.setattr(pj, "_link_or_move", link)
+    assert (folder / "made.txt").read_bytes() == b"synced copy"
+    with pytest.raises(pj.ProjectError, match="not written by Tandem"):
+        pj.write_folder(folder, new)
+    assert (folder / "made.txt").read_bytes() == b"synced copy"
 
 
 def test_a_save_stopped_between_made_txt_and_tandem_json_can_be_saved_again(tmp_path, monkeypatch):

@@ -218,41 +218,76 @@ def _made_present(folder):
 
 
 def _new_tmp(folder, name):
-    """Create a temporary file beside `name` that did not exist before: (path, open file).
+    """Create a temporary file beside `name` that did not exist before: (path, open descriptor, read and write).
 
     Round 28: the file is created exclusively, so a file already at the chosen name (an editor's copy, another save's
     staging file) is never truncated or later removed; a taken name is passed over for a fresh one."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     while True:
         tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
         try:
             fd = os.open(tmp, flags, 0o644)
         except FileExistsError:
             continue
-        return tmp, os.fdopen(fd, "wb")
+        return tmp, fd
+
+
+class _Staged(type(Path())):
+    """A staged file's path that keeps the open descriptor of the file Tandem wrote there (`fd`) and the bytes it
+    wrote (`data`). #198 review round 29: whatever a sync or editor puts at the staging name meanwhile is never
+    published as Tandem's, and the staging name is removed only while it still names Tandem's file."""
+
+    fd = None
+    data = None
+
+
+def _staged_is_ours(staged, path=None):
+    """Whether `path` (the staging name when None) names the file Tandem staged, holding exactly the staged bytes."""
+    return _same_file(staged.fd, staged if path is None else path) and _read_fd(staged.fd) == staged.data
+
+
+def _drop_staged(staged):
+    """Remove the staging name only while it still names Tandem's file (a file put there meanwhile stays), and close
+    the descriptor."""
+    try:
+        if _same_file(staged.fd, staged):
+            staged.unlink(missing_ok=True)
+    finally:
+        os.close(staged.fd)
+
+
+def _changed_while_saved(folder, name):
+    return ProjectError(f"{name} in {folder.name} was changed by another app while Tandem saved it; save again.")
 
 
 def _write_file(folder, name, data):
-    """Write one file beside its final name and move it into place."""
+    """Write one file beside its final name and move it into place. #198 review round 29: only while the staging name
+    still holds the file Tandem wrote; a file put there meanwhile stops the save and is left as it is."""
     tmp = _stage_file(folder, name, data)
     try:
+        if not _same_file(tmp.fd, tmp):
+            raise _changed_while_saved(folder, name)
         os.replace(tmp, folder / name)
+        if not _same_file(tmp.fd, folder / name):
+            raise _changed_while_saved(folder, name)
     finally:
-        tmp.unlink(missing_ok=True)
+        _drop_staged(tmp)
 
 
 def _stage_file(folder, name, data):
-    """Write data beside its final name and sync it; the temporary file's path."""
-    tmp, f = _new_tmp(folder, name)
+    """Write data beside its final name and sync it; the temporary file's path, a `_Staged` holding its descriptor,
+    which `_drop_staged` closes."""
+    tmp, fd = _new_tmp(folder, name)
     try:
-        with f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+        _write_all(fd, data)
+        os.fsync(fd)
     except BaseException:
+        os.close(fd)
         tmp.unlink(missing_ok=True)
         raise
-    return tmp
+    staged = _Staged(tmp)
+    staged.fd, staged.data = fd, bytes(data)
+    return staged
 
 
 def _digest_of(path, folder):
@@ -498,15 +533,24 @@ def _swap_made(folder, expected, data):
                 moved, aside = aside, None
                 _keep_aside(folder, moved)
                 return False
-        changed = True
+        changed, foreign = True, False
         if tmp is not None:
+            if not _staged_is_ours(tmp):
+                # #198 review round 29: the staged credits were replaced or changed (a sync); nothing is published.
+                raise _changed_while_saved(folder, MADE)
             try:
                 _link_or_move(tmp, path)
             except FileExistsError:
                 changed = False
+            else:
+                # Linked or moved, made.txt is Tandem's own file; copied, it holds the staged bytes. Anything else
+                # was put at the staging name in between: it stays as made.txt, and the save stops.
+                foreign = not (_staged_is_ours(tmp, path) or _digest_of(path, folder) == _sha256(tmp.data))
         if aside is not None:
             moved, aside = aside, None
             _retire_aside(folder, moved, expected)
+        if foreign:
+            raise _changed_while_saved(folder, MADE)
         return changed
     except BaseException:
         if aside is not None:
@@ -514,7 +558,11 @@ def _swap_made(folder, expected, data):
         raise
     finally:
         if tmp is not None:
-            tmp.unlink(missing_ok=True)
+            _drop_staged(tmp)
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def _record_pending_made(folder, files, current, digest):

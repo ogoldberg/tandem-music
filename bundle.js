@@ -184,19 +184,23 @@ export function withWavComment(bytes, comment) {
   return out;
 }
 
-// PROV.1: the ICMT comment of a WAV encodeWav wrote with one, else null.
+// PROV.1: the ICMT comment of a WAV encodeWav wrote with one, else null. #198 review round 29: every chunk and
+// subchunk is read only inside the bytes that hold it, so a truncated or overlong LIST (optional metadata a playable
+// WAV may carry) is no comment, never an error.
 export function wavComment(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
   for (let o = 12; o + 8 <= bytes.length;) {
-    const id = str(o, 4), size = v.getUint32(o + 4, true);
-    if (id === "LIST" && str(o + 8, 4) === "INFO") {
-      for (let p = o + 12; p + 8 <= o + 8 + size;) {
+    const id = str(o, 4), size = v.getUint32(o + 4, true), end = o + 8 + size;
+    if (end > bytes.length) return null;
+    if (id === "LIST" && size >= 4 && str(o + 8, 4) === "INFO") {
+      for (let p = o + 12; p + 8 <= end;) {
         const sub = str(p, 4), n = v.getUint32(p + 4, true);
+        if (p + 8 + n > end) return null;
         if (sub === "ICMT") return new TextDecoder().decode(bytes.subarray(p + 8, p + 8 + n)).replace(/\0+$/, "");
         p += 8 + n + (n & 1);
       }
     }
-    o += 8 + size + (size & 1);
+    o = end + (size & 1);
   }
   return null;
 }

@@ -163,6 +163,22 @@ test("MusicXML and DAWproject carry the same lines; without made they are as bef
   assert.match(new TextDecoder().decode(zip.get(MADE_FILE)), /^Your voice as recorded: Your recording, as you sang it\.$/m);
 });
 
+test("a WAV whose LIST chunk is cut short has no comment and never throws (#198 review round 29)", () => {
+  const plain = encodeWav(Float32Array.of(0.25), 44100);
+  const riff = (bytes) => { const out = Uint8Array.from(bytes); new DataView(out.buffer).setUint32(4, out.length - 8, true); return out; };
+  const join = (...parts) => riff(parts.reduce((a, b) => Uint8Array.from([...a, ...b])));
+  const hex = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
+  // An INFO list that declares 128 bytes and ends after its type.
+  assert.equal(wavComment(join(plain, hex("4c49535480000000494e464f"))), null);
+  // A LIST too short to hold its type, an ICMT running past its list, and a chunk running past the file.
+  assert.equal(wavComment(join(plain, hex("4c49535402000000494e"))), null);
+  assert.equal(wavComment(join(plain, hex("4c4953540f000000494e464f49434d54ff00000041424300"))), null);
+  assert.equal(wavComment(join(plain, hex("6a756e6b20000000"))), null);
+  const good = encodeWav(Float32Array.of(0.25), 44100, { comment: "Melody: you." });
+  assert.equal(wavComment(good), "Melody: you.");
+  assert.equal(wavComment(good.subarray(0, good.length - 4)), null, "a comment cut off is no comment");
+});
+
 test("a WAV's ICMT comment: written only when given, read back, and in every WAV of Export stems", async () => {
   const samples = Float32Array.from({ length: 101 }, (_, i) => Math.sin(i) * 0.5);
   const plain = encodeWav(samples, 8000);
