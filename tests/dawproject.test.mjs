@@ -175,3 +175,18 @@ test("GROW.8: sections stored out of order still give the markers in time order"
   assert.deepEqual(markers.map(m => [m.name, Number(m.time)]), [["Verse", 0], ["Chorus &amp; end", 5 * project.bpm / 60]]);
   assert.equal(reversed, await readFile(new URL("./fixtures/dawproject-sections-project.xml", import.meta.url), "utf8"));
 });
+
+// PROV.1 round 34: a band style holding a character XML 1.0 cannot hold (U+0000 here) goes into the export credit;
+// metadata.xml and project.xml leave it out, so both stay well-formed.
+const XML_INVALID = /[^\t\n\r -퟿-�\u{10000}-\u{10FFFF}]/u;
+test("a credit or name holding a character XML cannot hold still writes well-formed XML", async () => {
+  const zip = await dawProject({ project: { notes: [], drums: [], band: { style: "lo-fi\u0000band", follows: "melody" } }, rate: 44100, audio: { band: { samples: Float32Array.of(0.25) } } });
+  const files = await unzipFiles(zip);
+  const meta = new TextDecoder().decode(files.get(DAWPROJECT_FILES.metadata));
+  const proj = new TextDecoder().decode(files.get(DAWPROJECT_FILES.project));
+  assert.doesNotMatch(meta, XML_INVALID);
+  assert.doesNotMatch(proj, XML_INVALID);
+  assert.match(meta, /lo-fiband/);
+  assert.doesNotMatch(metadataXml({ title: "a\u0001b￿\uD800c" }), XML_INVALID);
+  assert.match(metadataXml({ title: "a\u0001b￿\uD800c" }), /<Title>abc<\/Title>/);
+});

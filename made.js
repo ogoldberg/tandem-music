@@ -232,6 +232,12 @@ export function validSungMakers(list) {
 
 export const MADE_FILE = "made.txt";
 
+// PROV.1: text for an XML file (dawproject.js, notation.js): the markup characters escaped, and every character XML 1.0
+// cannot hold (C0 controls but tab, newline and return, lone surrogates, U+FFFE and U+FFFF) left out, so a credit or a
+// name holding one still makes a well-formed file.
+const XML_INVALID = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+export const xmlText = s => String(s).replace(XML_INVALID, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
 // PROV.1: the comment in a WAV's LIST/INFO ICMT chunk (bundle.js encodeWav): the same entries as made.txt, on one
 // line, so a mix or stem passed on alone still says who made each part.
 export function madeComment(project, options = {}) {

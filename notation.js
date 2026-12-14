@@ -11,7 +11,7 @@ import { assignLyrics, sixteenth, GRID } from "./lyrics.js";
 import { readChords } from "./harmony.js";
 import { fromBarLine } from "./bars.js";
 import { levelOf, dynamicsPercent } from "./levels.js";
-import { MADE_PARTS, partMadeLine } from "./made.js";
+import { MADE_PARTS, partMadeLine, xmlText as escape } from "./made.js";
 
 // Divisions per quarter note: the grid is a sixteenth note, and a 4/4 measure is 16 of them.
 export const DIVISIONS = GRID;
@@ -46,7 +46,6 @@ const BASS_CLEF_BELOW = 60;
 const LOWEST = 12;
 
 const finite = x => typeof x === "number" && Number.isFinite(x);
-const escape = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const round2 = x => Math.round(x * 100) / 100;
 
 // MIDI pitch as a written {step, alter, octave}: black keys as sharps, or as flats when the key

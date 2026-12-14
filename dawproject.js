@@ -14,7 +14,7 @@ import { keyLabel } from "./harmony.js";
 import { isLayerKey, layerIdOf, layerKey, layerStemFile } from "./layers.js";
 import { placeKey, placeSamples } from "./placement.js";
 import { velocity } from "./levels.js";
-import { MADE_FILE, madeComment, madeText, partMadeLine } from "./made.js";
+import { MADE_FILE, madeComment, madeText, partMadeLine, xmlText as escape } from "./made.js";
 
 export const DAWPROJECT_FILES = Object.freeze({ project: "project.xml", metadata: "metadata.xml" });
 export const DAWPROJECT_TYPE = "application/zip";
@@ -43,7 +43,6 @@ export const AUDIO_TRACKS = Object.freeze([
 const VOCAL_ORDER = ["tuned", "polished", "vocal", "original"];
 
 const finite = x => typeof x === "number" && Number.isFinite(x);
-const escape = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 // Plain decimals, rounded to a millionth: no exponents, no float noise.
 const num = x => String(Math.round(x * 1e6) / 1e6);
 // TRACK.1: a recorded layer's file is its stem's (layers.js layerStemFile), by its place in the project's list.
