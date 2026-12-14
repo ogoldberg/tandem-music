@@ -604,3 +604,24 @@ def test_save_song_credits_both_kept_takes(studio, tmp_path):
     made_txt = song.read("made.txt").decode()
     assert re.search(r"^Take 1: Your recording, as you sang it\.$", made_txt, re.M), made_txt
     assert re.search(r"^Take 2: Your recording, as you sang it\.$", made_txt, re.M), made_txt
+
+
+def test_export_midi_and_musicxml_say_who_made_each_part_from_the_song_in_the_studio(studio, tmp_path):
+    """#198 review round 37: the browser's Export MIDI and Export MusicXML read the makers from the song the studio holds:
+    the chords and drums Tandem wrote are named in their MIDI tracks' text events and in the score's made- fields, the
+    melody the person made alone is not."""
+    import mido
+    page = studio
+    chord = [{"m": 48, "t": 0, "d": 2}, {"m": 52, "t": 0, "d": 2}, {"m": 55, "t": 0, "d": 2}]
+    open_project(page, tmp_path, {"notes": FOUR, "harmony": chord, "drums": [{"k": "kick", "t": 0}, {"k": "snare", "t": 1}],
+                                  "made": {"notes": ["person"], "harmony": ["tandem"], "drums": ["tandem"]}})
+    show_part(page, "song")
+    mid = mido.MidiFile(file=io.BytesIO(download(page, "#exportmidi")))
+    texts = {t.name: [m.text for m in t if m.type == "text"] for t in mid.tracks}
+    assert texts["Melody"] == [], "the person's own melody carries no maker text"
+    assert texts["Harmony"] == [f"Chords: {TANDEM}."]
+    assert texts["Drums"] == [f"Drums: {TANDEM}."]
+
+    xml = download(page, "#exportmusicxml").decode()
+    fields = dict(re.findall(r'<miscellaneous-field name="(made-[a-z0-9]+)">([^<]*)</miscellaneous-field>', xml))
+    assert fields == {"made-harmony": f"Chords: {TANDEM}."}, "only the chords are named: the melody is the person's, drums are not notation"
