@@ -1134,11 +1134,22 @@ def test_a_replacement_put_in_place_while_the_exclusive_copy_fails_is_kept(tmp_p
     human = b"My edited liner notes"
     other = folder / "editor-save.tmp"
     other.write_bytes(human)
-    fsync, write, copying = pj.os.fsync, pj.os.write, []
+    fsync, write, put_back, copying, restored = pj.os.fsync, pj.os.write, pj._put_back, [], []
 
     def begin_copy(fd, data):
-        copying.append(True)
+        # #198 review round 30: only the exclusive copy's own write into the new visible made.txt starts the fault, not
+        # a staged file's write, so the failure reaches _copy_new's recovery.
+        try:
+            visible = pj.os.fstat(fd).st_ino == (folder / "made.txt").stat().st_ino
+        except FileNotFoundError:
+            visible = False
+        if visible:
+            copying.append(True)
         return write(fd, data)
+
+    def spy_put_back(aside, target):
+        restored.append(target)
+        return put_back(aside, target)
 
     def editor_replaces_then_disk_fills(fd):
         if copying:
@@ -1153,10 +1164,12 @@ def test_a_replacement_put_in_place_while_the_exclusive_copy_fails_is_kept(tmp_p
     monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
     monkeypatch.setattr(pj.os, "write", begin_copy)
     monkeypatch.setattr(pj.os, "fsync", editor_replaces_then_disk_fills)
+    monkeypatch.setattr(pj, "_put_back", spy_put_back)
     with pytest.raises(OSError) as error:
         pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
     monkeypatch.undo()
     assert error.value.errno == errno.ENOSPC
+    assert copying and restored == [folder / "made.txt"], "the fault must reach the exclusive copy's put-back branch"
     credits = [p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
     assert human in credits
 
