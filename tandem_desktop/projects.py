@@ -302,30 +302,43 @@ def _same_file(fd, path):
     return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
 
 
-def _unlink_own(folder, path, fd):
-    """Unlink the file at path only while it is the file open as fd (#198 review round 25): it is first moved to a
-    private name of its own (`.made.txt.<hex>.drop`) and unlinked there only if that is still fd's file; anything else
-    moved (a file put at path meanwhile) goes back to path, and when that fails stays under the private name, never
-    deleted. Whether fd's file was unlinked."""
-    drop = folder / f".{MADE}.{secrets.token_hex(8)}.drop"
-    try:
+def _move_new(path, name):
+    """Move path to a new name that no file has, never replacing one, and return that name; `name()` gives a fresh
+    candidate each call (#198 review round 27: a short random suffix can repeat, and a hidden name an earlier save left,
+    such as a late edit under `.made.txt.<hex>.aside`, must never be overwritten). A move without replace where the
+    system has one; else the candidate is reserved first as a new empty file created with O_EXCL, and the move replaces
+    only that reservation. A candidate taken is skipped for the next one. FileNotFoundError when path is gone."""
+    while True:
+        target = name()
         try:
-            _rename_noreplace(path, drop)
+            _rename_noreplace(path, target)
+            return target
+        except FileExistsError:
+            continue
         except OSError as error:
             if error.errno != errno.ENOTSUP:
                 raise
-            os.rename(path, drop)
-    except FileNotFoundError:
-        return False
-    if _same_file(fd, drop):
-        os.unlink(drop)
-        return True
-    try:
-        if _link_or_move(drop, path, keep_inode=True):
-            os.unlink(drop)
-    except OSError:
-        pass
-    return False
+        if not os.path.lexists(path):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            continue
+        try:
+            try:
+                os.rename(path, target)
+            except BaseException:
+                if _same_file(fd, target) and os.fstat(fd).st_size == 0:
+                    os.unlink(target)
+                raise
+        finally:
+            os.close(fd)
+        return target
+
+
+def _hidden(folder, kind, size=4):
+    """A candidate hidden name `.made.txt.<hex>.<kind>` in the folder, for `_move_new`."""
+    return lambda: Path(folder) / f".{MADE}.{secrets.token_hex(size)}.{kind}"
 
 
 def _copy_new(source, target):
@@ -345,9 +358,8 @@ def _copy_new(source, target):
         _write_all(fd, data, progress)
         os.fsync(fd)
     except BaseException:
-        aside = target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade")
         try:
-            os.rename(target, aside)
+            aside = _move_new(target, lambda: target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade"))
         except OSError:
             aside = None
         try:
@@ -387,12 +399,10 @@ def _link_or_move(source, target, keep_inode=False):
     return True
 
 
-def _keep_name(folder):
-    """A free made-kept-<hex>.txt name in the folder."""
-    while True:
-        path = folder / f"made-kept-{secrets.token_hex(4)}.txt"
-        if not (path.exists() or path.is_symlink()):
-            return path
+def _keep(folder, path):
+    """Keep the file at path as a new made-kept-<hex>.txt in the folder (#198 review round 27: moved without replacing
+    any file, so a kept edit is never overwritten by the next)."""
+    return _move_new(path, lambda: Path(folder) / f"made-kept-{secrets.token_hex(4)}.txt")
 
 
 def _put_back(aside, target):
@@ -401,7 +411,7 @@ def _put_back(aside, target):
     try:
         linked = _link_or_move(aside, target, keep_inode=True)
     except OSError:
-        os.rename(aside, _keep_name(Path(target).parent))
+        _keep(Path(target).parent, aside)
         return
     if linked:
         aside.unlink(missing_ok=True)
@@ -425,31 +435,30 @@ def _retire_aside(folder, aside, ours):
     the bytes, says whether they are Tandem's.
     #198 review round 20: bytes an editor wrote meanwhile through a handle it already held are kept. Round 21: the file
     is read through an open handle while it still has its name; changed bytes keep the file itself, renamed to
-    made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Round 24: before its visible name goes, the file gets
-    a hidden hard-linked name (`.made.txt.<hex>.hold`), and it is read again through the handle once the other name is
-    gone: a change seen there keeps the held file itself as made-kept-<hex>.txt, every byte, with no copy. Round 26:
+    made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Round 24: the file gets a hidden name
+    (`.made.txt.<hex>.hold`), and it is read again through the handle once it has it: a change seen there keeps the held
+    file itself as made-kept-<hex>.txt, every byte, with no copy. Round 26:
     the hold, the file's last name, is never unlinked, on any volume: an editor that still holds the file open writes
     into a file that is still in the folder, so no edit is lost however late it lands, however large, and however full
     the disk (no clone, reserve or copy is needed to recover it). Tandem's old credits stay under the hidden `.hold`
     name, one such small file for each save that changed the credits (a save whose credits are unchanged moves
-    nothing). On a volume without hard links nothing is unlinked: they stay under their hidden `.aside` name. The one
-    unlink here is of the file Tandem holds open (`_unlink_own`), never of a file put at its name meanwhile."""
+    nothing). Round 27: the aside is moved to its hold in one step, without replacing any file (`_move_new`), in place
+    of a second hard-linked name and an unlink of the first: the file has exactly one name throughout, on every volume,
+    so nothing that removes a name meanwhile can leave it with none, and nothing here is ever unlinked."""
     if isinstance(ours, str):
         expected = ours
         ours = lambda got: hashlib.sha256(got).hexdigest() == expected  # noqa: E731
     fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
         if not ours(_read_fd(fd)):
-            os.rename(aside, _keep_name(folder))
+            _keep(folder, aside)
             return
-        hold = folder / f".{MADE}.{secrets.token_hex(4)}.hold"
         try:
-            os.link(aside, hold, follow_symlinks=False)
+            hold = _move_new(aside, _hidden(folder, "hold"))
         except OSError:
             return
-        _unlink_own(folder, aside, fd)
-        if not ours(_read_fd(fd)):
-            os.rename(hold, _keep_name(folder))
+        if not _same_file(fd, hold) or not ours(_read_fd(fd)):
+            _keep(folder, hold)
     finally:
         os.close(fd)
 
@@ -466,9 +475,8 @@ def _swap_made(folder, expected, data):
     aside = None
     try:
         if expected is not None:
-            aside = folder / f".{MADE}.{secrets.token_hex(4)}.aside"
             try:
-                os.rename(path, aside)
+                aside = _move_new(path, _hidden(folder, "aside"))
             except FileNotFoundError:
                 aside = None
                 return False
