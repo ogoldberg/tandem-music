@@ -649,12 +649,40 @@ def test_save_to_folder_and_open_folder_keep_every_maker(tmp_path):
     made = {"notes": ["person", "ai"], "harmony": ["tandem", "person"], "drums": ["tandem"]}
     project = {**PROJECT, "made": made}
     folder = tmp_path / "Song"
-    folder.mkdir()
-    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "made.txt": b"Melody: Made by you.\n"},
-                                                        project=project)))
-    back = zip_names(pj.bundle_from_files(pj.read_folder(folder)))
+    # Round 28: through the Save to folder and Open folder routes themselves, so the archive the page gets back is checked.
+    dialogs = FakeDialogs(save=str(folder), folder=str(folder))
+    sent = bundle({"original.wav": wav_bytes(), "made.txt": b"Melody: Made by you.\n"}, project=project)
+    app = desk.guarded_app(PORT, SECRET, desktop_api=pj.ProjectFolders(dialogs))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://127.0.0.1:{PORT}") as c:
+            h = {desk.LAUNCH_HEADER: SECRET}
+            return (await c.post("/api/desktop/project/save", headers=h, content=sent),
+                    await c.post("/api/desktop/project/open", headers=h))
+    saved, opened = asyncio.run(go())
+    assert saved.status_code == 200, saved.text
+    assert json.loads((folder / "project.json").read_bytes())["made"] == made
+    assert opened.status_code == 200, opened.text
+    back = zip_names(opened.content)
     assert json.loads(back["project.json"])["made"] == made
     assert "made.txt" not in back
+
+
+def test_a_file_at_the_staging_name_is_never_overwritten_or_removed(tmp_path, monkeypatch):
+    """#198 review round 28: a staging file is created exclusively, so a file already at the name the save picks
+    (an editor's copy) keeps its bytes, and the save passes over the taken name and still finishes."""
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    wav = wav_bytes(0.1)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"old\n"})))
+    taken = [folder / f".{name}.01234567.tmp" for name in ("made.txt", "original.wav", "project.json", "tandem.json")]
+    for path in taken:
+        path.write_bytes(b"edited")
+    real, repeats = pj.secrets.token_hex, iter(["01234567"] * 12)
+    monkeypatch.setattr(pj.secrets, "token_hex", lambda size: next(repeats, None) or real(size))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(0.2), "made.txt": b"new\n"})))
+    assert [path.read_bytes() for path in taken] == [b"edited"] * 4
+    assert (folder / "made.txt").read_bytes() == b"new\n" and (folder / "original.wav").read_bytes() == wav_bytes(0.2)
 
 
 def test_a_save_stopped_between_made_txt_and_tandem_json_can_be_saved_again(tmp_path, monkeypatch):
@@ -771,16 +799,16 @@ def test_a_made_txt_edited_while_the_new_one_is_staged_is_kept(tmp_path, monkeyp
     wav = wav_bytes(0.1)
     human = b"Credits edited during Save"
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Old generated credits"})))
-    real_open = open
+    real_new_tmp = pj._new_tmp
 
-    def edit_while_staging(path, *args, **kwargs):
-        if Path(path).name.startswith(".made.txt."):
+    def edit_while_staging(where, name):
+        if name == "made.txt":
             (folder / "made.txt").write_bytes(human)
-        return real_open(path, *args, **kwargs)
+        return real_new_tmp(where, name)
 
-    monkeypatch.setattr(pj, "open", edit_while_staging, raising=False)
+    monkeypatch.setattr(pj, "_new_tmp", edit_while_staging)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
-    monkeypatch.delattr(pj, "open")
+    monkeypatch.setattr(pj, "_new_tmp", real_new_tmp)
     assert (folder / "made.txt").read_bytes() == human
     assert "made" not in json.loads((folder / "tandem.json").read_bytes())
 

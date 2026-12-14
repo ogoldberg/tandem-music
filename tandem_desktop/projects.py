@@ -217,14 +217,25 @@ def _made_present(folder):
     return (folder / MADE).exists() or (folder / MADE).is_symlink()
 
 
+def _new_tmp(folder, name):
+    """Create a temporary file beside `name` that did not exist before: (path, open file).
+
+    Round 28: the file is created exclusively, so a file already at the chosen name (an editor's copy, another save's
+    staging file) is never truncated or later removed; a taken name is passed over for a fresh one."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    while True:
+        tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+        try:
+            fd = os.open(tmp, flags, 0o644)
+        except FileExistsError:
+            continue
+        return tmp, os.fdopen(fd, "wb")
+
+
 def _write_file(folder, name, data):
     """Write one file beside its final name and move it into place."""
-    tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+    tmp = _stage_file(folder, name, data)
     try:
-        with open(tmp, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
         os.replace(tmp, folder / name)
     finally:
         tmp.unlink(missing_ok=True)
@@ -232,9 +243,9 @@ def _write_file(folder, name, data):
 
 def _stage_file(folder, name, data):
     """Write data beside its final name and sync it; the temporary file's path."""
-    tmp = folder / f".{name}.{secrets.token_hex(4)}.tmp"
+    tmp, f = _new_tmp(folder, name)
     try:
-        with open(tmp, "wb") as f:
+        with f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
@@ -447,7 +458,10 @@ def _retire_aside(folder, aside, ours):
     so nothing that removes a name meanwhile can leave it with none, and nothing here is ever unlinked."""
     if isinstance(ours, str):
         expected = ours
-        ours = lambda got: hashlib.sha256(got).hexdigest() == expected  # noqa: E731
+
+        def ours(got):
+            return hashlib.sha256(got).hexdigest() == expected
+
     fd = os.open(aside, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
         if not ours(_read_fd(fd)):
