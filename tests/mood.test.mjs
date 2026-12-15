@@ -66,6 +66,26 @@ test("a negation turns only the next feeling in its clause, even past filler wor
   assert.equal(readMood("I don't think I'd really love it sad"), null);
 });
 
+test("a negation reaches a feeling one or two words away", () => {
+  for (const description of [
+    "no more sad songs",
+    "no more angry songs",
+    "no longer sad",
+    "not that sad",
+    "not another sad song",
+    "without sounding sad",
+    "no real sadness",
+    "nothing more sad",
+    "never again sad",
+    "not anymore sad",
+    "not something sad",
+  ]) {
+    assert.equal(readMood(description), null, description);
+  }
+  assert.equal(readMood("not sad happy")?.mood.id, "joyful");
+  assert.equal(readMood("not really, sad")?.mood.id, "sad");
+});
+
 test("a negated part of the arrangement does not turn the feeling after it", () => {
   for (const [description, mood] of [
     ["something without drums that feels calm", "calm"],
@@ -101,10 +121,16 @@ test("a bare no at the start of a clause can introduce a request", () => {
     "no make it happy",
     "no we want it happy",
     "actually, no make it happy",
+    "no just make it happy",
+    "no it needs to be happy",
+    "no I'd love it happy",
   ]) {
     assert.equal(readMood(description)?.mood.id, "joyful", description);
   }
   assert.equal(readMood("no happy songs"), null);
+  assert.equal(readMood("no sad songs"), null);
+  assert.equal(readMood("no, not sad"), null);
+  assert.equal(readMood("no more bitter sweet songs"), null);
 });
 
 test("love and like after a modal ask for a feeling", () => {
