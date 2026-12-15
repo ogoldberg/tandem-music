@@ -1,3 +1,9 @@
 task_source:
   backend: markdown_checkboxes
   source: docs/ROADMAP.md
+routing:
+  # Codex writes, Claude reviews (operator decision 2026-11-23).
+  implementer:
+    default: codex-cli
+  workers:
+    allowed_runners: [codex-cli]

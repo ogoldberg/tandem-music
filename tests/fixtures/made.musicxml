@@ -2,7 +2,7 @@
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0">
   <work><work-title>Notation fixture</work-title></work>
-  <identification><encoding><software>Tandem</software></encoding><miscellaneous><miscellaneous-field name="made-notes">Melody: Made by you, then changed by the AI chat (a language model).</miscellaneous-field><miscellaneous-field name="made-harmony">Chords: Written by Tandem's own generator (written rules, no AI model), then changed by you.</miscellaneous-field><miscellaneous-field name="made-drums">Drums: Written by Tandem's own generator (written rules, no AI model).</miscellaneous-field></miscellaneous></identification>
+  <identification><encoding><software>Tandem</software></encoding><miscellaneous><miscellaneous-field name="made-notes">Melody: Made by you, then changed by the AI chat (a language model).</miscellaneous-field><miscellaneous-field name="made-harmony">Chords: Written by Tandem's own generator (written rules, no AI model), then changed by you.</miscellaneous-field></miscellaneous></identification>
   <part-list>
     <score-part id="P1"><part-name>Melody</part-name><score-instrument id="P1-I1"><instrument-name>flute</instrument-name></score-instrument><midi-instrument id="P1-I1"><midi-channel>1</midi-channel><midi-program>74</midi-program></midi-instrument></score-part>
     <score-part id="P2"><part-name>Harmony</part-name><score-instrument id="P2-I1"><instrument-name>piano</instrument-name></score-instrument><midi-instrument id="P2-I1"><midi-channel>2</midi-channel><midi-program>1</midi-program></midi-instrument></score-part>

@@ -392,11 +392,15 @@ def test_share_the_song_named_after_it_with_or_without_your_voice(studio, tmp_pa
     page.click("#sharesong")
     expect(page.locator("#status")).to_have_text("Shared Bus stop.wav with your voice.", timeout=40_000)
     without, with_voice = shares(page)
+    # PROV.1: the shared mix says who made each part, in its ICMT comment: the example's melody and drums are Tandem's
+    # generator's, and the voice is named only in the share that holds it.
+    tandem = "Written by Tandem's own generator (written rules, no AI model)."
+    parts = f"Made with Tandem. Who made each part: Melody: {tandem} Drums: {tandem}"
+    comments = []
     for shared in (without, with_voice):
         assert shared["name"] == "Bus stop.wav" and shared["type"] == "audio/wav" and shared["title"] == "Bus stop"
-        # PROV.1: the shared mix says who made each part, in its ICMT comment.
-        comment = icmt(base64.b64decode(shared["b64"]))
-        assert comment and comment.startswith("Made with Tandem. Who made each part: "), comment
+        comments.append(icmt(base64.b64decode(shared["b64"])))
+    assert comments == [parts, f"{parts} Your voice: Your recording, as you sang it."], comments
     a, b = (song_samples(base64.b64decode(x["b64"])) for x in (without, with_voice))
     assert np.abs(a).max() > 0.01, "the arrangement is heard"
     # The difference is the take: its first tone (440 Hz) from zero, at the start of the song.

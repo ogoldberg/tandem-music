@@ -1592,7 +1592,13 @@ def test_export_dawproject_writes_note_and_audio_tracks_a_daw_can_open(studio, t
     for name, doc in (("Project.xsd", project), ("MetaData.xsd", metadata)):
         schema = etree.XMLSchema(etree.parse(str(xsd / name)))
         assert schema.validate(doc), schema.error_log.filter_from_errors()
-    assert metadata.findtext("Comment") == "Key: A minor"
+    # PROV.1: the credits follow the key in the one comment.
+    tandem = "Written by Tandem's own generator (written rules, no AI model)."
+    assert metadata.findtext("Comment") == (
+        "Key: A minor. Made with Tandem. Who made each part: "
+        f"Melody: {tandem} Chords: {tandem} Drums: {tandem} "
+        "Your voice as recorded: Your recording, as you sang it. "
+        "Your voice, cleaned up: Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model).")
     assert project.find("Transport/Tempo").get("value") == "100"
 
     lanes = {l.get("track"): l for l in project.iter("Lanes") if l.get("track")}

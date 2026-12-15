@@ -148,9 +148,11 @@ export async function unzipFiles(bytes, { maxBytes = MAX_BUNDLE_BYTES } = {}) {
 }
 
 // 16-bit PCM mono WAV. PROV.1: `comment`, when given, is written after the samples as a LIST/INFO ICMT chunk (made.js
-// madeComment), which players and DAWs show as the file's comment; without one the bytes are as before.
+// madeComment), which players and DAWs show as the file's comment; without one the bytes are as before. ICMT text ends
+// at its first NUL, so a NUL inside the comment (a band style holding one, say) is left out: the credits after it stay.
 export function encodeWav(samples, sampleRate, { comment = null } = {}) {
-  const text = comment ? new TextEncoder().encode(comment) : null;
+  const clean = comment ? String(comment).replace(/\0/g, "") : "";
+  const text = clean ? new TextEncoder().encode(clean) : null;
   const icmt = text ? text.length + 1 : 0, info = text ? 4 + 8 + icmt + (icmt & 1) : 0, list = text ? 8 + info : 0;
   const pcm = 44 + samples.length * 2, pad = pcm & 1 && text ? 1 : 0;
   const out = new Uint8Array(pcm + pad + list), v = new DataView(out.buffer);
@@ -170,33 +172,86 @@ export function encodeWav(samples, sampleRate, { comment = null } = {}) {
 
 // PROV.1: a WAV made elsewhere (a Demucs stem, a polished or tuned voice) with `comment` added as a LIST/INFO ICMT
 // chunk after its own chunks; the audio is not decoded or written again. Bytes that are not a WAV, or no comment,
-// come back as they were.
+// come back as they were. #198 review round 31: the file is rebuilt chunk by chunk, so the comment always starts at a
+// chunk boundary a RIFF reader reaches: an ICMT the file already has is taken out of its INFO list (its text kept
+// after the credit), so the credit is the first comment; a chunk after the samples that runs past the end of the file
+// (optional metadata, unreadable as it is) is dropped; a data chunk that declares more than the file holds keeps the
+// samples there are. A file whose chunks cannot be walked to its samples comes back as it was.
 export function withWavComment(bytes, comment) {
+  comment = comment ? String(comment).replace(/\0/g, "") : "";
   if (!comment || !isWav(bytes)) return bytes;
-  const text = new TextEncoder().encode(comment), icmt = text.length + 1, info = 4 + 8 + icmt + (icmt & 1);
-  const pad = bytes.length & 1, out = new Uint8Array(bytes.length + pad + 8 + info), v = new DataView(out.buffer);
-  const tag = (o, s) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
-  out.set(bytes);
-  const at = bytes.length + pad;
-  tag(at, "LIST"); v.setUint32(at + 4, info, true); tag(at + 8, "INFO");
-  tag(at + 12, "ICMT"); v.setUint32(at + 16, icmt, true); out.set(text, at + 20);
-  v.setUint32(4, out.length - 8, true);
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
+  const enc = new TextEncoder(), chunk = (id, data) => {
+    const out = new Uint8Array(8 + data.length + (data.length & 1));
+    for (let i = 0; i < 4; i++) out[i] = id.charCodeAt(i);
+    new DataView(out.buffer).setUint32(4, data.length, true); out.set(data, 8);
+    return out;
+  };
+  const parts = [], earlier = [];
+  let samples = false;
+  for (let o = 12; o + 8 <= bytes.length;) {
+    const id = str(o, 4), size = v.getUint32(o + 4, true), end = o + 8 + size;
+    if (end > bytes.length) {
+      if (id === "data") { parts.push(chunk("data", bytes.subarray(o + 8))); samples = true; }
+      break;
+    }
+    if (id === "data") samples = true;
+    const data = bytes.subarray(o + 8, end);
+    if (id === "LIST" && size >= 4 && str(o + 8, 4) === "INFO") {
+      const subs = [];
+      let ok = true;
+      for (let p = o + 12; p + 8 <= end;) {
+        const sub = str(p, 4), n = v.getUint32(p + 4, true);
+        if (p + 8 + n > end) { ok = false; break; }
+        if (sub === "ICMT") {
+          // #198 review round 32: the old comment's bytes are kept as they are (its encoding is not known); they are
+          // decoded only to tell whether the credit already says it.
+          let raw = bytes.subarray(p + 8, p + 8 + n), len = raw.length;
+          while (len && raw[len - 1] === 0) len--;
+          raw = raw.subarray(0, len);
+          earlier.push({ raw, text: new TextDecoder().decode(raw) });
+        }
+        else subs.push(chunk(sub, bytes.subarray(p + 8, p + 8 + n)));
+        p += 8 + n + (n & 1);
+      }
+      if (ok && subs.length) parts.push(chunk("LIST", concat([enc.encode("INFO"), ...subs])));
+    } else parts.push(chunk(id, data));
+    o = end + (size & 1);
+  }
+  if (!samples) return bytes;
+  const kept = earlier.filter(({ raw, text }) => raw.length && text !== comment && !comment.includes(text));
+  const gap = enc.encode("\n\n");
+  const text = concat([enc.encode(comment), ...kept.flatMap(({ raw }) => [gap, raw]), Uint8Array.of(0)]);
+  parts.push(chunk("LIST", concat([enc.encode("INFO"), chunk("ICMT", text)])));
+  const out = concat([bytes.subarray(0, 12), ...parts]);
+  new DataView(out.buffer).setUint32(4, out.length - 8, true);
   return out;
 }
 
-// PROV.1: the ICMT comment of a WAV encodeWav wrote with one, else null.
+function concat(list) {
+  const out = new Uint8Array(list.reduce((n, b) => n + b.length, 0));
+  let at = 0;
+  for (const b of list) { out.set(b, at); at += b.length; }
+  return out;
+}
+
+// PROV.1: the ICMT comment of a WAV encodeWav wrote with one, else null. #198 review round 29: every chunk and
+// subchunk is read only inside the bytes that hold it, so a truncated or overlong LIST (optional metadata a playable
+// WAV may carry) is no comment, never an error.
 export function wavComment(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), str = (o, n) => String.fromCharCode(...bytes.subarray(o, o + n));
   for (let o = 12; o + 8 <= bytes.length;) {
-    const id = str(o, 4), size = v.getUint32(o + 4, true);
-    if (id === "LIST" && str(o + 8, 4) === "INFO") {
-      for (let p = o + 12; p + 8 <= o + 8 + size;) {
+    const id = str(o, 4), size = v.getUint32(o + 4, true), end = o + 8 + size;
+    if (end > bytes.length) return null;
+    if (id === "LIST" && size >= 4 && str(o + 8, 4) === "INFO") {
+      for (let p = o + 12; p + 8 <= end;) {
         const sub = str(p, 4), n = v.getUint32(p + 4, true);
+        if (p + 8 + n > end) return null;
         if (sub === "ICMT") return new TextDecoder().decode(bytes.subarray(p + 8, p + 8 + n)).replace(/\0+$/, "");
         p += 8 + n + (n & 1);
       }
     }
-    o += 8 + size + (size & 1);
+    o = end + (size & 1);
   }
   return null;
 }

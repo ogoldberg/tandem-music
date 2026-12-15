@@ -14,7 +14,7 @@ import { keyLabel } from "./harmony.js";
 import { isLayerKey, layerIdOf, layerKey, layerStemFile } from "./layers.js";
 import { placeKey, placeSamples } from "./placement.js";
 import { velocity } from "./levels.js";
-import { MADE_FILE, madeText, partMadeLine } from "./made.js";
+import { MADE_FILE, madeComment, madeText, partMadeLine, xmlText as escape } from "./made.js";
 
 export const DAWPROJECT_FILES = Object.freeze({ project: "project.xml", metadata: "metadata.xml" });
 export const DAWPROJECT_TYPE = "application/zip";
@@ -43,7 +43,6 @@ export const AUDIO_TRACKS = Object.freeze([
 const VOCAL_ORDER = ["tuned", "polished", "vocal", "original"];
 
 const finite = x => typeof x === "number" && Number.isFinite(x);
-const escape = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 // Plain decimals, rounded to a millionth: no exponents, no float noise.
 const num = x => String(Math.round(x * 1e6) / 1e6);
 // TRACK.1: a recorded layer's file is its stem's (layers.js layerStemFile), by its place in the project's list.
@@ -120,15 +119,18 @@ export function projectXml(project, { audio = {}, rate, application = "alpha" } 
 }
 
 // metadata.xml: the title, and the key in the comment (DAWproject has no key field).
-export function metadataXml({ title = "Tandem", key = null } = {}) {
-  const comment = key ? `<Comment>Key: ${escape(keyLabel(key))}</Comment>` : "";
+// credits: PROV.1's madeComment, who made each track, after the key.
+export function metadataXml({ title = "Tandem", key = null, credits = "" } = {}) {
+  const text = [key ? `Key: ${keyLabel(key)}` : "", credits].filter(Boolean).join(". ");
+  const comment = text ? `<Comment>${escape(text)}</Comment>` : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<MetaData><Title>${escape(title)}</Title>${comment}</MetaData>\n`;
 }
 
 // The .dawproject file. `audio` maps track slots (AUDIO_TRACKS, and each recorded layer's key) to {samples (mono Float32Array at
 // `rate`, the recording as it is), gain, muted}; vocal takes other than audibleVocal are muted. Each is laid out by its
-// channel's clips in project.placed, so every file starts at the song's zero.
-export function dawProject({ project, audio = {}, rate, key = null, title = "Tandem", date }) {
+// channel's clips in project.placed, so every file starts at the song's zero. `madeFrom` is made.js madeEntries' own: what
+// the polished and tuned voice were each made from, as each recording says.
+export function dawProject({ project, audio = {}, rate, key = null, title = "Tandem", date, madeFrom = {} }) {
   const laid = {};
   for (const [slot, a] of Object.entries(audio)) if (a && a.samples) laid[slot] = { ...a, samples: placeSamples(project?.placed?.[placeKey(slot)] ?? null, a.samples, rate) };
   const slots = audioTracks(project).map(t => t.slot).filter(s => laid[s] && laid[s].samples.length);
@@ -142,9 +144,9 @@ export function dawProject({ project, audio = {}, rate, key = null, title = "Tan
   const encoder = new TextEncoder();
   return zipFiles([
     { name: DAWPROJECT_FILES.project, data: encoder.encode(projectXml(project, { audio: info, rate })) },
-    { name: DAWPROJECT_FILES.metadata, data: encoder.encode(metadataXml({ title, key })) },
+    { name: DAWPROJECT_FILES.metadata, data: encoder.encode(metadataXml({ title, key, credits: madeComment(project, { recordings: slots, madeFrom }) })) },
     ...files,
     // PROV.1: who made each track.
-    { name: MADE_FILE, data: encoder.encode(madeText(project, { recordings: slots })) },
+    { name: MADE_FILE, data: encoder.encode(madeText(project, { recordings: slots, madeFrom })) },
   ], date ? { date } : undefined);
 }

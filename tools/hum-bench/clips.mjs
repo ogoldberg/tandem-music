@@ -1,20 +1,40 @@
 // HUM.0 benchmark clips: hummed and sung takes whose notes are known.
-//   node tools/hum-bench/clips.mjs --out <folder> [--csd <CSD/english>] [--seconds 30]
+//   node tools/hum-bench/clips.mjs --out <folder> [--csd <CSD/english>] [--seconds 30] [--molina <ATIC_DataBase_Singing>]
 // Writes <out>/clips/<name>.wav (mono 16-bit) and <name>.truth.json:
 //   {notes: [{m, t, d}] as sung, score: [{m, at, length}] as written (sixteenths from the first bar line), bpm, origin,
 //    key: {tonic, mode} | null, set, timed, about}
 // Synthetic hums: the six public-domain tunes of tests/fixtures/tunes.mjs, each hummed in several ways a real
 // person does (see VARIANTS). Real singing: the English half of the Children's Song Dataset (CC BY-NC-SA 4.0,
 // research only, never in the repository), the first `seconds` of each 4/4 take, cut in a silence.
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { TUNES } from "../../tests/fixtures/tunes.mjs";
 
 const RATE = 44100;
-const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
-if (!args.out) throw Error("--out <folder> is needed");
-const out = join(args.out, "clips");
-mkdirSync(out, { recursive: true });
+
+export function molinaSet(name) {
+  return /^(child[1-9]|amale[1-8]|afemale[1-7])$/.test(name) ? "molina-dev" : "molina-test";
+}
+
+export function molinaTruth(name, text, seconds = null) {
+  const ms = x => Math.round(x * 1000) / 1000;
+  const sung = [], notes = [];
+  for (const line of text.split(/\r?\n/)) {
+    const columns = line.trim().split(/\s+/);
+    if (columns.length !== 3) continue;
+    const [onset, offset, m] = columns.map(Number), duration = offset - onset;
+    if (!Number.isFinite(onset) || !Number.isFinite(m) || !Number.isFinite(duration) || duration <= 0) continue;
+    // The notes as sung are scored, so they keep the annotation exactly; the key notes are rounded.
+    sung.push({ m, t: onset, d: duration });
+    notes.push({ m: Math.round(m), t: ms(onset), d: ms(duration) });
+  }
+  const singer = name.startsWith("child") ? "a child singing (Molina et al. 2014)" : "an adult singing (Molina et al. 2014; audio from MTG-QBH)";
+  return {
+    sung, notes, score: null, bpm: null, origin: null, key: null, timed: false,
+    seconds: seconds === null ? null : ms(seconds), set: molinaSet(name), about: `${name}, ${singer}`,
+  };
+}
 
 // A small deterministic random source (mulberry32), so the clips are the same on every run.
 function random(seed) {
@@ -154,22 +174,27 @@ function hum(name, variantName, seed) {
   return { x, truth };
 }
 
-let count = 0;
-Object.keys(TUNES).forEach((name, ti) => Object.keys(VARIANTS).forEach((variant, vi) => {
-  const { x, truth } = hum(name, variant, 1000 + ti * 100 + vi);
-  const id = `hum-${variant}-${name}`;
-  writeFileSync(join(out, id + ".wav"), wavBytes(x, RATE));
-  writeFileSync(join(out, id + ".truth.json"), JSON.stringify(truth));
-  count++;
-}));
-console.log(`${count} synthetic hums`);
+// A take left out now loses the clip an earlier import wrote for it, so a reused output folder never scores it.
+function leaveOut(out, id) {
+  for (const file of [id + ".wav", id + ".truth.json"]) rmSync(join(out, file), { force: true });
+}
 
-if (args.csd) {
-  const limit = Number(args.seconds || 30), meta = JSON.parse(readFileSync(join(args.csd, "metadata.json"), "utf8"));
+// A take no longer in the source (a partial download, or another folder) loses the clip an earlier import wrote for it too.
+function leaveOutGone(out, prefix, ids) {
+  const keep = new Set(ids);
+  for (const file of readdirSync(out)) {
+    const id = file.endsWith(".truth.json") ? file.slice(0, -11) : file.endsWith(".wav") ? file.slice(0, -4) : null;
+    if (id && id.startsWith(prefix) && !keep.has(id)) rmSync(join(out, file), { force: true });
+  }
+}
+
+function writeCsdClips(folder, out, limit) {
+  const meta = JSON.parse(readFileSync(join(folder, "metadata.json"), "utf8"));
   let kept = 0, skipped = 0;
+  leaveOutGone(out, "csd-", Object.keys(meta).map(id => `csd-${id}`));
   for (const [id, info] of Object.entries(meta)) {
-    if (info.time_signature !== "4/4") { skipped++; continue; }
-    const rows = readFileSync(join(args.csd, "csv", id + ".csv"), "utf8").trim().split("\n").slice(1).map(l => l.split(","));
+    if (info.time_signature !== "4/4") { leaveOut(out, `csd-${id}`); skipped++; continue; }
+    const rows = readFileSync(join(folder, "csv", id + ".csv"), "utf8").trim().split("\n").slice(1).map(l => l.split(","));
     const all = rows.map(r => ({ m: Number(r[2]), t: Number(r[0]), d: Number(r[1]) - Number(r[0]) })).filter(n => Number.isFinite(n.m) && n.d > 0);
     // Cut in the last silence of at least 150 ms before the limit, so no note is cut.
     let cut = null;
@@ -178,12 +203,12 @@ if (args.csd) {
       if (end > limit) break;
       if (gap >= 0.15) cut = end + Math.min(0.3, gap / 2);
     }
-    if (cut === null) { skipped++; continue; }
+    if (cut === null) { leaveOut(out, `csd-${id}`); skipped++; continue; }
     const notes = all.filter(n => n.t + n.d <= cut);
     // The score: the dataset's MIDI file, whose notes are the csv's in order; a take whose two do not agree is left out.
-    const midi = midiScore(join(args.csd, "mid", id + ".mid"));
-    if (midi.length !== all.length || midi.some((n, i) => n.m !== all[i].m)) { skipped++; continue; }
-    const { samples, rate } = readWav(join(args.csd, "wav", id + ".wav"));
+    const midi = midiScore(join(folder, "mid", id + ".mid"));
+    if (midi.length !== all.length || midi.some((n, i) => n.m !== all[i].m)) { leaveOut(out, `csd-${id}`); skipped++; continue; }
+    const { samples, rate } = readWav(join(folder, "wav", id + ".wav"));
     const x = samples.subarray(0, Math.round(cut * rate));
     writeFileSync(join(out, `csd-${id}.wav`), wavBytes(x, rate));
     // The dataset gives no key. Dev and test: songs 1-20 are the development set, the rest are held out.
@@ -196,4 +221,45 @@ if (args.csd) {
     kept++;
   }
   console.log(`${kept} sung takes from the Children's Song Dataset (${skipped} left out: not 4/4, or no silence to cut in)`);
+}
+
+function writeMolinaClips(folder, out) {
+  const audio = join(folder, "Audios"), annotations = join(folder, "Groundtruth_And_SotaTranscriptions");
+  let kept = 0, skipped = 0;
+  const files = readdirSync(audio).filter(file => file.endsWith(".wav")).sort();
+  leaveOutGone(out, "molina-", files.map(file => `molina-${file.slice(0, -4)}`));
+  for (const file of files) {
+    const name = file.slice(0, -4), id = `molina-${name}`;
+    const annotation = join(annotations, name + ".GroundTruth.txt");
+    if (!existsSync(annotation)) { leaveOut(out, id); skipped++; continue; }
+    const wav = join(audio, file);
+    const { samples, rate } = readWav(wav);
+    const truth = molinaTruth(name, readFileSync(annotation, "utf8"), samples.length / rate);
+    // A take whose annotation has no note in it is left out, by its name: its zero scores would count in the mean.
+    if (!truth.sung.length) { console.error(`${name}: ${annotation} has no note in it, left out`); leaveOut(out, id); skipped++; continue; }
+    copyFileSync(wav, join(out, id + ".wav"));
+    writeFileSync(join(out, id + ".truth.json"), JSON.stringify(truth));
+    kept++;
+  }
+  console.log(`${kept} sung takes from Molina et al. (${skipped} left out: no ground truth, or none with a note)`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
+  if (!args.out) throw Error("--out <folder> is needed");
+  const out = join(args.out, "clips");
+  mkdirSync(out, { recursive: true });
+
+  let count = 0;
+  Object.keys(TUNES).forEach((name, ti) => Object.keys(VARIANTS).forEach((variant, vi) => {
+    const { x, truth } = hum(name, variant, 1000 + ti * 100 + vi);
+    const id = `hum-${variant}-${name}`;
+    writeFileSync(join(out, id + ".wav"), wavBytes(x, RATE));
+    writeFileSync(join(out, id + ".truth.json"), JSON.stringify(truth));
+    count++;
+  }));
+  console.log(`${count} synthetic hums`);
+
+  if (args.csd) writeCsdClips(args.csd, out, Number(args.seconds || 30));
+  if (args.molina) writeMolinaClips(args.molina, out);
 }

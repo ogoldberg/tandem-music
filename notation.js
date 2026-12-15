@@ -11,7 +11,7 @@ import { assignLyrics, sixteenth, GRID } from "./lyrics.js";
 import { readChords } from "./harmony.js";
 import { fromBarLine } from "./bars.js";
 import { levelOf, dynamicsPercent } from "./levels.js";
-import { MADE_PARTS, partMadeLine } from "./made.js";
+import { MADE_PARTS, partMadeLine, xmlText as escape } from "./made.js";
 
 // Divisions per quarter note: the grid is a sixteenth note, and a 4/4 measure is 16 of them.
 export const DIVISIONS = GRID;
@@ -46,7 +46,6 @@ const BASS_CLEF_BELOW = 60;
 const LOWEST = 12;
 
 const finite = x => typeof x === "number" && Number.isFinite(x);
-const escape = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const round2 = x => Math.round(x * 100) / 100;
 
 // MIDI pitch as a written {step, alter, octave}: black keys as sharps, or as flats when the key
@@ -188,9 +187,10 @@ function noteXml(e, sf, lyric = null) {
 // named and with its General MIDI program, the key signature (and mode) when the key is known, 4/4
 // and the tempo. Throws when neither part has a note: drums are not written as notation.
 // PROV.1: who made each note part someone other than the person had a hand in, as identification's miscellaneous
-// fields (name "made-<part>"); nothing when the person made them alone, so such a score is as before.
-function madeXml(song) {
-  const fields = MADE_PARTS.map(part => [part, partMadeLine(song, part)]).filter(([, line]) => line);
+// fields (name "made-<part>"); nothing when the person made them alone, so such a score is as before. Only the
+// parts the score holds (`inScore`) are named: the drums are never notation (#198 review round 9).
+function madeXml(song, inScore) {
+  const fields = MADE_PARTS.filter(part => inScore.includes(part)).map(part => [part, partMadeLine(song, part)]).filter(([, line]) => line);
   return fields.length ? `<miscellaneous>${fields.map(([part, line]) => `<miscellaneous-field name="made-${part}">${escape(line)}</miscellaneous-field>`).join("")}</miscellaneous>` : "";
 }
 
@@ -220,7 +220,7 @@ export function musicXml(song, { key = null, title = "Tandem" } = {}) {
     '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">',
     '<score-partwise version="4.0">',
     `  <work><work-title>${escape(title)}</work-title></work>`,
-    `  <identification><encoding><software>Tandem</software></encoding>${madeXml(song)}</identification>`,
+    `  <identification><encoding><software>Tandem</software></encoding>${madeXml(song, parts.map(p => p.key))}</identification>`,
     "  <part-list>",
   ];
   parts.forEach((p, i) => {

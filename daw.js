@@ -221,17 +221,20 @@ const padded = (samples, frames) => {
 // each is a stem of its own, and the layers the mixer lets through are in `parts` under their key, so
 // mix.wav (and Export WAV) has them.
 // PROV.1: `made`, when given, is made.txt (made.js madeText), saying who made each stem, and `comment` (made.js
-// madeComment) goes into every WAV's ICMT chunk.
+// madeComment) goes into every WAV's ICMT chunk: a string for every WAV, or a function given the stems a WAV holds
+// (mix.wav: every part in it; any other: its own, a layer by its key) that returns that WAV's, so a WAV names only
+// what is heard in it (#198 review round 8: a muted separated voice is not in mix.wav, so Demucs is not named there).
 export function stemsZip({ parts = {}, vocals = {}, layers = [], rate, midi, date, made = null, comment = null }) {
+  const says = typeof comment === "function" ? comment : () => comment;
   const present = names => names.filter(n => parts[n] || vocals[n]);
   const partNames = [...present(PART_STEMS), ...Object.keys(parts).filter(isLayerKey)], vocalNames = present(VOCAL_STEMS);
   if (!partNames.length && !vocalNames.length && !layers.length) throw Error("Nothing to export yet: add notes or drums, or record a take.");
   const frames = Math.max(...partNames.map(n => parts[n].length), ...vocalNames.map(n => vocals[n].length), ...layers.map(l => l.samples.length));
   const files = [];
-  if (partNames.length) files.push({ name: STEM_FILES.mix, data: encodeWav(sumStems(partNames.map(n => parts[n]), frames), rate, { comment }) });
-  for (const n of partNames) if (!isLayerKey(n)) files.push({ name: STEM_FILES[n], data: encodeWav(padded(parts[n], frames), rate, { comment }) });
-  for (const n of vocalNames) files.push({ name: STEM_FILES[n], data: encodeWav(padded(vocals[n], frames), rate, { comment }) });
-  for (const l of layers) files.push({ name: l.file, data: encodeWav(padded(l.samples, frames), rate, { comment }) });
+  if (partNames.length) files.push({ name: STEM_FILES.mix, data: encodeWav(sumStems(partNames.map(n => parts[n]), frames), rate, { comment: says(partNames) }) });
+  for (const n of partNames) if (!isLayerKey(n)) files.push({ name: STEM_FILES[n], data: encodeWav(padded(parts[n], frames), rate, { comment: says([n]) }) });
+  for (const n of vocalNames) files.push({ name: STEM_FILES[n], data: encodeWav(padded(vocals[n], frames), rate, { comment: says([n]) }) });
+  for (const l of layers) files.push({ name: l.file, data: encodeWav(padded(l.samples, frames), rate, { comment: says(l.key ? [l.key] : []) }) });
   files.push({ name: STEM_FILES.midi, data: midi });
   if (made != null) files.push({ name: MADE_FILE, data: encoder.encode(made) });
   return zipFiles(files, date ? { date } : undefined);
