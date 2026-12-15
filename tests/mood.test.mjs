@@ -55,6 +55,8 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
 test("a negation reaches past filler words in its clause", () => {
   assert.equal(readMood("I don't want it sad"), null);
   assert.equal(readMood("not at all sad"), null);
+  // The negation ends at the feeling it turned, so a later feeling in the clause is heard.
+  assert.equal(readMood("not at all sad happy")?.mood.id, "joyful");
   assert.equal(readMood("I don't want it to sound too sad"), null);
   assert.equal(readMood("I don't want it sad, I want it happy").mood.id, "joyful");
   assert.equal(readMood("I don't want it, sad is fine").mood.id, "sad");
@@ -117,6 +119,7 @@ test("a negation reaches past liking and needing verbs to the feeling", () => {
     "I don't like it too sad",
     "I don't love it so sad",
     "we never need it really sad",
+    "I don't enjoy it too sad",
   ]) {
     assert.equal(readMood(description), null, description);
   }
