@@ -114,7 +114,8 @@ test("reports a settled sharp ending on the note sungNotes writes from the line"
 test("reports a settled sharp ending of 100 to 125 ms at the model's frame rate", () => {
   const t = Array.from({ length: Math.floor(1.5 / frameTime(1)) }, (_, i) => frameTime(i));
   for (const ending of [0.10, 0.116, 0.125]) {
-    const from = t.at(-1) + frameTime(1) - ending - 1e-9;
+    // The ending is whole frames voiced for at least that long: 9, 10 and 11 frames.
+    const from = t[t.length - Math.ceil(ending / frameTime(1) - 1e-9)];
     const marks = heardMarks([note(60, 0, 1.5)], { t, m: t.map(v => v < from ? 60 : 60.62) });
     assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]], `ending ${ending}`);
     const flat = heardMarks([note(60, 0, 1.5)], { t, m: t.map(v => v < from ? 60 : 59.38) });
@@ -246,6 +247,20 @@ test("the 100 ms settle threshold counts only voiced frames", () => {
       assert.deepEqual(marks, [], `drops ${drops}`);
     } else {
       assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
+    }
+  }
+});
+
+test("an ending is marked only when its own pitch is voiced for 100 ms", () => {
+  // Eight final frames last 92.88 ms; the in-tune frame before them must not make up the rest.
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  for (const sign of [1, -1]) {
+    for (const count of [8, 9]) {
+      const pitch = { t, m: t.map((_, i) => i >= t.length - count ? 60 + sign * 0.62 : 60) };
+      const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+      assert.deepEqual(notes.map(n => n.m), [60]);
+      assert.deepEqual(heardMarks(notes, pitch).map(m => m.cents), count === 8 ? [] : [sign * 62],
+        `${count} final frames, sign ${sign}`);
     }
   }
 });

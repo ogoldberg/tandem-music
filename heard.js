@@ -201,8 +201,12 @@ function settled(runs, o) {
     }
     const last = tail(run, duration);
     if (!last || last.length >= chosen.length) return chosen;
+    // The settle window can reach back over a frame at the earlier pitch, so the ending's own
+    // pitch must be voiced for settle seconds by itself before it replaces what was chosen.
+    const level = centre(last), atLevel = last.filter(f => Math.abs(f.m - level) <= o.settleDrift);
+    if (voicedDuration(atLevel)(0) < o.settle - EPS) return chosen;
     const before = run.slice(0, run.length - last.length);
-    return outsidePitchBand(centre(last), before, o.settleDrift / 2) ? last : chosen;
+    return outsidePitchBand(level, before, o.settleDrift / 2) ? last : chosen;
   };
   for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
     const duration = voicedDuration(run);
