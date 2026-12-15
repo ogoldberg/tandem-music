@@ -196,3 +196,13 @@ def test_the_levels_fixture_is_valid_and_its_dynamics_read_back_as_velocities():
     # The notes are those of the chords fixture.
     chords = music21.converter.parse(str(CHORDS), format="musicxml").stripTies().parts
     assert sounding(written.parts[0].stripTies()) == sounding(chords[0]) and sounding(written.parts[1].stripTies()) == sounding(chords[1])
+
+
+def test_the_made_score_is_valid_and_names_who_made_each_part():
+    # PROV.1: tests/fixtures/made.musicxml (make_made_fixture.mjs) says who made each part in identification's
+    # miscellaneous fields, and is still valid MusicXML 4.0.
+    doc = etree.parse(str(FIXTURES / "made.musicxml"))
+    assert schema().validate(doc), schema().error_log
+    fields = {f.get("name"): f.text for f in doc.iter("miscellaneous-field")}
+    assert fields["made-notes"] == "Melody: Made by you, then changed by the AI chat (a language model)."
+    assert fields["made-harmony"].startswith("Chords: Written by Tandem's own generator")

@@ -179,7 +179,7 @@ def test_a_project_saved_to_a_folder_opens_with_its_audio_after_a_relaunch(page,
     desktop["dialogs"].save = str(folder)
     page.click("#savefolder")
     expect(page.locator("#status")).to_have_text(f"Saved the project folder {folder}.")
-    assert sorted(p.name for p in folder.iterdir()) == ["original.wav", "project.json", "tandem.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "original.wav", "project.json", "tandem.json"]  # PROV.1
     assert (folder / "original.wav").read_bytes() == take.read_bytes()  # a WAV take is kept exactly
     assert json.loads((folder / "project.json").read_text())["bpm"] == 84
     assert json.loads((folder / "tandem.json").read_text())["name"] == "Chorus idea"
@@ -228,8 +228,62 @@ def test_a_folder_without_a_recording_keeps_the_draft_as_a_version_then_clears_i
     desktop["dialogs"].save = str(folder)
     page.click("#savefolder")
     expect(page.locator("#status")).to_have_text(f"Saved the project folder {folder}.")
-    assert sorted(p.name for p in folder.iterdir()) == ["project.json", "tandem.json"]
+    assert sorted(p.name for p in folder.iterdir()) == ["made.txt", "project.json", "tandem.json"]  # PROV.1
     assert not problems, "Browser reported errors:\n" + "\n".join(problems)
+
+
+MADE_SONG = {"notes": ["person", "ai"], "harmony": ["tandem", "person"], "drums": ["tandem"]}
+
+
+@pytest.mark.parametrize("with_recording", [True, False], ids=["with-recording", "without-recording"])
+def test_a_project_folders_makers_come_through_open_save_and_a_relaunch(page, desktop, browser, tmp_path, with_recording):
+    """#198 review round 36: Open folder keeps the project's own `made` on both of its paths (with a recording,
+    openBundle; without one, checkProject and openProject), Save to folder writes it back, and the saved folder
+    opened after a relaunch has it again."""
+    from test_sections import SONG3
+    from test_studio import IDB_DRAFT
+
+    def made_now(p):
+        p.wait_for_function("() => document.getElementById('status').textContent.startsWith('Opened')")
+        for _ in range(50):
+            got = (p.evaluate(IDB_DRAFT) or {}).get("made")
+            if got:
+                return got
+            p.wait_for_timeout(100)
+        return None
+
+    problems = open_app(page, desktop)
+    source = tmp_path / "Made song"
+    source.mkdir()
+    (source / "project.json").write_text(json.dumps({"format": "tandem-project", "version": 1, "bpm": 120,
+                                                      "instrument": "piano", "melody_locked": True, **SONG3,
+                                                      "made": MADE_SONG}))
+    if with_recording:
+        held_tones_wav(source / "original.wav", 2)
+    desktop["dialogs"].folder = str(source)
+    page.click("#openfolder")
+    assert made_now(page) == MADE_SONG, "the opened folder's makers are the draft's"
+    saved = tmp_path / "Saved song"
+    desktop["dialogs"].save = str(saved)
+    page.click("#savefolder")
+    expect(page.locator("#status")).to_have_text(f"Saved the project folder {saved}.")
+    assert json.loads((saved / "project.json").read_text())["made"] == MADE_SONG
+    assert not problems, "Browser reported errors:\n" + "\n".join(problems)
+
+    port, secret, dialogs = free_port(), desk.new_launch_secret(), Dialogs()
+    server, thread = desk.start_server(port, secret, desktop_api=ProjectFolders(dialogs), ai_settings=AISettings(tmp_path / "ai", MemoryKeys()))
+    context = browser.new_context()
+    context.add_init_script(ALL_CONTROLS)
+    try:
+        again = context.new_page()
+        problems = open_app(again, {"url": f"http://127.0.0.1:{port}", "port": port, "secret": secret})
+        dialogs.folder = str(saved)
+        again.click("#openfolder")
+        assert made_now(again) == MADE_SONG, "the saved folder opens with the same makers after a relaunch"
+        assert not problems, "Browser reported errors:\n" + "\n".join(problems)
+    finally:
+        context.close()
+        desk.stop_server(server, thread)
 
 
 def test_a_cancelled_dialog_changes_nothing_and_a_wrong_folder_is_explained(page, desktop, tmp_path):

@@ -425,8 +425,10 @@ def test_chat_project_accepts_an_optional_instrument_voice():
     # TIMBRE.1: the voice played as an instrument is described in the project; its audio never is.
     assert server.ChatProject().timbre is None
     timbre={"id":"t-1","instrument":"sax","source":"tuned","seconds":42.5,"muted":False,"model":"rave"}
-    assert server.ChatProject(timbre=timbre).timbre.model_dump()==timbre
-    for bad in ({**timbre,"audio":"UklGRg=="},{**timbre,"seconds":0},{**timbre,"seconds":601},{**timbre,"instrument":"violin"},
+    assert server.ChatProject(timbre=timbre).timbre.model_dump()=={**timbre,"separated":False}
+    # PROV.1: made from the separated vocal, which made.js credits to Demucs.
+    assert server.ChatProject(timbre={**timbre,"separated":True}).timbre.separated is True
+    for bad in ({**timbre,"audio":"UklGRg=="},{**timbre,"separated":"maybe"},{**timbre,"seconds":0},{**timbre,"seconds":601},{**timbre,"instrument":"violin"},
                 {**timbre,"source":"band"},{**timbre,"model":"other"},{**timbre,"id":"../x"}):
         with pytest.raises(Exception):
             server.ChatProject(timbre=bad)
@@ -435,11 +437,29 @@ def test_chat_project_accepts_an_optional_sung_harmony():
     # HARM.3: the take sung on the harmony voice is described in the project; its audio never is.
     assert server.ChatProject().voice2_sung is None
     sung={"id":"s-1","seconds":12.25,"muted":True,"line":"0a1b2c3d"}
-    assert server.ChatProject(voice2_sung=sung).voice2_sung.model_dump()==sung
-    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
+    assert server.ChatProject(voice2_sung=sung).voice2_sung.model_dump()=={**sung,"separated":False,"made":None}
+    assert server.ChatProject(voice2_sung={**sung,"separated":True}).voice2_sung.separated is True
+    # PROV.1 (#198 round 7): who made the line it was sung on, as made.js validMakers.
+    assert server.ChatProject(voice2_sung={**sung,"made":["unknown","ai","person"]}).voice2_sung.made==["unknown","ai","person"]
+    # #198 round 8: ["unknown"] alone, sung on a line nobody knew the maker of (made.js validSungMakers).
+    assert server.ChatProject(voice2_sung={**sung,"made":["unknown"]}).voice2_sung.made==["unknown"]
+    for bad in ({**sung,"audio":"UklGRg=="},{**sung,"separated":"maybe"},{**sung,"made":["unknown","unknown"]},{**sung,"made":["ai","ai"]},
+                {**sung,"made":["ai","unknown"]},{**sung,"made":[]},{**sung,"made":["robot"]},{**sung,"seconds":0},{**sung,"seconds":601},{**sung,"line":"XYZ"},
                 {**sung,"line":"0a1b2c3d4"},{**sung,"id":"../x"},{k:v for k,v in sung.items() if k!="line"}):
         with pytest.raises(Exception):
             server.ChatProject(voice2_sung=bad)
+
+def test_the_prompt_says_nothing_of_a_recording_made_from_the_separated_vocal():
+    # PROV.1: `separated` is for the exports' credits; the model is sent the voice as instrument and sung harmony as before.
+    timbre={"id":"t-1","instrument":"sax","source":"take","seconds":4,"muted":False,"model":"rave"}
+    sung={"id":"s-1","seconds":4,"muted":False,"line":"0a1b2c3d"}
+    def sent(**fields):
+        req=server.ChatRequest(message="hi",project={"notes":[],"drums":[],**fields})
+        return json.loads(server.chat_messages(req)[-1]["content"].split("Current project: ",1)[1].split("\n",1)[0])
+    before=sent(timbre=timbre,voice2_sung=sung)
+    assert before["timbre"]==timbre and before["voice2_sung"]==sung
+    split=sent(timbre={**timbre,"separated":True},voice2_sung={**sung,"separated":True,"made":["ai","person"]})
+    assert split["timbre"]==timbre and split["voice2_sung"]==sung
 
 def test_chat_project_accepts_an_optional_mix():
     # MIX.1: the mixer as mixer.js cleanMix writes it; the band, instrument and sung harmony mute through their own field.
@@ -736,6 +756,14 @@ def test_steps_module_is_served_and_precached(client):
     assert "from './steps.js'" in run(client("GET","/")).text
     assert "'./steps.js'" in run(client("GET","/sw.js")).text
 
+def test_made_module_is_served_and_precached(client):
+    # PROV.1: the studio imports made.js statically (and through daw.js, notation.js and dawproject.js).
+    js=run(client("GET","/made.js"))
+    assert js.status_code==200 and js.headers["content-type"].startswith("text/javascript")
+    assert "export function trackMade" in js.text
+    assert "from './made.js'" in run(client("GET","/")).text
+    assert "'./made.js'" in run(client("GET","/sw.js")).text
+
 def test_levels_module_is_served_and_precached(client):
     # DYN.1: the studio imports levels.js statically (and through midi.js, daw.js, notation.js and dawproject.js).
     js=run(client("GET","/levels.js"))
@@ -774,6 +802,27 @@ def test_chat_project_mirrors_where_recordings_are_placed():
                 {"layer-abc":[{"from":0,"to":1,"at":i} for i in range(65)]},{"layer-abc":[{"from":0,"to":2,"at":1},{"from":0,"to":2,"at":2}]}):
         with pytest.raises(Exception):
             server.ChatProject(placed=bad)
+
+def test_chat_project_mirrors_who_made_each_part(client, monkeypatch):
+    # PROV.1: made mirrors made.js cleanMade (each maker once, "unknown" only first and never alone); the page sends
+    # it with every chat request, and it never reaches the prompt, which stays as before.
+    assert server.ChatProject().made is None
+    got=server.ChatProject(made={"notes":["person"],"harmony":["tandem","person"],"drums":["unknown","ai"]})
+    assert got.made.harmony==["tandem","person"] and got.made.voice2 is None
+    for bad in ({"notes":[]},{"notes":["unknown"]},{"notes":["ai","unknown"]},{"notes":["ai","ai"]},{"band":["ai"]},{"notes":["model"]}):
+        with pytest.raises(Exception):
+            server.ChatProject(made=bad)
+    monkeypatch.setenv("TANDEM_PROVIDER","openai-compatible")
+    seen=[]
+    async def fake(messages, config=None):
+        seen.append(messages[-1]["content"])
+        return '{"reply":"ok","actions":[]}'
+    monkeypatch.setattr(server,"invoke_llm",fake)
+    project={"bpm":100,"notes":[{"m":60,"t":0,"d":0.5}],"drums":[]}
+    for extra in ({},{"made":{}},{"made":{"notes":["person","ai"]}}):
+        r=run(client("POST","/api/chat",json={"message":"hi","project":{**project,**extra}}))
+        assert r.status_code==200, r.text
+    assert seen[0]==seen[1]==seen[2] and '"made"' not in seen[2]
 
 def test_chat_prompt_leaves_out_where_recordings_play(client, monkeypatch):
     # GROW.3: placed is accepted from the page but never written into the prompt, which stays as before.

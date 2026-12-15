@@ -267,3 +267,11 @@ test("DYN.1: the levels fixture writes exactly the checked-in score the schema t
   assert.equal(musicXml(levelled, { key: fixture.key, title: "Levels fixture" }),
     await readFile(new URL("./fixtures/notation-levels.musicxml", import.meta.url), "utf8"));
 });
+
+// PROV.1 round 34: words, a title or a credit holding a character XML 1.0 cannot hold are written without it.
+test("lyrics and a title holding a character XML cannot hold still write well-formed MusicXML", () => {
+  const xml = musicXml({ bpm: 120, instrument: "piano", notes: [{ m: 60, t: 0, d: 0.5 }], harmony: [], drums: [], lyrics: "la\u0000la" }, { title: "song\u0007￾" });
+  assert.doesNotMatch(xml, /[^\t\n\r -퟿-�\u{10000}-\u{10FFFF}]/u);
+  assert.match(xml, /<work-title>song<\/work-title>/);
+  assert.match(xml, /<text>lala<\/text>/);
+});

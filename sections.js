@@ -329,6 +329,7 @@ export function addEnding(project, { key, lengths = {}, through = 0 } = {}) {
   const chord = tonicChord(key, { previous: previous.length ? previous : null, ceiling: Math.min(...over) });
   const harmony = [...before, ...chord.map(m => ({ m, t: from, d: round3(to - from) })), ...chordsAfter];
   const beat = Array.isArray(project.drums) ? project.drums : [];
+  const hitsKept = beat.filter(h => h.t < from - EPS || h.t >= to - EPS).length;
   const drums = beat.length ? [
     ...beat.filter(h => h.t < from - EPS).map(h => ({ ...h })), { k: "kick", t: from }, { k: "snare", t: from },
     ...beat.filter(h => h.t >= to - EPS).map(h => ({ ...h })),
@@ -337,6 +338,11 @@ export function addEnding(project, { key, lengths = {}, through = 0 } = {}) {
   checkLimits("drums", drums);
   const voice2 = (project.voice2 || []).map(n => ({ ...n }));
   const sections = cleanSections([...kept, { name: "Outro", from, to }, ...after]);
+  // PROV.1: the parts none of whose events is kept outside the ending's bar (a chord only shortened is kept): written
+  // anew as a whole, even where the ending's chord or kick starts as a discarded one did (#198 review round 9).
+  const replaced = [];
+  if (chords.length && !before.length && !chordsAfter.length) replaced.push("harmony");
+  if (beat.length && !hitsKept) replaced.push("drums");
   const ends = [
     ...chordsAfter.map(n => n.t + n.d), ...drums.filter(h => h.t >= to - EPS).map(h => h.t),
     ...voice2.filter(n => n.t + n.d > to + EPS).map(n => n.t + n.d), ...after.map(x => x.to),
@@ -347,6 +353,6 @@ export function addEnding(project, { key, lengths = {}, through = 0 } = {}) {
     notes: (project.notes || []).map(n => ({ ...n })),
     harmony, voice2, drums,
     placed: cleanPlaced(project.placed), sections, index: kept.length,
-    later: ends.length ? round3(Math.max(...ends)) : null,
+    later: ends.length ? round3(Math.max(...ends)) : null, replaced,
   };
 }

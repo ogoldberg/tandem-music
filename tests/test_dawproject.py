@@ -120,3 +120,14 @@ def test_the_sections_are_markers_in_the_arrangement():
     plain = etree.parse(str(PROJECT))
     assert [t.get("name") for t in doc.find("Structure").iter("Track")] == [t.get("name") for t in plain.find("Structure").iter("Track")]
     assert plain.find("Arrangement/Markers") is None
+
+
+def test_the_made_project_is_valid_and_comments_who_made_each_track():
+    # PROV.1: tests/fixtures/made-dawproject.xml (make_made_fixture.mjs) says who made each note track in its
+    # comment, and is still valid DAWproject.
+    doc = etree.parse(str(FIXTURES / "made-dawproject.xml"))
+    assert_valid(schema("Project.xsd"), doc)
+    comments = {t.get("name"): t.get("comment") for t in doc.find("Structure").iter("Track")}
+    assert comments["Melody"] == "Melody: Made by you, then changed by the AI chat (a language model)."
+    assert comments["Harmony"].startswith("Chords: Written by Tandem's own generator")
+    assert comments["Band"] is None

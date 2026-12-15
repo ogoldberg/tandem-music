@@ -251,7 +251,7 @@ test("Play and the exports wait for the samples for a limited time only", () => 
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /await loadWithin\(samples,parts,3000\)/);
   // Export WAV, Export stems and Export how it grew all render through renderParts (EXP.1, EVO.1).
-  assert.match(html, /async function renderParts\(p,minFrames=0,\{voice=true\}=\{\}\)\{status\('Loading instruments'\);await loadWithin\(samples,sampleParts\(\),EXPORT_WAIT_MS\)/);
-  assert.match(html, /async function renderAudio\(\)\{const \{parts,frames,layers,note\}=await renderParts\(structuredClone\(state\)\)/);
+  assert.match(html, /async function renderParts\(p,minFrames=0,\{voice=true\}=\{\}\)\{const take=voice\?bestTake\(\):null,voiceSrc=voiceSource\(\);status\('Loading instruments'\);await loadWithin\(samples,sampleParts\(\),EXPORT_WAIT_MS\)/);
+  assert.match(html, /async function renderAudio\(\)\{const p=structuredClone\(state\),\{parts,frames,layers,note,voiceSrc\}=await renderParts\(p\)/);
   assert.doesNotMatch(html, /await samples\.load\(/);
 });

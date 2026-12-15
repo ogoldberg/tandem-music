@@ -11,6 +11,8 @@ import zipfile
 import numpy as np
 from playwright.sync_api import expect
 
+from test_made import icmt
+
 from test_capture import PHONE, open_capture, phone_page, record
 from test_studio import IDB_GET, OPFS_FILES, count, download, import_recording, tone_wav
 from conftest import ALL_CONTROLS, export_gain
@@ -89,7 +91,9 @@ def test_share_an_idea_and_open_it_in_a_fresh_profile_with_its_audio(browser, br
     # A standard zip that any tool reads: the DESK.3 project folder.
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         assert z.testzip() is None
-        assert z.namelist() == ["tandem.json", "project.json", "original.wav"]
+        assert z.namelist() == ["tandem.json", "project.json", "made.txt", "original.wav"]
+        # PROV.1: the idea says its one recording is the person's own, as sung.
+        assert "Your voice as recorded: Your recording, as you sang it." in z.read("made.txt").decode()
         meta = json.loads(z.read("tandem.json"))
         project = json.loads(z.read("project.json"))
         original = z.read("original.wav")
@@ -298,7 +302,7 @@ def test_share_downloads_the_file_where_files_cannot_be_shared(browser, browser_
         info.value.save_as(target)
     assert target.name.startswith("Idea · ") and target.name.endswith(".tandem.zip") and ":" not in target.name
     with zipfile.ZipFile(target) as z:
-        assert z.namelist() == ["tandem.json", "project.json", "original.wav"]
+        assert z.namelist() == ["tandem.json", "project.json", "made.txt", "original.wav"]  # PROV.1: made.txt
         assert json.loads(z.read("tandem.json"))["name"] == ""
 
 
@@ -388,8 +392,15 @@ def test_share_the_song_named_after_it_with_or_without_your_voice(studio, tmp_pa
     page.click("#sharesong")
     expect(page.locator("#status")).to_have_text("Shared Bus stop.wav with your voice.", timeout=40_000)
     without, with_voice = shares(page)
+    # PROV.1: the shared mix says who made each part, in its ICMT comment: the example's melody and drums are Tandem's
+    # generator's, and the voice is named only in the share that holds it.
+    tandem = "Written by Tandem's own generator (written rules, no AI model)."
+    parts = f"Made with Tandem. Who made each part: Melody: {tandem} Drums: {tandem}"
+    comments = []
     for shared in (without, with_voice):
         assert shared["name"] == "Bus stop.wav" and shared["type"] == "audio/wav" and shared["title"] == "Bus stop"
+        comments.append(icmt(base64.b64decode(shared["b64"])))
+    assert comments == [parts, f"{parts} Your voice: Your recording, as you sang it."], comments
     a, b = (song_samples(base64.b64decode(x["b64"])) for x in (without, with_voice))
     assert np.abs(a).max() > 0.01, "the arrangement is heard"
     # The difference is the take: its first tone (440 Hz) from zero, at the start of the song.
@@ -453,7 +464,7 @@ def test_a_saved_song_file_opens_again_with_its_recordings_and_name(studio, brow
     assert path.name == "Bus stop.tandem.zip"
     expect(page.locator("#status")).to_have_text("Saved Bus stop.tandem.zip with 1 recording.")
     with zipfile.ZipFile(path) as z:
-        assert z.namelist() == ["tandem.json", "project.json", "original.wav"]
+        assert z.namelist() == ["tandem.json", "project.json", "made.txt", "original.wav"]  # PROV.1: made.txt
         assert json.loads(z.read("tandem.json"))["name"] == "Bus stop"
         project = json.loads(z.read("project.json"))
         original = z.read("original.wav")

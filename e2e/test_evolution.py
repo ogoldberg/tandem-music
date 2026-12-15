@@ -91,7 +91,16 @@ def test_the_song_turns_from_the_take_into_the_mix_section_by_section(studio, tm
     for k in ("melody", "harmony", "drums"):
         stems[k] = stems[k] / g
     mix = samples(stems_zip.read("mix.wav")) / g
-    evolution = samples(download(page, "#exportevolution"))
+    evolution_wav = download(page, "#exportevolution")
+    evolution = samples(evolution_wav)
+    # PROV.1: the WAV says who made each stage it plays in its LIST/INFO ICMT comment.
+    comment = evolution_wav[evolution_wav.index(b"ICMT") + 8:].split(b"\0")[0].decode()
+    # #198 review round 6: every stage it plays, each with its own line (the project is from before PROV.1).
+    unknown = "Of unknown origin (made before Tandem kept track of who made each part)."
+    assert comment == ("Made with Tandem. Who made each part: "
+                       f"Melody: {unknown} Chords: {unknown} Drums: {unknown} "
+                       "Your voice as recorded: Your recording, as you sang it. "
+                       "Your voice, cleaned up: Your recording, cleaned up by Tandem (EQ, noise gate and compression, no AI model)."), comment
     expect(page.locator("#status")).to_contain_text(
         "Exported how the song grew: " + ", then ".join(LABELS[k] for k in STAGES))
 
