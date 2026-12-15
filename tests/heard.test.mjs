@@ -123,6 +123,24 @@ test("reports a settled sharp ending of 100 to 125 ms at the model's frame rate"
   }
 });
 
+test("a sharp 116 ms vibrato ending reads near its centre", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map((v, i) => i < 119 ? 60 : 60.62 + 0.3 * Math.sin(12 * Math.PI * (v - t[119]))) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  const marks = heardMarks(notes, pitch);
+  assert.deepEqual(marks.map(m => m.kind), ["sharp"]);
+  assert.ok(Math.abs(marks[0].cents - 62) <= 8, `ending centre: ${marks[0].cents} cents`);
+});
+
+test("wide 4.5 Hz vibrato centred on C4 gets no pitch mark", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => 60 + 0.75 * Math.sin(9 * Math.PI * v)) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  assert.deepEqual(heardMarks(notes, pitch), []);
+});
+
 test("vibrato around a sharp pitch reads as that pitch, whatever its rate, phase and length", () => {
   for (const hz of [4.5, 5, 5.5, 6, 6.5, 7]) for (let phase = 0; phase < 1; phase += 0.125) for (const d of [0.6, 1, 1.5]) {
     const t = Array.from({ length: Math.floor(d / frameTime(1)) }, (_, i) => frameTime(i));
