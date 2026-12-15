@@ -215,6 +215,38 @@ test("a sharp opening with two one-frame dropouts matches transcribed C4", () =>
   assert.deepEqual(heardMarks(notes, pitch), []);
 });
 
+test("a sharp middle hold survives one-frame dropouts", () => {
+  const t = Array.from({ length: 173 }, (_, i) => frameTime(i));
+  const start = t.findIndex(v => v >= 1);
+  const dropouts = [20, 50, 80, 120].map(ms => [start + Math.round(ms / 1000 / frameTime(1))]);
+  // Two missing frames in a row (23 ms) are still within frameGap.
+  for (const drops of [...dropouts, [93], [93, 137], [93, 94]]) {
+    const pitch = { t, m: t.map((v, i) => drops.includes(i) ? NaN : v >= 1 && v < 1.6 ? 60.62 : 60) };
+    const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+    assert.deepEqual(notes.map(n => n.m), [60], `drops ${drops}`);
+    assert.deepEqual(heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]),
+      [["sharp", 62]], `drops ${drops}`);
+  }
+});
+
+test("a real silence splits an in-tune hold without a pitch mark", () => {
+  const t = Array.from({ length: 173 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => v >= 0.9 && v < 1.1 ? NaN : 60) };
+  assert.deepEqual(heardMarks([note(60, 0, 2)], pitch), []);
+  assert.equal(heardSegments(pitch).length, 2);
+
+  // Neither brief sharp stretch on its own lasts long enough to settle.
+  const edges = { t, m: pitch.m.map((m, i) => Number.isFinite(m) && t[i] >= 0.85 && t[i] < 1.15 ? 60.62 : m) };
+  assert.deepEqual(heardMarks([note(60, 0, 2)], edges), []);
+});
+
+test("a one-frame dropout splits the drawing and does not add voiced duration", () => {
+  const t = Array.from({ length: 8 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map((_, i) => i === 0 || i === 2 ? 60 : NaN) };
+  assert.deepEqual(heardSegments(pitch), [[[t[0], 60]], [[t[2], 60]]]);
+  assert.deepEqual(heardMarks([note(60, 0, frameTime(8))], pitch).map(m => m.kind), ["unsung"]);
+});
+
 test("calls a large flat discrepancy well below the written note", () => {
   const [mark] = heardMarks([note(60)], line(0.6, () => 58.8));
   assert.equal(mark.kind, "flat");
@@ -271,6 +303,15 @@ test("placed and repeated clips carry pitch to song time and break at clip joins
   assert.deepEqual(heardSegments(placed).map(run => run[0]), [[2, 64], [2.5, 60], [4, 64]]);
   assert.deepEqual(heardMarks([note(64, 2, 0.5), note(60, 2.5, 0.5)], placed)
     .map(m => [m.kind, m.from, m.midi]), [["unwritten", 4, 64]]);
+});
+
+test("pitch comparisons do not join short sharp stretches across a clip cut", () => {
+  const pitch = line(1.5, t => (t >= 0.45 && t < 0.5) || (t >= 1 && t < 1.05) ? 60.62 : 60);
+  const placed = placeHeardLine(pitch, [
+    { from: 0, to: 0.5, at: 0 },
+    { from: 1, to: 1.5, at: 0.5 },
+  ]);
+  assert.deepEqual(heardMarks([note(60, 0, 1)], placed), []);
 });
 
 test("a 255 ms clip cut between frames preserves the full unwritten E4 hold", () => {

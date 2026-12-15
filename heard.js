@@ -11,7 +11,9 @@ import { frameTime, median, noteName } from "./contour.js";
 // A slide bridges notes no more than join seconds apart, with no settled first pitch. Its
 // endpoints must come within slideEnd semitones of the notes, steps cannot exceed slideStep,
 // and it may turn back by at most slideBack semitones from its farthest point along the slide.
-// A frame normally lasts until the next (~11.6 ms). Never bridge silence or a gap over frameGap.
+// A frame normally lasts until the next (~11.6 ms). Pitch comparisons keep a NaN dropout of
+// at most frameGap seconds (two normal frames) in the same run, without filling it in.
+// Timestamp jumps over frameGap and clip boundaries still break the run.
 export const HEARD_OPTIONS = Object.freeze({
   attack: 0.08, settle: 0.10, settleSpan: 1, settleDrift: 0.25, pitchCents: 50, largeCents: 100,
   smooth: 0.25, hold: 0.25, holdSpan: 1, voicedShare: 0.30,
@@ -25,12 +27,17 @@ function frameEnd(from, next, frameGap) {
   return hop >= 0 && hop <= frameGap ? next : from + FRAME;
 }
 
-function voicedRuns({ t, m }, frameGap) {
+function voicedRuns({ t, m, hardBreaks }, frameGap, bridgeDropouts = false) {
   const runs = [];
   let run = [];
   for (let i = 0; i < t.length; i++) {
-    if (!Number.isFinite(m[i])) { run = []; continue; }
-    if (!run.length || t[i] - run.at(-1).from > frameGap) { run = []; runs.push(run); }
+    if (!Number.isFinite(m[i])) {
+      if (!bridgeDropouts || !Number.isNaN(m[i]) || hardBreaks?.has(i) || t[i] - t[i - 1] > frameGap) run = [];
+      continue;
+    }
+    const previous = run.at(-1);
+    const gapStart = Number.isNaN(m[i - 1]) ? previous?.to : previous?.from;
+    if (!previous || t[i] - gapStart > frameGap) { run = []; runs.push(run); }
     run.push({ from: t[i], to: frameEnd(t[i], t[i + 1], frameGap), m: m[i] });
   }
   return runs;
@@ -45,7 +52,7 @@ export function heardSegments(line) {
 // including adjacent clips from different places in the take.
 export function placeHeardLine(line, clips) {
   if (clips == null) return line;
-  const t = [], m = [];
+  const t = [], m = [], hardBreaks = new Set();
   for (const clip of clips) {
     for (let i = 0; i < line.t.length && line.t[i] < clip.to; i++) {
       const from = line.t[i], next = line.t[i + 1];
@@ -55,14 +62,16 @@ export function placeHeardLine(line, clips) {
       m.push(line.m[i]);
       // Preserve source silence when the frame ends before the next timestamp or clip boundary.
       if (Number.isFinite(line.m[i]) && end < Math.min(next ?? Infinity, clip.to)) {
+        hardBreaks.add(t.length);
         t.push(clip.at + (end - clip.from));
         m.push(NaN);
       }
     }
+    hardBreaks.add(t.length);
     t.push(clip.at + (clip.to - clip.from));
     m.push(NaN);
   }
-  return { t, m };
+  return { t, m, hardBreaks };
 }
 
 function within(runs, from, to) {
@@ -204,15 +213,10 @@ function settled(runs, o) {
   return null;
 }
 
-function differsFromPreviousRun(pitch, previousRun, from, o) {
-  const approach = previousRun.filter(f => f.to > from - Math.max(o.smooth, o.settle));
-  return !approach.length || outsidePitchBand(pitch, approach, o.settleDrift / 2);
-}
-
-function* pitchChanges(run, o, previousRun) {
+function* pitchChanges(run, o, resumed = false) {
   const lookback = Math.max(o.smooth, o.settle);
   let before = 0, end = 0;
-  for (let start = previousRun ? 0 : 1; start < run.length; start++) {
+  for (let start = resumed ? 0 : 1; start < run.length; start++) {
     const from = run[start].from;
     while (before < start && run[before].to <= from - lookback) before++;
     end = Math.max(end, start);
@@ -220,13 +224,9 @@ function* pitchChanges(run, o, previousRun) {
     if (end === run.length) break;
     const pitches = run.slice(start, end + 1).map(f => f.m);
     if (Math.max(...pitches) - Math.min(...pitches) > Math.min(o.settleDrift, o.settleSpan) + EPS) continue;
-    // Compare with the recent approach, looking across the dropout for the first window
-    // of a resumed run. With no frames in that lookback, the resumed window stands alone.
+    // The first window after silence stands on its own. Later windows have a voiced approach.
     const pitch = median(pitches);
-    const changed = start === 0
-      ? differsFromPreviousRun(pitch, previousRun, from, o)
-      : outsidePitchBand(pitch, run.slice(before, start), o.settleDrift / 2);
-    if (changed) yield pitch;
+    if (start === 0 || outsidePitchBand(pitch, run.slice(before, start), o.settleDrift / 2)) yield pitch;
   }
 }
 
@@ -235,12 +235,9 @@ function* settledExcursions(runs, o) {
     // A separate voiced run can settle independently on a different pitch.
     if (i > 0 && i < runs.length - 1) {
       const hold = settled([run], o);
-      if (hold) {
-        const pitch = centre(hold);
-        if (differsFromPreviousRun(pitch, runs[i - 1], run[0].from, o)) yield pitch;
-      }
+      if (hold) yield centre(hold);
     }
-    yield* pitchChanges(run, o, runs[i - 1]);
+    yield* pitchChanges(run, o, i > 0);
     if (o.smooth <= 0) continue;
     // Look for longer holds after smoothing across the vibrato, using complete windows
     // so the attack and the edges of voiced runs cannot skew the median.
@@ -277,6 +274,7 @@ function slid(a, b, runs, o) {
 export function heardMarks(notes, line, options = {}) {
   const o = { ...HEARD_OPTIONS, ...options };
   const runs = voicedRuns(line, o.frameGap);
+  const pitchRuns = notes.length ? voicedRuns(line, o.frameGap, true) : [];
   const written = notes.map((n, i) => ({ ...n, i, end: n.t + n.d })).sort((a, b) => a.t - b.t);
   const marks = [], sliding = new Set();
   for (let i = 1; i < written.length; i++) {
@@ -288,7 +286,7 @@ export function heardMarks(notes, line, options = {}) {
   }
   for (const n of written) {
     const range = { from: n.t, to: n.end, note: n.i }, name = noteName(n.m);
-    const inside = within(runs, n.t, n.end);
+    const inside = within(pitchRuns, n.t, n.end);
     const voiced = inside.flat().reduce((sum, f) => sum + f.to - f.from, 0);
     if (voiced + EPS < n.d * o.voicedShare) {
       marks.push({ kind: "unsung", ...range, words: `No voice was heard under this note (${name}).` });
