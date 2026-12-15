@@ -52,6 +52,34 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
 });
 
+test("a negation turns only the next feeling in its clause, up to six words ahead", () => {
+  assert.equal(readMood("I don't want it sad"), null);
+  assert.equal(readMood("not at all sad"), null);
+  assert.equal(readMood("I don't want it to sound too sad"), null);
+  assert.equal(readMood("I don't want it sad, I want it happy").mood.id, "joyful");
+  assert.equal(readMood("I don't want it, sad is fine").mood.id, "sad");
+  assert.equal(readMood("I don't want it but sad is fine").mood.id, "sad");
+  assert.equal(readMood("not sad and happy").mood.id, "joyful");
+  assert.equal(readMood("not at all bitter sweet and calm").mood.id, "calm");
+  assert.equal(readMood("without the piano in the first verse sad").mood.id, "sad");
+  assert.equal(readMood("I don't think I'd really love it sad"), null);
+});
+
+test("love and like after a modal ask for a feeling", () => {
+  assert.equal(readMood("I'd love a sad song").mood.id, "sad");
+  assert.equal(readMood("I would love it to feel sad").mood.id, "sad");
+  assert.equal(readMood("we'd really love something calm").mood.id, "calm");
+  assert.equal(readMood("I would so love a calm song").mood.id, "calm");
+  assert.equal(readMood("I should love a sad song").mood.id, "sad");
+  assert.equal(readMood("I'd like a sad song").mood.id, "sad");
+  assert.equal(readMood("I’d love a song"), null);
+  assert.equal(readMood("a love song").mood.id, "tender");
+  assert.equal(readMood("full of love").mood.id, "tender");
+  assert.equal(readMood("tender and loving").mood.id, "tender");
+  assert.equal(readMood("if I could, love would fill the song").mood.id, "tender");
+  assert.equal(readMood("I would. Love is the theme.").mood.id, "tender");
+});
+
 test("a short listed word matches itself and its endings, not a longer word that starts with it", () => {
   assert.ok(wordMatches("funny", "fun") && wordMatches("fun", "fun"));
   assert.ok(!wordMatches("funeral", "fun"));
