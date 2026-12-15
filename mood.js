@@ -132,6 +132,13 @@ export function moodById(id) {
 
 // Words that turn the next feeling word round ("not sad", "never happy"); a turned word is not counted.
 const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt", "weren't", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "won't", "wont", "can't", "cant", "shouldn't", "less", "nothing", "nor", "neither"]);
+const NEGATION_SKIPS = new Set([
+  "it", "to", "at", "all", "be", "being", "too", "so", "really", "very", "quite",
+  "want", "wants", "wanted", "sound", "sounds", "feel", "feels", "a", "an", "the",
+  "i", "me", "we", "you", "i'd", "think", "do", "any", "anything", "make",
+  "seem", "seems", "look", "looks", "get", "go", "come", "out", "as", "kind", "sort", "of",
+  "overly", "super", "remotely", "even", "just", "particularly",
+]);
 // The words heard, in the order the description says them, each once.
 const inOrder = words => [...new Set([...words].sort((a, b) => a.at - b.at).map(w => w.word))];
 // What ends a clause, and with it a phrase or a negation's reach.
@@ -179,13 +186,13 @@ export function readMood(text) {
   }
   const wanting = (t, i) => /^(love|like)$/.test(t.word) &&
     [tokens[i - 1], tokens[i - 2]].some(start => start && WANTING_MODAL.test(plain.slice(start.at, t.at)));
-  // A negation skips words that name no feeling and turns only the next feeling word or phrase,
-  // if it starts within six words after the negation. CLAUSE_END or "but" cuts its reach short.
+  // A negation turns only the next feeling word or phrase. Filler words, used phrase words and a wanting
+  // "love" or "like" let it keep looking. Other words without a feeling, CLAUSE_END or "but" end its reach.
   let negation = null;
   tokens.forEach((t, i) => {
     if (t.word === "but" || (i > 0 && CLAUSE_END.test(plain.slice(tokens[i - 1].end, t.at)))) negation = null;
     if (NEGATIONS.has(t.word)) {
-      negation = i;
+      negation = t;
       return;
     }
     const phrase = phrases.get(i);
@@ -194,8 +201,11 @@ export function readMood(text) {
     // ending is tried ("bright" is joyful).
     const named = phrase?.mood ?? MOODS.find(m => t.word === m.id || t.word === m.name.toLowerCase() || m.words.includes(t.word)) ??
       MOODS.find(m => m.words.some(w => !w.includes(" ") && wordMatches(t.word, w)));
-    if (!named) return;
-    if (negation === null || i - negation > 6) note(named, phrase?.word ?? t.word, t.at);
+    if (!named) {
+      if (!NEGATION_SKIPS.has(t.word)) negation = null;
+      return;
+    }
+    if (negation === null) note(named, phrase?.word ?? t.word, t.at);
     negation = null;
   });
   if (!found.size) return null;

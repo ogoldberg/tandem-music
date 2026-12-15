@@ -52,7 +52,7 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
 });
 
-test("a negation turns only the next feeling in its clause, up to six words ahead", () => {
+test("a negation turns only the next feeling in its clause, past filler words only", () => {
   assert.equal(readMood("I don't want it sad"), null);
   assert.equal(readMood("not at all sad"), null);
   assert.equal(readMood("I don't want it to sound too sad"), null);
@@ -63,6 +63,18 @@ test("a negation turns only the next feeling in its clause, up to six words ahea
   assert.equal(readMood("not at all bitter sweet and calm").mood.id, "calm");
   assert.equal(readMood("without the piano in the first verse sad").mood.id, "sad");
   assert.equal(readMood("I don't think I'd really love it sad"), null);
+});
+
+test("a negated part of the arrangement does not turn the feeling after it", () => {
+  for (const [description, mood] of [
+    ["something without drums that feels calm", "calm"],
+    ["no drums and calm", "calm"],
+    ["a song with no vocals that feels hopeful", "hopeful"],
+    ["less drums more joy", "joyful"],
+    ["never stop being happy", "joyful"],
+  ]) {
+    assert.equal(readMood(description)?.mood.id ?? null, mood, description);
+  }
 });
 
 test("love and like after a modal ask for a feeling", () => {

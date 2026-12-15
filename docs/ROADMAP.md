@@ -765,7 +765,7 @@ The person describes the emotion they want the song to evoke, and Tandem helps t
   - MOOD.2 was tested only with canned replies. Add `tools/chat-eval` cases: descriptions with no listed word ("the last day of school", "a Sunday with nobody home"), a follow-up with the `Feel:` line ("darker", "less busy"), and requests that must not use `set_feel`; score that the feeling is a sensible one, the shape is valid, and the melody and tempo are left alone. Record the results in docs/TESTING.md.
   - **Acceptance:** `tests/test_chat_eval.py` covers the new cases with a mocked model; a results table for at least one real model.
 - [x] **MOOD.6** Reading the words without a model: what the 2026-12-07 review left
-  - A negation turns the next feeling within six words in its clause, and requests like "I'd love" or "would really like" name no feeling on their own.
+  - A negation turns the next feeling in its clause, skipping filler words only. Other words that name no feeling end its reach. Request verbs in phrases like "I'd love" or "would really like" are also skipped.
   - From the independent review of PR #181 (P3s, not fixed): a negation reaches only two words ("I don't want it sad" and "not at all sad" read as sad); a verb of wanting counts as a feeling ("I'd love a sad song" reads as bittersweet). The model path does not have these two.
   - **Acceptance:** Node tests for each reading.
 - [ ] **MOOD.7** Check the tablet layout with the Make it feel group in the Ask Tandem panel
