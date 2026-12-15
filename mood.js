@@ -206,6 +206,7 @@ export function readMood(text) {
   // let it reach farther to the first feeling.
   let lastNeg = null;
   let negation = false;
+  let requestNo = null; // the last "no" read as introducing a request
   tokens.forEach((t, i) => {
     const clauseStart = startsClause(i);
     if (clauseStart || t.word === "but") {
@@ -213,8 +214,11 @@ export function readMood(text) {
       negation = false;
     }
     if (NEGATIONS.has(t.word)) {
-      // A clause-initial "no" can introduce a request, as in "no make it happy".
-      if (t.word === "no" && clauseStart && !hasNearbyFeeling(i)) return;
+      // A clause-initial "no" can introduce a request, as in "no make it happy"; so can a "no" repeating it ("no no ...").
+      if (t.word === "no" && (clauseStart || requestNo === i - 1) && !hasNearbyFeeling(i)) {
+        requestNo = i;
+        return;
+      }
       lastNeg = i;
       negation = true;
       return;

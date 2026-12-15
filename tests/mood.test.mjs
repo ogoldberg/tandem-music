@@ -127,6 +127,8 @@ test("a bare no at the start of a clause can introduce a request", () => {
     "no just make it happy",
     "no it needs to be happy",
     "no I'd love it happy",
+    "no no make it happy",
+    "no no no, make it happy",
   ]) {
     assert.equal(readMood(description)?.mood.id, "joyful", description);
   }
@@ -134,6 +136,7 @@ test("a bare no at the start of a clause can introduce a request", () => {
   assert.equal(readMood("no sad songs"), null);
   assert.equal(readMood("no, not sad"), null);
   assert.equal(readMood("no more bitter sweet songs"), null);
+  assert.equal(readMood("no no sad songs"), null);
 });
 
 test("love and like after a modal ask for a feeling", () => {
