@@ -40,6 +40,7 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood(null), null);
   assert.equal(readMood("something with guitars"), null);
   assert.equal(readMood("not sad"), null);
+  assert.equal(readMood("never happy"), null);
   assert.equal(readMood("not sad at all, joyful").mood.id, "joyful");
   assert.equal(readMood("never angry, just calm").mood.id, "calm");
   // A negation ends with its clause: what comes after the comma, the full stop or "but" is asked for.
@@ -52,7 +53,7 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
 });
 
-test("a negation turns only the next feeling in its clause, past filler words only", () => {
+test("a negation turns only the next feeling in its clause, even past filler words", () => {
   assert.equal(readMood("I don't want it sad"), null);
   assert.equal(readMood("not at all sad"), null);
   assert.equal(readMood("I don't want it to sound too sad"), null);
@@ -77,7 +78,37 @@ test("a negated part of the arrangement does not turn the feeling after it", () 
   }
 });
 
+test("a negation reaches past liking and needing verbs to the feeling", () => {
+  for (const description of [
+    "I don't like sad songs",
+    "I don't love sad songs",
+    "I don't enjoy sad songs",
+    "I do not like sad songs",
+    "we don't like sad",
+    "I don't need sad",
+    "he never likes sad songs",
+    "he never loves sad songs",
+    "he never enjoys sad songs",
+    "he never needs sad songs",
+  ]) {
+    assert.equal(readMood(description), null, description);
+  }
+});
+
+test("a bare no at the start of a clause can introduce a request", () => {
+  for (const description of [
+    "no I want it happy",
+    "no make it happy",
+    "no we want it happy",
+    "actually, no make it happy",
+  ]) {
+    assert.equal(readMood(description)?.mood.id, "joyful", description);
+  }
+  assert.equal(readMood("no happy songs"), null);
+});
+
 test("love and like after a modal ask for a feeling", () => {
+  assert.equal(readMood("I'd love it happy").mood.id, "joyful");
   assert.equal(readMood("I'd love a sad song").mood.id, "sad");
   assert.equal(readMood("I would love it to feel sad").mood.id, "sad");
   assert.equal(readMood("we'd really love something calm").mood.id, "calm");

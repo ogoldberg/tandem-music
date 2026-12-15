@@ -139,6 +139,8 @@ const NEGATION_SKIPS = new Set([
   "seem", "seems", "look", "looks", "get", "go", "come", "out", "as", "kind", "sort", "of",
   "overly", "super", "remotely", "even", "just", "particularly",
 ]);
+const NEGATED_VERBS = new Set(["like", "likes", "love", "loves", "enjoy", "enjoys", "need", "needs"]);
+const REQUEST_STARTS = new Set(["i", "we", "make"]);
 // The words heard, in the order the description says them, each once.
 const inOrder = words => [...new Set([...words].sort((a, b) => a.at - b.at).map(w => w.word))];
 // What ends a clause, and with it a phrase or a negation's reach.
@@ -186,17 +188,22 @@ export function readMood(text) {
   }
   const wanting = (t, i) => /^(love|like)$/.test(t.word) &&
     [tokens[i - 1], tokens[i - 2]].some(start => start && WANTING_MODAL.test(plain.slice(start.at, t.at)));
-  // A negation turns only the next feeling word or phrase. Filler words, used phrase words and a wanting
-  // "love" or "like" let it keep looking. Other words without a feeling, CLAUSE_END or "but" end its reach.
+  // A negation turns only the next feeling word or phrase. Filler words, used phrase words and verbs like
+  // "love" in "don't love" or "I'd love" let it keep looking. Other words without a feeling or a new clause end its reach.
   let negation = null;
   tokens.forEach((t, i) => {
-    if (t.word === "but" || (i > 0 && CLAUSE_END.test(plain.slice(tokens[i - 1].end, t.at)))) negation = null;
+    const previous = tokens[i - 1];
+    const startsClause = !previous || previous.word === "but" || CLAUSE_END.test(plain.slice(previous.end, t.at));
+    if (startsClause || t.word === "but") negation = null;
     if (NEGATIONS.has(t.word)) {
+      // A clause-initial "no" can introduce a request, as in "no make it happy".
+      if (t.word === "no" && startsClause && REQUEST_STARTS.has(tokens[i + 1]?.word)) return;
       negation = t;
       return;
     }
     const phrase = phrases.get(i);
     if ((!phrase && used.has(i)) || wanting(t, i)) return;
+    if (negation !== null && NEGATED_VERBS.has(t.word)) return;
     // A word listed as it is belongs to that feeling ("brighter" is hopeful), before a shorter listed word with an
     // ending is tried ("bright" is joyful).
     const named = phrase?.mood ?? MOODS.find(m => t.word === m.id || t.word === m.name.toLowerCase() || m.words.includes(t.word)) ??
