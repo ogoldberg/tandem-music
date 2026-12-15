@@ -113,6 +113,10 @@ test("a negation reaches past liking and needing verbs to the feeling", () => {
     "he never loves sad songs",
     "he never enjoys sad songs",
     "he never needs sad songs",
+    // The feeling three or more words past the negation, so only skipping the verb reaches it.
+    "I don't like it too sad",
+    "I don't love it so sad",
+    "we never need it really sad",
   ]) {
     assert.equal(readMood(description), null, description);
   }
