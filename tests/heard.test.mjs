@@ -46,6 +46,45 @@ test("a settled returning excursion below the pitch threshold matches", () => {
   assert.deepEqual(returningExcursion(0.49), []);
 });
 
+function marksAfterDropout(resumedPitch, frames = 129) {
+  const t = Array.from({ length: frames }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => v < 0.35 ? 60 : v < 0.41 ? NaN : resumedPitch(v)) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  return heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]);
+}
+
+test("reports a sharp hold after a dropout whether it returns to C4 or lasts to the end", () => {
+  assert.deepEqual({
+    returns: marksAfterDropout(t => t < 0.73 ? 60.62 : 60),
+    endsSharp: marksAfterDropout(() => 60.62, 63),
+  }, {
+    returns: [["sharp", 62]],
+    endsSharp: [["sharp", 62]],
+  });
+});
+
+test("requires a settled pitch within the voiced run after a dropout", () => {
+  assert.deepEqual({
+    inTune: marksAfterDropout(() => 60),
+    vibrato: marksAfterDropout(t => 60 + 0.55 * Math.sin(2 * Math.PI * 6 * (t - 0.41))),
+    // At the model rate, the resumed run starts at frame 36. Nine frames meet 100 ms.
+    eightFrames: marksAfterDropout(t => t < frameTime(44) ? 60.62 : 60),
+    nineFrames: marksAfterDropout(t => t < frameTime(45) ? 60.62 : 60),
+    // Another dropout isolates the middle run, which holds a sharp pitch with vibrato.
+    middleRun: marksAfterDropout(t => {
+      if (t < 0.73) return 60.62 + 0.33 * Math.cos(2 * Math.PI * 6 * (t - 0.41));
+      return t < 0.79 ? NaN : 60;
+    }),
+  }, {
+    inTune: [],
+    vibrato: [],
+    eightFrames: [],
+    nineFrames: [["sharp", 62]],
+    middleRun: [["sharp", 61]],
+  });
+});
+
 test("reports the largest settled excursion even if there is another sharp hold at the end", () => {
   const pitch = line(1.5, t => {
     if (t >= 0.3 && t < 0.65) return 59.22;

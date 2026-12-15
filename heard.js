@@ -193,10 +193,10 @@ function settled(runs, o) {
   return null;
 }
 
-function* pitchChanges(run, o) {
+function* pitchChanges(run, o, resumed = false) {
   const lookback = Math.max(o.smooth, o.settle);
   let before = 0, end = 0;
-  for (let start = 1; start < run.length; start++) {
+  for (let start = resumed ? 0 : 1; start < run.length; start++) {
     const from = run[start].from;
     while (before < start && run[before].to <= from - lookback) before++;
     end = Math.max(end, start);
@@ -204,9 +204,10 @@ function* pitchChanges(run, o) {
     if (end === run.length) break;
     const pitches = run.slice(start, end + 1).map(f => f.m);
     if (Math.max(...pitches) - Math.min(...pitches) > Math.min(o.settleDrift, o.settleSpan) + EPS) continue;
-    // A flat window must be outside the pitch band the approach already covered.
+    // At a resumption, the first flat window stands on its own. Otherwise compare it
+    // with the pitch band of the approach within this run.
     const pitch = median(pitches);
-    if (outsidePitchBand(pitch, run.slice(before, start), o.settleDrift / 2)) yield pitch;
+    if (start === 0 || outsidePitchBand(pitch, run.slice(before, start), o.settleDrift / 2)) yield pitch;
   }
 }
 
@@ -217,7 +218,7 @@ function* settledExcursions(runs, o) {
       const pitch = settled([run], o);
       if (pitch) yield centre(pitch);
     }
-    yield* pitchChanges(run, o);
+    yield* pitchChanges(run, o, i > 0);
     if (o.smooth <= 0) continue;
     // Look for longer holds after smoothing across the vibrato, using complete windows
     // so the attack and the edges of voiced runs cannot skew the median.
