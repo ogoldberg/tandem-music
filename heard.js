@@ -6,7 +6,8 @@ import { frameTime, median, noteName } from "./contour.js";
 // A hold's settled ending is where its pitch, median-smoothed over smooth seconds (longer than a
 // vibrato cycle), stays within settleDrift semitones of its last smoothed value.
 // Vibrato wider than settleSpan is centred using complete cycles before comparing pitches.
-// A distinct short vibrato ending uses the centre of its own pitch range once it has settle voiced seconds.
+// A distinct short vibrato ending uses the centre of its pitch range after a sustained swing
+// and at least settle voiced seconds.
 // Report a difference over pitchCents (or "well above/below" over largeCents).
 // Outside all written notes, a hold needs hold seconds within holdSpan semitones. An unsung
 // note has voice over less than voicedShare of its duration, including its attack.
@@ -165,19 +166,23 @@ function centreWideVibrato(run, o) {
 
 function shortVibratoEnding(run, o, duration) {
   const end = run.at(-1).to;
-  let low = Infinity, high = -Infinity, direction = 0, turned = false;
+  let low = Infinity, high = -Infinity, maxStep = 0, direction = 0, turned = false;
   let ending;
   for (let start = run.length - 1; start > 0 && end - run[start].from <= o.smooth; start--) {
     const pitch = run[start].m;
     low = Math.min(low, pitch);
     high = Math.max(high, pitch);
-    if (high - low > o.settleSpan) break;
+    const swing = high - low;
+    if (swing > o.settleSpan) break;
     if (start < run.length - 1) {
-      const next = Math.sign(run[start + 1].m - pitch);
+      const step = run[start + 1].m - pitch;
+      maxStep = Math.max(maxStep, Math.abs(step));
+      const next = Math.sign(step);
       if (next && direction && direction !== next) turned = true;
       if (next) direction = next;
     }
-    if (!turned || high - low <= o.settleDrift || duration(start) < o.settle - EPS) continue;
+    // As with a full cycle, a jump larger than half the swing rules out vibrato.
+    if (!turned || swing <= o.settleDrift || maxStep > swing / 2 || duration(start) < o.settle - EPS) continue;
     let before = start - 1;
     while (before > 0 && run[before - 1].to > run[start].from - o.smooth) before--;
     const [earlierLow, earlierHigh] = pitchBand(run.slice(before, start), o.settleDrift / 2);

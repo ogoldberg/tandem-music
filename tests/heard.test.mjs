@@ -133,6 +133,14 @@ test("a sharp 116 ms vibrato ending reads near its centre", () => {
   assert.ok(Math.abs(marks[0].cents - 62) <= 8, `ending centre: ${marks[0].cents} cents`);
 });
 
+test("a single stray frame in a slightly sharp ending gets no pitch mark", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map((_, i) => i < 119 ? 60 : i === 124 ? 60.9 : 60.2) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  assert.deepEqual(heardMarks(notes, pitch), []);
+});
+
 test("wide 4.5 Hz vibrato centred on C4 gets no pitch mark", () => {
   const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
   const pitch = { t, m: t.map(v => 60 + 0.75 * Math.sin(9 * Math.PI * v)) };
