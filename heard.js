@@ -8,7 +8,8 @@ import { frameTime, median, noteName } from "./contour.js";
 // Vibrato wider than settleSpan is centred using complete cycles before comparing pitches.
 // A distinct short vibrato ending uses the centre of its pitch range after a sustained swing
 // and at least settle voiced seconds, with a quarter of that time on each side of the centre.
-// With only one turn, the swing must still be moving at the end and finish on the opposite side.
+// With only one turn, it must cross the centre after the turn and spend at least a quarter of its
+// voiced time there, finishing in motion on the opposite side from where it started.
 // Report a difference over pitchCents (or "well above/below" over largeCents).
 // Outside all written notes, a hold needs hold seconds within holdSpan semitones. An unsung
 // note has voice over less than voicedShare of its duration, including its attack.
@@ -192,9 +193,11 @@ function shortVibratoEnding(run, o, duration) {
     const [earlierLow, earlierHigh] = pitchBand(run.slice(before, start), o.settleDrift / 2);
     if (low > earlierHigh || high < earlierLow) {
       const midpoint = (low + high) / 2;
-      // One turn can be part of a cycle if the ending is still moving across the centre.
+      // With one turn, ending past the centre in the direction of travel proves it crossed
+      // after the turn. All the time on that side then counts toward the quarter below.
       if (turns === 1 && (Math.abs(endStep) <= EPS ||
-          (pitch - midpoint) * (last.m - midpoint) >= 0)) continue;
+          (pitch - midpoint) * (last.m - midpoint) >= 0 ||
+          (last.m - midpoint) * Math.sign(endStep) <= EPS)) continue;
       let above = 0, below = 0;
       for (let i = start; i < run.length; i++) {
         const f = run[i];

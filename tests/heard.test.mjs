@@ -150,21 +150,71 @@ test("a single smoothed bump in a slightly sharp ending gets no pitch mark", () 
   assert.deepEqual(heardMarks(notes, pitch), []);
 });
 
+function assertUnmarkedC4(pitch, label) {
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60], label);
+  assert.deepEqual(heardMarks(notes, pitch), [], label);
+}
+
+for (const sign of [1, -1]) {
+  test(`a ${sign > 0 ? "bump" : "dip"} cut off in the last frames gets no pitch mark`, () => {
+    const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+    const edge = [60.4, 60.65, 60.9, 60.65];
+    const m = t.map((_, i) => i < 119 ? 60 : 60 + sign * ((edge[i - 125] ?? 60.15) - 60));
+    assertUnmarkedC4({ t, m });
+  });
+}
+
 test("single bumps of different heights, widths and positions get no pitch mark", () => {
-  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  // Keep the frame numbers of the repros and enough in-tune lead-in for the lookback.
+  const firstFrame = 84, endingFrame = 119, lastFrame = 128;
+  const t = Array.from({ length: lastFrame - firstFrame + 1 }, (_, i) => frameTime(firstFrame + i));
+  const bump = (level, peak, sign, rise, fall, plateau, peakFrame) => t.map((_, i) => {
+    const frame = firstFrame + i;
+    if (frame < endingFrame) return 60;
+    const offset = frame - peakFrame;
+    const height = Math.max(0, Math.min(1, 1 + offset / rise, 1 - (offset - plateau) / fall));
+    return 60 + sign * (level - 60 + (peak - level) * height);
+  });
   for (const level of [60.1, 60.15, 60.2, 60.25, 60.3]) {
     for (const peak of [60.6, 60.7, 60.8, 60.9]) {
       for (let halfWidth = 1; halfWidth <= 4; halfWidth++) {
         for (let peakFrame = 121; peakFrame <= 126; peakFrame++) {
           const label = `level ${level}, peak ${peak}, half-width ${halfWidth}, frame ${peakFrame}`;
-          const pitch = { t, m: t.map((_, i) => {
-            const bump = Math.max(0, 1 - Math.abs(i - peakFrame) / halfWidth);
-            return i < 119 ? 60 : level + (peak - level) * bump;
-          }) };
-          const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
-          assert.deepEqual(notes.map(n => n.m), [60], label);
-          assert.deepEqual(heardMarks(notes, pitch), [], label);
+          const m = bump(level, peak, 1, halfWidth, halfWidth, 0, peakFrame);
+          assertUnmarkedC4({ t, m }, label);
         }
+      }
+    }
+  }
+  // Two to five frames from the baseline to the peak or back leave one to four slope samples.
+  for (const sign of [1, -1]) for (let rise = 2; rise <= 5; rise++) {
+    for (let fall = 2; fall <= 5; fall++) for (let plateau = 0; plateau <= 1; plateau++) {
+      for (let peakFrame = endingFrame - 1 + rise; peakFrame <= lastFrame + 1; peakFrame++) {
+        const m = bump(60.15, 60.9, sign, rise, fall, plateau, peakFrame);
+        // A peak beyond the last frame tests an ending cut off on the way up.
+        const outside = m.slice(endingFrame - firstFrame).filter(v => Math.abs(v - 60) > 0.5).length;
+        if (outside === 0 || outside > 3) continue;
+        const label = `sign ${sign}, rise ${rise}, fall ${fall}, plateau ${plateau}, frame ${peakFrame}`;
+        assertUnmarkedC4({ t, m }, label);
+      }
+    }
+  }
+});
+
+test("two brief bumps spend too little time on one side of the midpoint to mark the pitch", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  const level = 60.15;
+  for (const peak of [60.7, 60.9]) {
+    for (const halfWidth of [1, 2]) for (let first = 120; first <= 123; first++) {
+      for (let gap = 2; gap <= 5; gap++) {
+        const m = t.map((_, i) => {
+          if (i < 119) return 60;
+          const distance = Math.min(Math.abs(i - first), Math.abs(i - first - gap));
+          return level + (peak - level) * Math.max(0, 1 - distance / halfWidth);
+        });
+        const label = `peak ${peak}, half-width ${halfWidth}, first ${first}, gap ${gap}`;
+        assertUnmarkedC4({ t, m }, label);
       }
     }
   }
