@@ -2,6 +2,7 @@
 import base64
 import re
 import wave
+from statistics import median
 
 import numpy as np
 from playwright.sync_api import expect
@@ -10,9 +11,9 @@ from conftest import show_part
 from test_studio import import_recording
 
 
-def heard_wav(path, rate=48000, only_high=False):
-    """Three soft-edged hums, with a high sustained pitch between two in range (only_high: the in-range hums silent)."""
-    pitch = np.repeat([60, 99, 64], rate)
+def heard_wav(path, rate=48000, only_high=False, pitches=(60, 99, 64)):
+    """Soft-edged hums, each in its own second."""
+    pitch = np.repeat(pitches, rate)
     t = np.arange(pitch.size) / rate
     u = t % 1
     env = np.clip(np.minimum(u - 0.1, 0.85 - u) / 0.035, 0, 1)
@@ -140,3 +141,37 @@ def test_a_held_pitch_with_no_note_written_is_still_shown(studio, tmp_path):
     mark = page.locator('#melodyroll .heardmark[data-kind="unwritten"]')
     expect(mark).to_have_count(1)
     expect(mark).to_have_attribute("title", "You held about D♯7 here; no note was written for it.")
+
+
+def test_heard_line_gives_unwritten_high_pitches_distinct_rows(studio, tmp_path):
+    page = studio
+    import_recording(page, heard_wav(tmp_path / "high-pair.wav", pitches=(60, 99, 103, 64)))
+    page.select_option("#mode", "melody")
+    page.select_option("#transcriber", "basic-pitch")
+    page.click("#analyze")
+    expect(page.locator("#status")).to_have_text("Transcription complete", timeout=60000)
+    show_part(page, "melody")
+    roll = page.locator("#melodyroll")
+    notes = roll.locator(".note")
+    expect(notes).to_have_count(2)
+    expect(notes.nth(0)).to_have_attribute("title", re.compile(r"^MIDI 60 at "))
+    expect(notes.nth(1)).to_have_attribute("title", re.compile(r"^MIDI 64 at "))
+    toggle = page.locator("#melodyheard")
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    path = roll.locator("svg.heardline path")
+    toggle.click()
+    expect(path).to_have_count(0)
+    toggle.click()
+    d = path.get_attribute("d")
+    points = [(float(x), float(y)) for x, y in re.findall(r"[ML]([\d.]+),([\d.]+)", d)]
+    marks = roll.locator('.heardmark[data-kind="unwritten"]')
+    expect(marks).to_have_count(2)
+
+    def held_row(pitch):
+        mark = marks.and_(roll.get_by_role("img", name=f"You held about {pitch} here; no note was written for it."))
+        left, width = mark.evaluate("el => [parseFloat(el.style.left), parseFloat(el.style.width)]")
+        rows = [y for x, y in points if left + width * 0.25 < x < left + width * 0.75]
+        assert rows and min(rows) > 2, rows
+        return median(rows)
+
+    assert held_row("D♯7") - held_row("G7") > 3

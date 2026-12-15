@@ -29,6 +29,31 @@ test("reports a sustained sharp pitch after an in-tune start", () => {
   assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
 });
 
+function returningExcursion(semitones) {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => 60 + semitones * Math.max(0, Math.min(1, (v - 0.45) / 0.10, (1.00 - v) / 0.10))) };
+  const notes = sungNotes(pitch, () => 1);
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  return heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]);
+}
+
+test("reports a settled excursion that returns to the written pitch", () => {
+  assert.deepEqual(returningExcursion(0.62), [["sharp", 62]]);
+  assert.deepEqual(returningExcursion(-0.62), [["flat", -62]]);
+});
+
+test("a settled returning excursion below the pitch threshold matches", () => {
+  assert.deepEqual(returningExcursion(0.49), []);
+});
+
+test("reports the largest settled excursion even if there is another sharp hold at the end", () => {
+  const pitch = line(1.5, t => {
+    if (t >= 0.3 && t < 0.65) return 59.22;
+    return t >= 1.15 ? 60.62 : 60;
+  });
+  assert.deepEqual(heardMarks([note(60, 0, 1.5)], pitch).map(({ kind, cents }) => [kind, cents]), [["flat", -78]]);
+});
+
 test("reports a sustained flat pitch after an in-tune start", () => {
   const marks = heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.7 ? 60 : 59.30));
   assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["flat", -70]]);

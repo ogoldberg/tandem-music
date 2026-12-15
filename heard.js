@@ -78,6 +78,12 @@ function centre(frames) {
   return median(frames.map(f => f.m));
 }
 
+function outsidePitchBand(pitch, frames, margin) {
+  const values = frames.map(f => f.m).sort((a, b) => a - b);
+  const low = values[Math.floor(0.1 * (values.length - 1))], high = values[Math.ceil(0.9 * (values.length - 1))];
+  return pitch < low - margin || pitch > high + margin;
+}
+
 // Maximal consecutive pieces inside one pitch band, leaving a silence or a pitch change as a break.
 function* holds(runs, duration, span) {
   for (const run of runs) {
@@ -167,11 +173,8 @@ function settled(runs, o) {
     }
     const last = tail(run);
     if (!last || last.length >= chosen.length) return chosen;
-    const before = run.slice(0, run.length - last.length).map(f => f.m).sort((a, b) => a - b);
-    if (!before.length) return chosen;
-    const low = before[Math.floor(0.1 * (before.length - 1))], high = before[Math.ceil(0.9 * (before.length - 1))];
-    const pitch = centre(last);
-    return pitch < low - o.settleDrift / 2 || pitch > high + o.settleDrift / 2 ? last : chosen;
+    const before = run.slice(0, run.length - last.length);
+    return outsidePitchBand(centre(last), before, o.settleDrift / 2) ? last : chosen;
   };
   for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
     const ending = settledEnding(run, o);
@@ -188,6 +191,48 @@ function settled(runs, o) {
     }
   }
   return null;
+}
+
+function* pitchChanges(run, o) {
+  const lookback = Math.max(o.smooth, o.settle);
+  let before = 0, end = 0;
+  for (let start = 1; start < run.length; start++) {
+    const from = run[start].from;
+    while (before < start && run[before].to <= from - lookback) before++;
+    end = Math.max(end, start);
+    while (end < run.length && run[end].to - from < o.settle - EPS) end++;
+    if (end === run.length) break;
+    const pitches = run.slice(start, end + 1).map(f => f.m);
+    if (Math.max(...pitches) - Math.min(...pitches) > Math.min(o.settleDrift, o.settleSpan) + EPS) continue;
+    // A flat window must be outside the pitch band the approach already covered.
+    const pitch = median(pitches);
+    if (outsidePitchBand(pitch, run.slice(before, start), o.settleDrift / 2)) yield pitch;
+  }
+}
+
+function* settledExcursions(runs, o) {
+  for (const [i, run] of runs.entries()) {
+    // A separate voiced run can settle independently on a different pitch.
+    if (i > 0 && i < runs.length - 1) {
+      const pitch = settled([run], o);
+      if (pitch) yield centre(pitch);
+    }
+    yield* pitchChanges(run, o);
+    if (o.smooth <= 0) continue;
+    // Look for longer holds after smoothing across the vibrato, using complete windows
+    // so the attack and the edges of voiced runs cannot skew the median.
+    const smoothed = [], half = o.smooth / 2;
+    let left = 0, right = 0;
+    for (const f of run) {
+      const t = (f.from + f.to) / 2;
+      if (t - half < run[0].from) continue;
+      if (t + half > run.at(-1).to) break;
+      while (run[left].to <= t - half) left++;
+      while (right < run.length && run[right].from < t + half) right++;
+      smoothed.push({ ...f, m: centre(run.slice(left, right)) });
+    }
+    yield* pitchChanges(smoothed, o);
+  }
 }
 
 function slid(a, b, runs, o) {
@@ -227,9 +272,14 @@ export function heardMarks(notes, line, options = {}) {
       continue;
     }
     if (sliding.has(n.i)) continue;
-    const steady = settled(within(inside, n.t + o.attack, n.end), o);
-    if (!steady) continue;
-    const difference = (centre(steady) - n.m) * 100;
+    const afterAttack = within(inside, n.t + o.attack, n.end);
+    if (!afterAttack.some(run => run.some(f => Math.abs(f.m - n.m) * 100 > o.pitchCents + EPS))) continue;
+    const steady = settled(afterAttack, o);
+    let difference = steady ? (centre(steady) - n.m) * 100 : 0;
+    for (const pitch of settledExcursions(afterAttack, o)) {
+      const offset = (pitch - n.m) * 100;
+      if (Math.abs(offset) > Math.abs(difference)) difference = offset;
+    }
     if (Math.abs(difference) <= o.pitchCents + EPS) continue;
     const cents = Math.round(difference), kind = difference > 0 ? "sharp" : "flat";
     const signed = cents > 0 ? `+${cents}` : cents;
