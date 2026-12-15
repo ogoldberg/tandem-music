@@ -130,7 +130,7 @@ export function moodById(id) {
   return m;
 }
 
-// Words that turn the next feeling word round ("not sad", "never happy"); a turned word is not counted.
+// Words that turn feeling words round ("not sad", "never happy"); a turned word is not counted.
 const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt", "weren't", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "won't", "wont", "can't", "cant", "shouldn't", "less", "nothing", "nor", "neither"]);
 const NEGATION_SKIPS = new Set([
   "it", "to", "at", "all", "be", "being", "too", "so", "really", "very", "quite",
@@ -202,8 +202,8 @@ export function readMood(text) {
     }
     return false;
   };
-  // A negation turns the next feeling within two words in its clause. Filler words and skipped verbs
-  // let it reach farther until another word or a clause boundary ends its reach.
+  // A negation turns any feeling within two words in its clause. Filler words and skipped verbs
+  // let it reach farther to the first feeling.
   let lastNeg = null;
   let negation = false;
   tokens.forEach((t, i) => {
@@ -226,8 +226,10 @@ export function readMood(text) {
       return;
     }
     const withinTwoWords = lastNeg !== null && i - lastNeg <= 2;
-    if (!negation && !withinTwoWords) note(named, phrases.get(i)?.word ?? t.word, t.at);
-    lastNeg = null;
+    if (!negation && !withinTwoWords) {
+      note(named, phrases.get(i)?.word ?? t.word, t.at);
+      lastNeg = null;
+    }
     negation = false;
   });
   if (!found.size) return null;

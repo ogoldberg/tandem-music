@@ -44,7 +44,6 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood("not sad at all, joyful").mood.id, "joyful");
   assert.equal(readMood("never angry, just calm").mood.id, "calm");
   // A negation ends with its clause: what comes after the comma, the full stop or "but" is asked for.
-  assert.equal(readMood("not sad, happy").mood.id, "joyful");
   assert.equal(readMood("Not angry. Calm.").mood.id, "calm");
   assert.equal(readMood("not sad but hopeful").mood.id, "hopeful");
   assert.equal(readMood("not happy - sad").mood.id, "sad");
@@ -53,7 +52,7 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
 });
 
-test("a negation turns only the next feeling in its clause, even past filler words", () => {
+test("a negation reaches past filler words in its clause", () => {
   assert.equal(readMood("I don't want it sad"), null);
   assert.equal(readMood("not at all sad"), null);
   assert.equal(readMood("I don't want it to sound too sad"), null);
@@ -66,7 +65,7 @@ test("a negation turns only the next feeling in its clause, even past filler wor
   assert.equal(readMood("I don't think I'd really love it sad"), null);
 });
 
-test("a negation reaches a feeling one or two words away", () => {
+test("a negation reaches any feeling one or two words away in its clause", () => {
   for (const description of [
     "no more sad songs",
     "no more angry songs",
@@ -79,10 +78,14 @@ test("a negation reaches a feeling one or two words away", () => {
     "never again sad",
     "not anymore sad",
     "not something sad",
+    "not sad happy",
+    "no happy upbeat songs",
+    "no slow sad songs",
   ]) {
     assert.equal(readMood(description), null, description);
   }
-  assert.equal(readMood("not sad happy")?.mood.id, "joyful");
+  assert.equal(readMood("not sad, happy")?.mood.id, "joyful");
+  assert.equal(readMood("no calm happy songs, make it angry")?.mood.id, "angry");
   assert.equal(readMood("not really, sad")?.mood.id, "sad");
 });
 
