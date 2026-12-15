@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  trackPass, scorePass, passSummary, passText, noteScoreText, practiceSpan, foldCents, createPassSplitter,
-  IN_TUNE, MIN_SPAN, MAX_SPAN,
+  trackPass, scorePass, passSummary, passText, passNext, noteScoreText, practiceSpan, foldCents, createPassSplitter,
+  IN_TUNE, MISSED_WEIGHT, MIN_SPAN, MAX_SPAN,
   heldNotes, trackInSlices, phraseKey, phraseLabel, dayOf, cleanPracticeRecord, withPass, withTake, vocalRange, rangeText,
   phraseHistory, progressText, createPracticeStore, PRACTICE_KEY, HOLD, RANGE_MIN, MAX_PHRASES, MAX_DAYS,
 } from "../practice.js";
@@ -109,6 +109,89 @@ test("a note not sung is missed, and the rest are still scored", () => {
   assert.equal(sum.sung, 3);
   assert.equal(passText(sum, 3), "Pass 3: 3 of 4 notes in tune; 1 not heard");
   assert.equal(noteScoreText(s[3]), "F4: not heard");
+});
+
+const scored = (i, fields = {}) => ({
+  ...MELODY[i], i, sung: true, cents: 0, settle: 0, spread: 0, onset: 0, octave: 0, pitch: "in", timing: "on", ...fields,
+});
+const nextInBar = { barOf: () => 3 };
+
+test("the next thing compares pitch and timing in multiples of their tolerances, using the supplied bar", () => {
+  const scores = [
+    scored(0, { timing: "late", onset: 0.12 }),
+    scored(2, { pitch: "flat", cents: -60, timing: null, onset: null }),
+  ];
+  assert.deepEqual(passNext(scores, { barOf: t => t === 2 ? 7 : 9 }), {
+    kind: "flat", i: 2, m: 64, t: 2, bar: 7,
+    text: "Next: E4 in bar 7 was 60 cents flat. Loop bar 7 and sing it slowly, listening for the note.",
+  });
+  scores[0] = scored(0, { timing: "late", onset: 0.25 });
+  assert.equal(passNext(scores, nextInBar).kind, "late");
+});
+
+test("a missed note outweighs a 50-cent pitch error", () => {
+  assert.equal(MISSED_WEIGHT, 3);
+  const scores = [
+    scored(0, { pitch: "sharp", cents: 50 }),
+    scored(2, { sung: false, pitch: "missed", cents: null, settle: null, spread: null, onset: null, octave: null, timing: null }),
+  ];
+  assert.deepEqual(passNext(scores, nextInBar), {
+    kind: "missed", i: 2, m: 64, t: 2, bar: 3,
+    text: "Next: E4 in bar 3 was not heard. Loop bar 3 and sing it out.",
+  });
+});
+
+test("a late majority is one habit spanning the first and last late notes", () => {
+  const scores = [
+    scored(0, { pitch: "sharp", cents: 40 }),
+    scored(1, { timing: "late", onset: 0.19 }),
+    scored(2, { timing: "late", onset: 0.12 }),
+    scored(3, { timing: "late", onset: 0.17 }),
+  ];
+  assert.deepEqual(passNext(scores, { barOf: t => t < 2 ? 2 : 5 }), {
+    kind: "late", i: 1, m: 62, t: 1.5, bar: 2, count: 3, from: 2, to: 5,
+    text: "Next: 3 notes came in late, bars 2 to 5. Sing it slower, or loop bar 2 and come in with the beat.",
+  });
+  // The median (170 ms) loses to 45 cents, even though the latest onset would win on its own.
+  scores[0] = scored(0, { pitch: "sharp", cents: 45 });
+  assert.equal(passNext(scores, nextInBar).kind, "sharp");
+});
+
+test("an early habit counts only known timings and needs more than half of them", () => {
+  const scores = [
+    scored(0, { timing: null, onset: null }),
+    scored(1, { timing: "early", onset: -0.14 }),
+    scored(2, { timing: "on", onset: 0.02 }),
+    scored(3, { timing: "early", onset: -0.24 }),
+  ];
+  const habit = passNext(scores, nextInBar);
+  assert.deepEqual(habit, {
+    kind: "early", i: 1, m: 62, t: 1.5, bar: 3, count: 2, from: 3, to: 3,
+    text: "Next: 2 notes came in early in bar 3. Sing it slower, or loop bar 3 and come in with the beat.",
+  });
+  scores[0] = scored(0);
+  const single = passNext(scores, nextInBar);
+  assert.deepEqual(single, {
+    kind: "early", i: 3, m: 65, t: 2.5, bar: 3,
+    text: "Next: F4 in bar 3 came in 240 ms early. Loop bar 3 and come in with the beat.",
+  });
+  assert.deepEqual(passNext([scores[2], scores[3]], nextInBar), single);
+});
+
+test("in-tune notes with on-time or unknown timing need no fix", () => {
+  const scores = [scored(0), scored(1, { timing: null, onset: null })];
+  assert.deepEqual(passNext(scores, { barOf: () => assert.fail("no bar needed") }), {
+    kind: "none", text: "Every note in tune and on time. Try it once more, or move on.",
+  });
+});
+
+test("equal errors go to the earlier time and then to the lower note index", () => {
+  const scores = [
+    scored(0, { t: 2, pitch: "sharp", cents: 45 }),
+    scored(2, { t: 1, pitch: "flat", cents: -45 }),
+    scored(1, { t: 1, timing: "late", onset: 0.18 }),
+  ];
+  assert.equal(passNext(scores, nextInBar).i, 1);
 });
 
 test("vibrato around the right pitch counts as in tune, and shows as a wider spread", () => {

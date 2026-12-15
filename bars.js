@@ -163,6 +163,11 @@ export function barGrid(project) {
 }
 const barLengths = project => { const bar = barSeconds(project?.bpm); return { bar: round6(bar), beat: round6(bar / BEATS_PER_BAR) }; };
 
+// The 1-based bar containing `t`, allowing for rounding at bar lines and counting the lead-in as bar 1.
+export function barNumber(t, { origin, bar }) {
+  return Math.max(1, Math.floor((t - origin) / bar + EPS) + 1);
+}
+
 // The bar line nearest `t` on `grid` ({origin, bar}); never before the first bar line (origin), since the time before
 // it is a lead-in, not a bar.
 export function snapToBar(t, { origin, bar }) {

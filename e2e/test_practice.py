@@ -124,6 +124,50 @@ def test_practise_scores_each_pass_marks_the_roll_and_leaves_the_project_alone(p
     expect(page.locator("#practiceinfo")).to_have_text("")
 
 
+def test_practise_suggests_one_thing_to_try_and_updates_it_on_the_next_pass(practice_page):
+    page = practice_page
+    with_melody(page)
+    page.uncheck("#countin")
+    # Change the fake microphone's pitch between passes without restarting capture.
+    page.evaluate("""hz => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ac = new AudioContext(), tone = ac.createOscillator(), level = ac.createGain();
+        const mic = ac.createMediaStreamDestination();
+        tone.frequency.value = hz;
+        level.gain.value = 0.3;
+        tone.connect(level).connect(mic);
+        tone.start();
+        await ac.resume();
+        window.setPracticePitch = hz => tone.frequency.setValueAtTime(hz, ac.currentTime);
+        return mic.stream;
+      };
+    }""", TONE_HZ)
+
+    advice = page.locator("#practicegroup #practiceinfo + #practicenext")
+    expect(advice).to_be_hidden()
+    page.click("#practice")
+    expect(page.locator("#practiceinfo")).to_have_attribute("data-passes", "1", timeout=10000)
+    assert advice.is_visible()
+    first = json.loads(advice.get_attribute("data-next"))
+    assert (first["kind"], first["i"], first["bar"]) == ("flat", 2, 1)
+    expect(advice).to_have_text(first["text"])
+    assert first["text"].startswith("Next: C5 in bar 1 was")
+
+    page.evaluate("hz => window.setPracticePitch(hz)", 440 * 2 ** (3 / 12))
+    expect(advice).to_contain_text("Next: A4 in bar 1 was", timeout=10000)
+    page.click("#practicestop")
+    later = json.loads(advice.get_attribute("data-next"))
+    assert later != first and later["kind"] == "sharp"
+    expect(advice).to_be_visible()
+    expect(advice).to_have_text(later["text"])
+    assert "Loop bar 1 and sing it slowly" in later["text"]
+
+    page.click("#addnote")
+    expect(advice).to_be_hidden()
+    expect(advice).to_have_text("")
+    assert advice.get_attribute("data-next") is None
+
+
 def test_play_stops_practising_and_there_is_nothing_to_practise_without_a_melody(practice_page):
     page = practice_page
     page.click("#practice")
