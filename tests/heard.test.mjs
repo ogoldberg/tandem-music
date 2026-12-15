@@ -180,6 +180,21 @@ test("a note that starts sharp and settles in tune matches", () => {
   assert.deepEqual(heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.5 ? 60.62 : 60)), []);
 });
 
+for (const dropout of [0.15, 0.20, 0.25]) {
+  const t = Array.from({ length: 130 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => v >= dropout && v < dropout + 0.012 ? NaN : v < 0.5 ? 60.62 : 60) };
+
+  test(`a sharp opening with a one-frame dropout at ${dropout} s matches fixed C4`, () => {
+    assert.deepEqual(heardMarks([note(60, 0, 1.5)], pitch), []);
+  });
+
+  test(`a sharp opening with a one-frame dropout at ${dropout} s matches transcribed C4`, () => {
+    const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+    assert.deepEqual(notes.map(n => n.m), [60]);
+    assert.deepEqual(heardMarks(notes, pitch), []);
+  });
+}
+
 test("calls a large flat discrepancy well below the written note", () => {
   const [mark] = heardMarks([note(60)], line(0.6, () => 58.8));
   assert.equal(mark.kind, "flat");
