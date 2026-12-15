@@ -5,6 +5,11 @@ import { frameTime, median, noteName } from "./contour.js";
 // settleSpan semitones, with at most settleDrift semitones of travel between its outer thirds.
 // A hold's settled ending is where its pitch, median-smoothed over smooth seconds (longer than a
 // vibrato cycle), stays within settleDrift semitones of its last smoothed value.
+// Vibrato wider than settleSpan is centred using complete cycles before comparing pitches.
+// A distinct short vibrato ending uses the centre of its pitch range after a sustained swing
+// and at least settle voiced seconds, with a quarter of that time on each side of the centre.
+// With only one turn, it must cross the centre after the turn and spend at least a quarter of its
+// voiced time there, finishing in motion on the opposite side from where it started.
 // Report a difference over pitchCents (or "well above/below" over largeCents).
 // Outside all written notes, a hold needs hold seconds within holdSpan semitones. An unsung
 // note has voice over less than voicedShare of its duration, including its attack.
@@ -106,10 +111,106 @@ function voicedDuration(run) {
   return (start, end = run.length) => cumulative[end] - cumulative[start];
 }
 
-function outsidePitchBand(pitch, frames, margin) {
+function pitchBand(frames, margin) {
   const values = frames.map(f => f.m).sort((a, b) => a - b);
   const low = values[Math.floor(0.1 * (values.length - 1))], high = values[Math.ceil(0.9 * (values.length - 1))];
-  return pitch < low - margin || pitch > high + margin;
+  return [low - margin, high + margin];
+}
+
+function outsidePitchBand(pitch, frames, margin) {
+  const [low, high] = pitchBand(frames, margin);
+  return pitch < low || pitch > high;
+}
+
+// Collapse wide oscillations only after seeing a full cycle: two similar peaks or troughs
+// with the opposite turn between them. The cycle sets the level of its partial swings at the edges.
+function centreWideVibrato(run, o) {
+  let centred = run, direction = 0;
+  const turns = [];
+  for (let i = 1; i < run.length; i++) {
+    const next = Math.sign(run[i].m - run[i - 1].m);
+    if (!next) continue;
+    if (direction && direction !== next) turns.push(i - 1);
+    direction = next;
+  }
+  for (let i = 2; i < turns.length; i++) {
+    const a = turns[i - 2], b = turns[i - 1], c = turns[i];
+    const first = run[a].m, opposite = run[b].m, last = run[c].m;
+    const period = run[c].from - run[a].from;
+    const swing = Math.min(Math.abs(first - opposite), Math.abs(last - opposite));
+    // Sampled turns can land a frame apart from their expected cycle time.
+    if (period > o.smooth + FRAME || Math.abs(first - last) > o.settleDrift || swing <= o.settleSpan) continue;
+    let maxStep = 0;
+    for (let j = a + 1; j <= c; j++) maxStep = Math.max(maxStep, Math.abs(run[j].m - run[j - 1].m));
+    if (maxStep > swing / 2) continue;
+    const sameSide = (first + last) / 2;
+    const level = (sameSide + opposite) / 2;
+    const low = Math.min(first, opposite, last), high = Math.max(first, opposite, last);
+    // Follow the same swing at either edge while it stays in the cycle's range.
+    // A flat stretch or a step to another pitch ends the extension.
+    const extend = (edge, step) => {
+      let j = edge;
+      const swing = Math.sign(opposite - run[edge].m);
+      while (run[j + step] && Math.abs(run[j + step].from - run[edge].from) <= period / 2) {
+        const pitch = run[j + step].m, change = pitch - run[j].m;
+        if (pitch < low - EPS || pitch > high + EPS || Math.sign(change) !== swing ||
+            Math.abs(change) > maxStep + EPS || pitch === run[j + 2 * step]?.m) break;
+        j += step;
+      }
+      return j;
+    };
+    if (centred === run) centred = run.slice();
+    const end = extend(c, 1);
+    for (let j = extend(a, -1); j <= end; j++) centred[j] = { ...run[j], m: level };
+  }
+  return centred;
+}
+
+function shortVibratoEnding(run, o, duration) {
+  const last = run.at(-1);
+  const end = last.to;
+  const endStep = last.m - run.at(-2)?.m;
+  let low = Infinity, high = -Infinity, maxStep = 0, direction = 0, turns = 0;
+  let ending;
+  for (let start = run.length - 1; start > 0 && end - run[start].from <= o.smooth; start--) {
+    const pitch = run[start].m;
+    low = Math.min(low, pitch);
+    high = Math.max(high, pitch);
+    const swing = high - low;
+    if (swing > o.settleSpan) break;
+    if (start < run.length - 1) {
+      const step = run[start + 1].m - pitch;
+      maxStep = Math.max(maxStep, Math.abs(step));
+      const next = Math.sign(step);
+      if (next && direction && direction !== next) turns++;
+      if (next) direction = next;
+    }
+    // As with a full cycle, a jump larger than half the swing rules out vibrato.
+    const voiced = duration(start);
+    if (!turns || swing <= o.settleDrift || maxStep > swing / 2 || voiced < o.settle - EPS) continue;
+    let before = start - 1;
+    while (before > 0 && run[before - 1].to > run[start].from - o.smooth) before--;
+    const [earlierLow, earlierHigh] = pitchBand(run.slice(before, start), o.settleDrift / 2);
+    if (low > earlierHigh || high < earlierLow) {
+      const midpoint = (low + high) / 2;
+      // With one turn, ending past the centre in the direction of travel proves it crossed
+      // after the turn. All the time on that side then counts toward the quarter below.
+      if (turns === 1 && (Math.abs(endStep) <= EPS ||
+          (pitch - midpoint) * (last.m - midpoint) >= 0 ||
+          (last.m - midpoint) * Math.sign(endStep) <= EPS)) continue;
+      let above = 0, below = 0;
+      for (let i = start; i < run.length; i++) {
+        const f = run[i];
+        if (f.m > midpoint + EPS) above += f.to - f.from;
+        if (f.m < midpoint - EPS) below += f.to - f.from;
+      }
+      if (Math.min(above, below) < voiced / 4 - EPS) continue;
+      // The shortest eligible suffix can omit a frame of the same swing. Keep growing
+      // it while the whole ending remains separate from the preceding pitch band.
+      ending = midpoint;
+    }
+  }
+  return ending;
 }
 
 // Maximal consecutive pieces inside one pitch band, leaving a silence or a pitch change as a break.
@@ -210,16 +311,18 @@ function settled(runs, o) {
   };
   for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
     const duration = voicedDuration(run);
+    const vibratoEnding = shortVibratoEnding(run, o, duration);
+    if (vibratoEnding !== undefined) return vibratoEnding;
     const ending = settledEnding(run, o, duration);
-    if (ending) return withEnding(run, ending, duration);
-    if (stable(run, 0, run.length)) return withEnding(run, run, duration);
+    if (ending) return centre(withEnding(run, ending, duration));
+    if (stable(run, 0, run.length)) return centre(withEnding(run, run, duration));
     // The full hold can drift between steady pitches. Look back for the latest settled window.
     let start = run.length - 1;
     for (let end = run.length; end > 0; end--) {
       start = Math.min(start, end - 1);
       while (start > 0 && duration(start, end) < o.settle - EPS) start--;
       if (duration(start, end) < o.settle - EPS) break;
-      if (stable(run, start, end)) return run.slice(start, end);
+      if (stable(run, start, end)) return centre(run.slice(start, end));
     }
   }
   return null;
@@ -248,7 +351,7 @@ function* settledExcursions(runs, o) {
     // A separate voiced run can settle independently on a different pitch.
     if (i > 0 && i < runs.length - 1) {
       const hold = settled([run], o);
-      if (hold) yield centre(hold);
+      if (hold !== null) yield hold;
     }
     yield* pitchChanges(run, o, i > 0);
     if (o.smooth <= 0) continue;
@@ -270,7 +373,8 @@ function* settledExcursions(runs, o) {
 
 function slid(a, b, runs, o) {
   const gap = b.t - a.end, direction = Math.sign(b.m - a.m);
-  if (!direction || Math.abs(gap) > o.join || settled(within(runs, a.t, a.end), o)) return false;
+  if (!direction || Math.abs(gap) > o.join ||
+      settled(within(runs, a.t, a.end).map(run => centreWideVibrato(run, o)), o) !== null) return false;
   const run = within(runs, a.t, b.end)[0];
   if (!run || run[0].from > a.t + o.frameGap || Math.abs(run[0].m - a.m) > o.slideEnd) return false;
   let farthest = direction * run[0].m;
@@ -308,9 +412,10 @@ export function heardMarks(notes, line, options = {}) {
     if (sliding.has(n.i)) continue;
     const afterAttack = within(inside, n.t + o.attack, n.end);
     if (!afterAttack.some(run => run.some(f => Math.abs(f.m - n.m) * 100 > o.pitchCents + EPS))) continue;
-    const steady = settled(afterAttack, o);
-    let difference = steady ? (centre(steady) - n.m) * 100 : 0;
-    for (const pitch of settledExcursions(afterAttack, o)) {
+    const comparison = afterAttack.map(run => centreWideVibrato(run, o));
+    const steady = settled(comparison, o);
+    let difference = steady === null ? 0 : (steady - n.m) * 100;
+    for (const pitch of settledExcursions(comparison, o)) {
       const offset = (pitch - n.m) * 100;
       if (Math.abs(offset) > Math.abs(difference)) difference = offset;
     }
