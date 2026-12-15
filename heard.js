@@ -20,14 +20,18 @@ export const HEARD_OPTIONS = Object.freeze({
 const FRAME = frameTime(1);
 const EPS = 1e-8;
 
+function frameEnd(from, next, frameGap) {
+  const hop = next - from;
+  return hop >= 0 && hop <= frameGap ? next : from + FRAME;
+}
+
 function voicedRuns({ t, m }, frameGap) {
   const runs = [];
   let run = [];
   for (let i = 0; i < t.length; i++) {
     if (!Number.isFinite(m[i])) { run = []; continue; }
     if (!run.length || t[i] - run.at(-1).from > frameGap) { run = []; runs.push(run); }
-    const hop = t[i + 1] - t[i];
-    run.push({ from: t[i], to: t[i] + (hop >= 0 && hop <= frameGap ? hop : FRAME), m: m[i] });
+    run.push({ from: t[i], to: frameEnd(t[i], t[i + 1], frameGap), m: m[i] });
   }
   return runs;
 }
@@ -44,9 +48,16 @@ export function placeHeardLine(line, clips) {
   const t = [], m = [];
   for (const clip of clips) {
     for (let i = 0; i < line.t.length && line.t[i] < clip.to; i++) {
-      if (line.t[i] < clip.from) continue;
-      t.push(clip.at + (line.t[i] - clip.from));
+      const from = line.t[i], next = line.t[i + 1];
+      const end = frameEnd(from, next, HEARD_OPTIONS.frameGap);
+      if (from < clip.from && end <= clip.from) continue;
+      t.push(clip.at + (Math.max(from, clip.from) - clip.from));
       m.push(line.m[i]);
+      // Preserve source silence when the frame ends before the next timestamp or clip boundary.
+      if (Number.isFinite(line.m[i]) && end < Math.min(next ?? Infinity, clip.to)) {
+        t.push(clip.at + (end - clip.from));
+        m.push(NaN);
+      }
     }
     t.push(clip.at + (clip.to - clip.from));
     m.push(NaN);
@@ -193,6 +204,11 @@ function settled(runs, o) {
   return null;
 }
 
+function differsFromPreviousRun(pitch, previousRun, from, o) {
+  const approach = previousRun.filter(f => f.to > from - Math.max(o.smooth, o.settle));
+  return !approach.length || outsidePitchBand(pitch, approach, o.settleDrift / 2);
+}
+
 function* pitchChanges(run, o, previousRun) {
   const lookback = Math.max(o.smooth, o.settle);
   let before = 0, end = 0;
@@ -206,11 +222,11 @@ function* pitchChanges(run, o, previousRun) {
     if (Math.max(...pitches) - Math.min(...pitches) > Math.min(o.settleDrift, o.settleSpan) + EPS) continue;
     // Compare with the recent approach, looking across the dropout for the first window
     // of a resumed run. With no frames in that lookback, the resumed window stands alone.
-    const approach = start === 0
-      ? previousRun.filter(f => f.to > from - lookback)
-      : run.slice(before, start);
     const pitch = median(pitches);
-    if ((start === 0 && !approach.length) || outsidePitchBand(pitch, approach, o.settleDrift / 2)) yield pitch;
+    const changed = start === 0
+      ? differsFromPreviousRun(pitch, previousRun, from, o)
+      : outsidePitchBand(pitch, run.slice(before, start), o.settleDrift / 2);
+    if (changed) yield pitch;
   }
 }
 
@@ -218,8 +234,11 @@ function* settledExcursions(runs, o) {
   for (const [i, run] of runs.entries()) {
     // A separate voiced run can settle independently on a different pitch.
     if (i > 0 && i < runs.length - 1) {
-      const pitch = settled([run], o);
-      if (pitch) yield centre(pitch);
+      const hold = settled([run], o);
+      if (hold) {
+        const pitch = centre(hold);
+        if (differsFromPreviousRun(pitch, runs[i - 1], run[0].from, o)) yield pitch;
+      }
     }
     yield* pitchChanges(run, o, runs[i - 1]);
     if (o.smooth <= 0) continue;

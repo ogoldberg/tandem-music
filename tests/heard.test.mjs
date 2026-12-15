@@ -176,6 +176,18 @@ test("a long in-tune hold with vibrato copies a bounded number of frames in all"
   assert.ok(copies < 100 * t.length, `frames copied: ${copies}`);
 });
 
+test("a long hold centred 49 cents sharp with vibrato matches with bounded frame copies", () => {
+  const t = Array.from({ length: 5167 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(v => 60.49 + 0.1 * Math.sin(10 * Math.PI * v)) };
+  const notes = sungNotes(pitch, () => 1);
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  let copies = 0;
+  const { slice } = Array.prototype;
+  Array.prototype.slice = function (...args) { const out = slice.apply(this, args); if (this[0]?.from !== undefined) copies += out.length; return out; };
+  try { assert.deepEqual(heardMarks(notes, pitch), []); } finally { Array.prototype.slice = slice; }
+  assert.ok(copies > 0 && copies < 150 * t.length, `frames copied: ${copies}`);
+});
+
 test("a note that starts sharp and settles in tune matches", () => {
   assert.deepEqual(heardMarks([note(60, 0, 1.5)], line(1.5, t => t < 0.5 ? 60.62 : 60)), []);
 });
@@ -194,6 +206,14 @@ for (const dropout of [0.15, 0.20, 0.25]) {
     assert.deepEqual(heardMarks(notes, pitch), []);
   });
 }
+
+test("a sharp opening with two one-frame dropouts matches transcribed C4", () => {
+  const t = Array.from({ length: 130 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map((v, i) => i === 13 || i === 28 ? NaN : v < 0.5 ? 60.62 : 60) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  assert.deepEqual(heardMarks(notes, pitch), []);
+});
 
 test("calls a large flat discrepancy well below the written note", () => {
   const [mark] = heardMarks([note(60)], line(0.6, () => 58.8));
@@ -251,6 +271,20 @@ test("placed and repeated clips carry pitch to song time and break at clip joins
   assert.deepEqual(heardSegments(placed).map(run => run[0]), [[2, 64], [2.5, 60], [4, 64]]);
   assert.deepEqual(heardMarks([note(64, 2, 0.5), note(60, 2.5, 0.5)], placed)
     .map(m => [m.kind, m.from, m.midi]), [["unwritten", 4, 64]]);
+});
+
+test("a 255 ms clip cut between frames preserves the full unwritten E4 hold", () => {
+  const t = Array.from({ length: 40 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(() => 64) };
+  const placed = placeHeardLine(pitch, [{ from: 0.006, to: 0.261, at: 0 }]);
+  assert.deepEqual(heardMarks([], placed).map(({ kind, from, to, midi }) => [kind, from, to, midi]),
+    [["unwritten", 0, 0.255, 64]]);
+});
+
+test("a clip boundary in source silence preserves the end of the last voiced frame", () => {
+  const t = Array.from({ length: 21 }, (_, i) => frameTime(i));
+  const pitch = { t, m: t.map(() => 64) };
+  assert.deepEqual(heardMarks([], placeHeardLine(pitch, [{ from: 0, to: 0.255, at: 0 }])), []);
 });
 
 test("with no note written, a held pitch is still an unwritten mark", () => {
