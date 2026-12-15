@@ -227,6 +227,27 @@ test("a sharp middle hold survives one-frame dropouts", () => {
     assert.deepEqual(heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]),
       [["sharp", 62]], `drops ${drops}`);
   }
+
+  // The sharp frames on either side of the dropout are each shorter than 100 ms.
+  const pitch = { t, m: t.map((_, i) => i === 96 ? NaN : i >= 90 && i < 103 ? 60.62 : 60) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  assert.deepEqual(heardMarks(notes, pitch).map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
+});
+
+test("the 100 ms settle threshold counts only voiced frames", () => {
+  const t = Array.from({ length: 173 }, (_, i) => frameTime(i));
+  for (const drops of [[93], [93, 94], []]) {
+    const pitch = { t, m: t.map((_, i) => drops.includes(i) ? NaN : i >= 90 && i < 99 ? 60.62 : 60) };
+    const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+    assert.deepEqual(notes.map(n => n.m), [60]);
+    const marks = heardMarks(notes, pitch);
+    if (drops.length) {
+      assert.deepEqual(marks, [], `drops ${drops}`);
+    } else {
+      assert.deepEqual(marks.map(({ kind, cents }) => [kind, cents]), [["sharp", 62]]);
+    }
+  }
 });
 
 test("a real silence splits an in-tune hold without a pitch mark", () => {

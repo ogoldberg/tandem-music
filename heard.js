@@ -1,7 +1,7 @@
 // TRANS.3: compare the written melody with Basic Pitch's take-relative sung line, in song time.
 import { frameTime, median, noteName } from "./contour.js";
 
-// Ignore the first attack seconds of a written note. A settled pitch needs settle seconds within
+// Ignore the first attack seconds of a written note. A settled pitch needs settle voiced seconds within
 // settleSpan semitones, with at most settleDrift semitones of travel between its outer thirds.
 // A hold's settled ending is where its pitch, median-smoothed over smooth seconds (longer than a
 // vibrato cycle), stays within settleDrift semitones of its last smoothed value.
@@ -38,6 +38,7 @@ function voicedRuns({ t, m, hardBreaks }, frameGap, bridgeDropouts = false) {
     const previous = run.at(-1);
     const gapStart = Number.isNaN(m[i - 1]) ? previous?.to : previous?.from;
     if (!previous || t[i] - gapStart > frameGap) { run = []; runs.push(run); }
+    // Use the next raw timestamp so a voiced frame stops at the start of a dropout.
     run.push({ from: t[i], to: frameEnd(t[i], t[i + 1], frameGap), m: m[i] });
   }
   return runs;
@@ -98,6 +99,13 @@ function centre(frames) {
   return median(frames.map(f => f.m));
 }
 
+// Sum frame lengths once so each moving settle window can measure voiced time in constant time.
+function voicedDuration(run) {
+  const cumulative = [0];
+  for (const f of run) cumulative.push(cumulative.at(-1) + (f.to - f.from));
+  return (start, end = run.length) => cumulative[end] - cumulative[start];
+}
+
 function outsidePitchBand(pitch, frames, margin) {
   const values = frames.map(f => f.m).sort((a, b) => a - b);
   const low = values[Math.floor(0.1 * (values.length - 1))], high = values[Math.ceil(0.9 * (values.length - 1))];
@@ -109,22 +117,23 @@ function* holds(runs, duration, span) {
   for (const run of runs) {
     let a = 0;
     while (a < run.length) {
-      let b = a + 1, lo = run[a].m, hi = lo;
+      let b = a + 1, lo = run[a].m, hi = lo, voiced = run[a].to - run[a].from;
       while (b < run.length) {
         const pitch = run[b].m;
         if (Math.max(hi, pitch) - Math.min(lo, pitch) > span) break;
         lo = Math.min(lo, pitch);
         hi = Math.max(hi, pitch);
+        voiced += run[b].to - run[b].from;
         b++;
       }
-      if (run[b - 1].to - run[a].from >= duration - EPS) yield run.slice(a, b);
+      if (voiced >= duration - EPS) yield run.slice(a, b);
       a = b;
     }
   }
 }
 
 // The outer thirds of a whole hold can agree while it ends on a different settled pitch.
-function settledEnding(run, o) {
+function settledEnding(run, o, duration) {
   const half = o.smooth / 2, end = run.at(-1).to;
   // The frames are in time order, so each window is found by bisection, never by a scan of the hold.
   const first = (test) => {
@@ -145,7 +154,7 @@ function settledEnding(run, o) {
   const pitch = smoothed(last);
   let start = last;
   while (start > 0 && Math.abs(smoothed(start - 1) - pitch) <= o.settleDrift) start--;
-  if (end - run[start].from < o.settle - EPS) return null;
+  if (duration(start) < o.settle - EPS) return null;
   return run.slice(start);
 }
 
@@ -155,11 +164,11 @@ function settled(runs, o) {
     return Math.abs(centre(run.slice(start, start + third)) - centre(run.slice(end - third, end))) <= o.settleDrift;
   };
   // The hold's last settle seconds or more, grown back while settled, unless they never settled.
-  const tail = run => {
-    const end = run.length, to = run[end - 1].to;
+  const tail = (run, duration) => {
+    const end = run.length;
     let start = end - 1;
-    while (start > 0 && to - run[start].from < o.settle - EPS) start--;
-    if (to - run[start].from < o.settle - EPS || !stable(run, start, end)) return null;
+    while (start > 0 && duration(start) < o.settle - EPS) start--;
+    if (duration(start) < o.settle - EPS || !stable(run, start, end)) return null;
     // Grown back a thirty-second of its length at a time until a step is not settled, then that
     // step is halved down to one frame, so a long hold costs a few hundred comparisons, not one a frame.
     let bad = -1;
@@ -178,35 +187,34 @@ function settled(runs, o) {
   // more than settleDrift, which a vibrato swing over settle seconds does not) away from what the
   // chosen frames held before it, or when its pitch lies outside the range the rest of the hold covered; a vibrato swing
   // stays inside it.
-  const withEnding = (run, chosen) => {
+  const withEnding = (run, chosen, duration) => {
     // The ending held flat: its last settle seconds stay within settleDrift, grown back by every
     // earlier frame still within settleDrift of their pitch.
-    const to = run.at(-1).to;
     let start = run.length - 1;
-    while (start > 0 && to - run[start].from < o.settle - EPS) start--;
+    while (start > 0 && duration(start) < o.settle - EPS) start--;
     const core = run.slice(start), own = core.map(f => f.m);
-    if (to - run[start].from >= o.settle - EPS && Math.max(...own) - Math.min(...own) <= o.settleDrift + EPS) {
+    if (duration(start) >= o.settle - EPS && Math.max(...own) - Math.min(...own) <= o.settleDrift + EPS) {
       const level = centre(core);
       while (start > 0 && Math.abs(run[start - 1].m - level) <= o.settleDrift) start--;
       const flat = run.slice(start), earlier = chosen.slice(0, Math.max(0, chosen.length - flat.length));
       if (earlier.length && Math.abs(level - centre(earlier)) > o.settleDrift) return flat;
     }
-    const last = tail(run);
+    const last = tail(run, duration);
     if (!last || last.length >= chosen.length) return chosen;
     const before = run.slice(0, run.length - last.length);
     return outsidePitchBand(centre(last), before, o.settleDrift / 2) ? last : chosen;
   };
   for (const run of [...holds(runs, o.settle, o.settleSpan)].reverse()) {
-    const ending = settledEnding(run, o);
-    if (ending) return withEnding(run, ending);
-    if (stable(run, 0, run.length)) return withEnding(run, run);
+    const duration = voicedDuration(run);
+    const ending = settledEnding(run, o, duration);
+    if (ending) return withEnding(run, ending, duration);
+    if (stable(run, 0, run.length)) return withEnding(run, run, duration);
     // The full hold can drift between steady pitches. Look back for the latest settled window.
     let start = run.length - 1;
     for (let end = run.length; end > 0; end--) {
       start = Math.min(start, end - 1);
-      const to = run[end - 1].to;
-      while (start > 0 && to - run[start].from < o.settle - EPS) start--;
-      if (to - run[start].from < o.settle - EPS) break;
+      while (start > 0 && duration(start, end) < o.settle - EPS) start--;
+      if (duration(start, end) < o.settle - EPS) break;
       if (stable(run, start, end)) return run.slice(start, end);
     }
   }
@@ -215,12 +223,13 @@ function settled(runs, o) {
 
 function* pitchChanges(run, o, resumed = false) {
   const lookback = Math.max(o.smooth, o.settle);
+  const duration = voicedDuration(run);
   let before = 0, end = 0;
   for (let start = resumed ? 0 : 1; start < run.length; start++) {
     const from = run[start].from;
     while (before < start && run[before].to <= from - lookback) before++;
     end = Math.max(end, start);
-    while (end < run.length && run[end].to - from < o.settle - EPS) end++;
+    while (end < run.length && duration(start, end + 1) < o.settle - EPS) end++;
     if (end === run.length) break;
     const pitches = run.slice(start, end + 1).map(f => f.m);
     if (Math.max(...pitches) - Math.min(...pitches) > Math.min(o.settleDrift, o.settleSpan) + EPS) continue;
