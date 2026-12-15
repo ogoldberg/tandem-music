@@ -7,7 +7,8 @@ import { frameTime, median, noteName } from "./contour.js";
 // vibrato cycle), stays within settleDrift semitones of its last smoothed value.
 // Vibrato wider than settleSpan is centred using complete cycles before comparing pitches.
 // A distinct short vibrato ending uses the centre of its pitch range after a sustained swing
-// and at least settle voiced seconds.
+// and at least settle voiced seconds, with a quarter of that time on each side of the centre.
+// With only one turn, the swing must still be moving at the end and finish on the opposite side.
 // Report a difference over pitchCents (or "well above/below" over largeCents).
 // Outside all written notes, a hold needs hold seconds within holdSpan semitones. An unsung
 // note has voice over less than voicedShare of its duration, including its attack.
@@ -165,8 +166,10 @@ function centreWideVibrato(run, o) {
 }
 
 function shortVibratoEnding(run, o, duration) {
-  const end = run.at(-1).to;
-  let low = Infinity, high = -Infinity, maxStep = 0, direction = 0, turned = false;
+  const last = run.at(-1);
+  const end = last.to;
+  const endStep = last.m - run.at(-2)?.m;
+  let low = Infinity, high = -Infinity, maxStep = 0, direction = 0, turns = 0;
   let ending;
   for (let start = run.length - 1; start > 0 && end - run[start].from <= o.smooth; start--) {
     const pitch = run[start].m;
@@ -178,18 +181,30 @@ function shortVibratoEnding(run, o, duration) {
       const step = run[start + 1].m - pitch;
       maxStep = Math.max(maxStep, Math.abs(step));
       const next = Math.sign(step);
-      if (next && direction && direction !== next) turned = true;
+      if (next && direction && direction !== next) turns++;
       if (next) direction = next;
     }
     // As with a full cycle, a jump larger than half the swing rules out vibrato.
-    if (!turned || swing <= o.settleDrift || maxStep > swing / 2 || duration(start) < o.settle - EPS) continue;
+    const voiced = duration(start);
+    if (!turns || swing <= o.settleDrift || maxStep > swing / 2 || voiced < o.settle - EPS) continue;
     let before = start - 1;
     while (before > 0 && run[before - 1].to > run[start].from - o.smooth) before--;
     const [earlierLow, earlierHigh] = pitchBand(run.slice(before, start), o.settleDrift / 2);
     if (low > earlierHigh || high < earlierLow) {
+      const midpoint = (low + high) / 2;
+      // One turn can be part of a cycle if the ending is still moving across the centre.
+      if (turns === 1 && (Math.abs(endStep) <= EPS ||
+          (pitch - midpoint) * (last.m - midpoint) >= 0)) continue;
+      let above = 0, below = 0;
+      for (let i = start; i < run.length; i++) {
+        const f = run[i];
+        if (f.m > midpoint + EPS) above += f.to - f.from;
+        if (f.m < midpoint - EPS) below += f.to - f.from;
+      }
+      if (Math.min(above, below) < voiced / 4 - EPS) continue;
       // The shortest eligible suffix can omit a frame of the same swing. Keep growing
       // it while the whole ending remains separate from the preceding pitch band.
-      ending = (low + high) / 2;
+      ending = midpoint;
     }
   }
   return ending;

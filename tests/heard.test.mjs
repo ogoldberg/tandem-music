@@ -141,6 +141,35 @@ test("a single stray frame in a slightly sharp ending gets no pitch mark", () =>
   assert.deepEqual(heardMarks(notes, pitch), []);
 });
 
+test("a single smoothed bump in a slightly sharp ending gets no pitch mark", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  const bump = [60.525, 60.9, 60.525];
+  const pitch = { t, m: t.map((_, i) => i < 119 ? 60 : bump[i - 120] ?? 60.15) };
+  const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+  assert.deepEqual(notes.map(n => n.m), [60]);
+  assert.deepEqual(heardMarks(notes, pitch), []);
+});
+
+test("single bumps of different heights, widths and positions get no pitch mark", () => {
+  const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
+  for (const level of [60.1, 60.15, 60.2, 60.25, 60.3]) {
+    for (const peak of [60.6, 60.7, 60.8, 60.9]) {
+      for (let halfWidth = 1; halfWidth <= 4; halfWidth++) {
+        for (let peakFrame = 121; peakFrame <= 126; peakFrame++) {
+          const label = `level ${level}, peak ${peak}, half-width ${halfWidth}, frame ${peakFrame}`;
+          const pitch = { t, m: t.map((_, i) => {
+            const bump = Math.max(0, 1 - Math.abs(i - peakFrame) / halfWidth);
+            return i < 119 ? 60 : level + (peak - level) * bump;
+          }) };
+          const notes = sungNotes(pitch, () => 1, { gap: 0.15 });
+          assert.deepEqual(notes.map(n => n.m), [60], label);
+          assert.deepEqual(heardMarks(notes, pitch), [], label);
+        }
+      }
+    }
+  }
+});
+
 test("wide 4.5 Hz vibrato centred on C4 gets no pitch mark", () => {
   const t = Array.from({ length: 129 }, (_, i) => frameTime(i));
   const pitch = { t, m: t.map(v => 60 + 0.75 * Math.sin(9 * Math.PI * v)) };
