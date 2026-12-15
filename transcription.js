@@ -78,17 +78,18 @@ export const MELODY_SALIENCE = 0.15;
  * `loadModule` is injectable so tests run without the browser bundle. `progress(percent, backend)` gets
  * TensorFlow.js's backend ("webgl", or "cpu" when slow: see slowBackendNote) with each step.
  */
-export async function transcribeWithBasicPitch(audioBuffer, progress = () => {}, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, loadModule = loadBasicPitch } = {}) {
+export async function transcribeWithBasicPitch(audioBuffer, progress = () => {}, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, loadModule = loadBasicPitch, withLine = false } = {}) {
   const run = await runBasicPitch(audioBuffer, progress, maxSeconds, loadModule);
-  if (!run) return [];
-  return melodyFromModel(run, audioBuffer.duration, { maxSeconds, maxNotes });
+  return melodyFromModel(run ?? { contours: [], frames: [] }, audioBuffer.duration, { maxSeconds, maxNotes, withLine });
 }
 
 /** The melody from Basic Pitch's outputs for a recording `duration` seconds long: `contours` (one row of pitch
  * salience per frame) and `frames` (one row of note activation per frame). Pure, so the hum benchmark
- * (tools/hum-bench) scores exactly what Transcribe writes.
+ * (tools/hum-bench) scores exactly what Transcribe writes. With withLine, also return the
+ * take-relative pitch line as { notes, line: { t, m } }, clipped to maxSeconds and,
+ * if maxNotes cuts the melody, to the end of the last kept note.
  */
-export function melodyFromModel({ contours, frames, onsets = null }, duration, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, sung = {}, tuning = {} } = {}) {
+export function melodyFromModel({ contours, frames, onsets = null }, duration, { maxSeconds = PROJECT_MELODY_LIMITS.maxSeconds, maxNotes = PROJECT_MELODY_LIMITS.maxNotes, sung = {}, tuning = {}, withLine = false } = {}) {
   const heard = pitchContour(contours, { duration, threshold: MELODY_SALIENCE, lowest: MIN_MIDI, subharmonics: true });
   // HUM.3: the notes are read against the take's own pitch (contour.js takeTuning): `own` is how far the take is
   // from concert pitch at a frame, `line` the sung line with that taken out, and the model's outputs are looked
@@ -121,7 +122,12 @@ export function melodyFromModel({ contours, frames, onsets = null }, duration, {
     const d = Math.round(Math.min(note.d, end - note.t) * 1000) / 1000;
     if (d > 0) notes.push({ ...note, d });
   }
-  return Number.isFinite(maxNotes) ? notes.slice(0, maxNotes) : notes;
+  const limited = Number.isFinite(maxNotes) ? notes.slice(0, maxNotes) : notes;
+  if (!withLine) return limited;
+  const last = limited.at(-1);
+  const lineEnd = limited.length < notes.length ? Math.min(end, last ? last.t + last.d : -Infinity) : end;
+  const pastEnd = line.t.findIndex(t => t > lineEnd);
+  return { notes: limited, line: pastEnd < 0 ? line : { t: line.t.slice(0, pastEnd), m: line.m.slice(0, pastEnd) } };
 }
 
 /** Vocal tuning targets for the pitch-contour editor (VOX.3): notes across the whole recording,

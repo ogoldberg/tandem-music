@@ -305,7 +305,7 @@ export function takeReport(plan, states = {}, notes = {}) {
 // UX.5, UX.7: the studio's own elements the guided view shows, each moved into a slot of a guided screen while the guided view
 // is shown and put back in its place for Show every control (the studio page's relocate). A selector, then the slot's id.
 export const MOVES = Object.freeze([
-  ["#transport", "slot-timeline"], ["#melodyroll", "slot-roll"], ["#melodytools", "slot-roll"], ["#melodymore", "slot-more"],
+  ["#transport", "slot-timeline"], ["#melodyroll", "slot-roll"], ["#heardinfo", "slot-roll"], ["#melodytools", "slot-roll"], ["#melodymore", "slot-more"],
   ["#lyricsbox", "slot-words"], ["#wave", "slot-wave"], ["#whatsent", "slot-chat"], ["#chat", "slot-chat"], ["#chatform", "slot-chat"],
   // Sing: Recording options.
   ["#recoptions", "slot-recopts"],
@@ -367,7 +367,7 @@ const PLACE_IDS = {
   frame: "gviewback gviewjump gviewplay gviewstop gbefore gafter gputback stepplay=#gviewplay",
   "view:voice": "gpitch gvibrato gfix gmore-voice polishstyle polish polished downloadvocal tunestrength=#gpitch vibrato=#gvibrato tune=#gfix",
   "view:voice:more": "original playtuned downloadtuned tunekey tunescale detectvocal snapvocal resetvocal separate playvocal playband downloadband usefull",
-  "view:notes": "gmoretools melodydraw melodyline linekeep linecancel melodyall melodydelete melodysemidown melodysemiup",
+  "view:notes": "gmoretools melodyheard melodydraw melodyline linekeep linecancel melodyall melodydelete melodysemidown melodysemiup",
   "view:notes:more": "melodyoctdown melodyoctup melodykeydown melodykeyup melodyfit ganalyze addnote clearnotes phraseearlier phraselater " +
     "phrasedown phraseup phraseoctdown phraseoctup midiconnect midiinput midirecord analyze=#ganalyze",
   "view:timing": "gbpm gfindspeed gmore-timing bpm=#gbpm detecttempo=#gfindspeed",

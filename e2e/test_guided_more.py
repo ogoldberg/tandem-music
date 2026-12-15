@@ -22,7 +22,7 @@ TABLE = """async () => { const g = await import('/guide.js');
 STATE = set(MAC_APP + MIDI_PORTS + LINE_TRIAL + DRAWN_LINE + SHAPE_TRIAL + TAKES + SECTION_TOOLS + PRACTICE_BAR + RANGE_BOX + VERSION_FULL
             + ["gvoice2next", "gvoice2keep", "gvoice2cancel", "gopenfolder", "gsavefolder",
                "playvoice2sung", "voice2sungmute", "removevoice2sung", "gsharevoice", "gideafit",
-               "gresumekeep", "gresumenew"])
+               "gresumekeep", "gresumenew", "melodyheard"])
 
 CHECK = """([ids, controls, holder]) => ids.map(id => {
   const { via } = controls[id], el = via ? document.querySelector(via) : document.getElementById(id);

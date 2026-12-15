@@ -35,6 +35,12 @@ test("starting inside the loop plays to its end before wrapping; starting after 
   assert.equal(after.next(), null);
 });
 
+test("a bounded preview schedules only its stretch", () => {
+  const plan = createPlan({ from: 1.2, to: 1.8 });
+  assert.deepEqual(plan.next(), { at: 0, from: 1.2, to: 1.8 });
+  assert.equal(plan.next(), null);
+});
+
 test("songTime follows the plan: the start point plus the time played, wrapping inside the loop", () => {
   assert.equal(songTime(-0.1, { from: 0 }), null);
   near(songTime(1.25, { from: 2 }), 3.25);

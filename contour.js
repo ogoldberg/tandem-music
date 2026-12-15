@@ -255,7 +255,7 @@ export function mergeFragments(notes, contour, { gap = 0.08, within = 0.6 } = {}
   return out;
 }
 
-const median = values => {
+export const median = values => {
   const s = [...values].sort((a, b) => a - b), k = s.length >> 1;
   return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
 };

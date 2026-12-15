@@ -902,7 +902,7 @@ test("#198 review round 13: the separated voice is restored without the separate
   const { els, $ } = controls();
   const got = { vocal: { v: 1 }, polished: { p: 1 } };
   const live = studio(["function restoreDerived(", "function showSeparation("], { $, files: got, renderSung: () => {} },
-    "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1};"
+    "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1},heardFeedback=null;"
     + "return ()=>{restoreDerived(files,'from the file');return {vocal,accompaniment,polished}}");
   const after = live();
   assert.equal(after.vocal, got.vocal);
@@ -947,7 +947,7 @@ test("#198 review round 14: the separated music is restored without the separate
     const got = { accompaniment: { a: 1 }, polished };
     const live = studio(["function restoreDerived(", "function showSeparation(", "async function madeFromVocal("],
       { $, files: got, renderSung: () => {}, wavComment, recordingMadeFrom },
-      "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1};"
+      "let vocal=null,accompaniment=null,polished=null,tuned=null,canSeparate=false,separating=null,audio={a:1},heardFeedback=null;"
       + "return async()=>{restoreDerived(files,'from the file');return {vocal,accompaniment,polished,separated:await madeFromVocal(polished,!!vocal)}}");
     const after = await live();
     assert.equal(after.vocal, null);
