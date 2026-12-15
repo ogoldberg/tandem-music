@@ -75,7 +75,7 @@ import {levelOf,noteLevels} from './levels.js';
 import {midiSupported,listPorts,partChannels,readMessage,createKeyRecorder,addTake,songEvents,silence,createSender,COUNT_IN_BEATS} from './midi.js';
 import {estimateTempo,quantizeProject,barOrigin} from './groove.js';
 import {createTapper,tapText,TAP_MIN,TAP_RESET} from './tap.js';
-import {cleanGrid,speedChange,pinnedSpeedText,barGrid} from './bars.js';
+import {cleanGrid,speedChange,pinnedSpeedText,barGrid,barNumber} from './bars.js';
 import {DRUM_ROWS,barAt,barCount,barPattern,toggleStep,scopeBars,sectionOf,withPattern,tapFields,dueHits} from './steps.js';
 import {MIX_PARTS,OWN_MUTE,LEVEL_MIN,LEVEL_MAX,LEVEL_STEP,cleanMix,channel,dbToGain,mixGains,mixParts,setChannel,levelText,scaled,ROOM_STEP,roomGains,roomImpulse,roomText} from './mixer.js';
 import {cleanLayers,addLayer,removeLayer,setInto,newLayerId,layerKey,isLayerKey,layerIdOf,layerStemFile,LAYER_TARGETS,MAX_LAYERS} from './layers.js';import {cleanTakes,addTake as addVoiceTake,pickTake,compSection,removeTake,newTakeId,takeKey,isTakeKey,takeIdOf,isExtraKey,usedTakes,wholeTake,compSig,compText,renderComp,dropCompVocal,MAX_TAKES,TIMED_KEY,cleanTimed,withTimed,compTempo} from './takes.js';
@@ -691,7 +691,7 @@ function practicePass(r,p){
  try{
    const {origin,bar}=barGrid(state);
    readings=trackPass(mono,rate,r.span.from);scores=scorePass(readings,state.notes,r.span);
-   next=passNext(scores,{barOf:t=>Math.max(1,Math.floor((t-origin)/bar)+1)})
+   next=passNext(scores,{barOf:t=>barNumber(t,{origin,bar})})
  }catch(e){status(e.message);return}
  r.passes++;
  const summary=passSummary(scores),text=passText(summary,r.passes),info=$('practiceinfo');

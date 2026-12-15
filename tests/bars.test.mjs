@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as bars from "../bars.js";
-import { BEATS_PER_BAR, barSeconds, beatSeconds, barOrigin, barGrid, cleanGrid, snapToBar, barsBetween, pickup, songBars, pinnedSpeeds, pinnedSpeedText, speedChange } from "../bars.js";
+import { BEATS_PER_BAR, barSeconds, beatSeconds, barOrigin, barGrid, barNumber, cleanGrid, snapToBar, barsBetween, pickup, songBars, pinnedSpeeds, pinnedSpeedText, speedChange } from "../bars.js";
 import * as groove from "../groove.js";
 import * as beats from "../beats.js";
 import * as harmony from "../harmony.js";
@@ -69,6 +69,19 @@ test("a free-time origin and its pickup", () => {
   assert.equal(pickup(late), 0);
   assert.deepEqual(songBars(late, 2.9), { start: 0, bars: 2 });
   assert.deepEqual(songBars({ bpm: BPM, notes: [], drums: [] }, 0), { start: 0, bars: 1 });
+});
+
+test("bar numbers allow for rounding on a downbeat", () => {
+  const bpm = 90, g = barGrid({ bpm, grid: { origin: 0 } });
+  const downbeats = [0, 1, 2].map(i => Math.round(i * barSeconds(bpm) * 1e6) / 1e6);
+  assert.deepEqual(downbeats.map(t => barNumber(t, g)), [1, 2, 3]);
+  assert.equal(barNumber(downbeats[2] - 0.00001, g), 2);
+});
+
+test("bar numbers start at 1 even before the origin", () => {
+  const g = barGrid({ bpm: 90, grid: { origin: 1.37 } });
+  assert.equal(barNumber(0, g), 1);
+  assert.equal(barNumber(1.36, g), 1);
 });
 
 test("whole-bar snapping and counting", () => {
