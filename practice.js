@@ -14,6 +14,7 @@ export const ONSET_CENTS = 50;    // cents: the note has come in at the first re
                                   // any other semitone, so the note a step below or above is never taken for its onset)
 export const ONSET_EARLY = 0.25;  // seconds before a note's start a reading can still be its onset
 export const ON_TIME = 0.1;       // seconds: an onset within this of the note's start is on time
+export const MISSED_WEIGHT = 3;   // how a missed note weighs against errors measured in multiples of their tolerance
 export const MIN_SUNG = 0.25;     // a note is sung when voiced readings cover at least this share of it...
 export const MIN_READINGS = 3;    // ...and there are at least this many of them
 export const MIN_SPAN = 0.5;      // seconds: the shortest stretch that can be practised
@@ -151,6 +152,52 @@ export function passText(summary, pass) {
   }
   if (s.missed) parts.push(s.missed + " not heard");
   return "Pass " + pass + ": " + parts.join("; ");
+}
+
+// One thing to try after a pass. Compare pitch and timing in multiples of their own tolerances.
+export function passNext(scores, { barOf }) {
+  const candidates = [], timed = [];
+  for (const note of scores) {
+    if (!note.sung) candidates.push({ note, kind: "missed", size: MISSED_WEIGHT });
+    else {
+      if (note.pitch === "sharp" || note.pitch === "flat") {
+        candidates.push({ note, kind: note.pitch, size: Math.abs(note.cents) / IN_TUNE });
+      }
+      if (note.timing !== null) timed.push(note);
+    }
+  }
+  const byTime = (a, b) => a.t - b.t || a.i - b.i;
+  const onsetMs = note => Math.round(Math.abs(note.onset) * 1000);
+  const toleranceMs = ON_TIME * 1000;
+  for (const kind of ["late", "early"]) {
+    const off = timed.filter(note => note.timing === kind);
+    if (off.length >= 2 && off.length > timed.length / 2) {
+      off.sort(byTime);
+      const median = quantile(off.map(onsetMs).sort((a, b) => a - b), 0.5);
+      candidates.push({ kind, note: off[0], last: off.at(-1), count: off.length, size: median / toleranceMs });
+    } else {
+      for (const note of off) candidates.push({ note, kind, size: onsetMs(note) / toleranceMs });
+    }
+  }
+
+  candidates.sort((a, b) => b.size - a.size || byTime(a.note, b.note));
+  const next = candidates[0];
+  if (!next) return { kind: "none", text: "Every note in tune and on time. Try it once more, or move on." };
+
+  const { kind, note, last, count } = next, { i, m, t } = note, bar = barOf(t);
+  const result = { kind, i, m, t, bar };
+  if (last) {
+    const from = bar, to = barOf(last.t), where = from === to ? " in bar " + from : ", bars " + from + " to " + to;
+    return { ...result, count, from, to,
+      text: "Next: " + count + " notes came in " + kind + where + ". Sing it slower, or loop bar " + from + " and come in with the beat." };
+  }
+
+  const name = "Next: " + noteName(m) + " in bar " + bar, loop = " Loop bar " + bar + " and ";
+  if (kind === "missed") return { ...result, text: name + " was not heard." + loop + "sing it out." };
+  if (kind === "sharp" || kind === "flat") {
+    return { ...result, text: name + " was " + Math.abs(note.cents) + " cents " + kind + "." + loop + "sing it slowly, listening for the note." };
+  }
+  return { ...result, text: name + " came in " + onsetMs(note) + " ms " + kind + "." + loop + "come in with the beat." };
 }
 
 // The words for one note's score, for its title on the roll.
