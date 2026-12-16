@@ -130,12 +130,22 @@ export function moodById(id) {
   return m;
 }
 
-// Words that turn the next feeling word round ("not sad", "never happy"); a turned word is not counted.
+// Words that turn feeling words round ("not sad", "never happy"); a turned word is not counted.
 const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt", "weren't", "doesn't", "doesnt", "didn't", "didnt", "don't", "dont", "won't", "wont", "can't", "cant", "shouldn't", "less", "nothing", "nor", "neither"]);
+const NEGATION_SKIPS = new Set([
+  "it", "to", "at", "all", "be", "being", "too", "so", "really", "very", "quite",
+  "want", "wants", "wanted", "sound", "sounds", "feel", "feels", "a", "an", "the",
+  "i", "me", "we", "you", "i'd", "think", "do", "any", "anything", "make",
+  "seem", "seems", "look", "looks", "get", "go", "come", "out", "as", "kind", "sort", "of",
+  "overly", "super", "remotely", "even", "just", "particularly",
+]);
+const NEGATED_VERBS = new Set(["like", "likes", "love", "loves", "enjoy", "enjoys", "need", "needs"]);
 // The words heard, in the order the description says them, each once.
 const inOrder = words => [...new Set([...words].sort((a, b) => a.at - b.at).map(w => w.word))];
 // What ends a clause, and with it a phrase or a negation's reach.
 const CLAUSE_END = /[,.;:!?\n\u2014\u2013]|\s-\s/;
+// In "I'd love" or "would really like", the verb asks for something.
+const WANTING_MODAL = /^(?:would|should|\p{L}+'d)[^\S\n]+(?:(?:really|so)[^\S\n]+)?$/u;
 // A word of the description matches a listed word when it is that word, or (for a listed word of six letters or more,
 // a stem such as "melanchol") starts with it, or is it with one of these endings: "fun" matches "funny" but not
 // "funeral", "rest" matches "restful" but not "restless".
@@ -161,13 +171,10 @@ export function readMood(text) {
     f.count++; f.first = Math.min(f.first, at); if (!f.words.some(w => w.word === word)) f.words.push({ word, at });
     found.set(mood.id, f);
   };
-  // A word is turned by a negation one or two words before it in the same clause: punctuation or "but" between
-  // them ends the negation ("not sad, happy" asks for happy).
-  const turned = i => [i - 1, i - 2].some(j => tokens[j] && NEGATIONS.has(tokens[j].word) &&
-    !CLAUSE_END.test(plain.slice(tokens[j].end, tokens[i].at)) && !tokens.slice(j + 1, i).some(t => t.word === "but"));
   // Listed phrases first ("end of summer", "bitter sweet"), and a listed word that ends with a space, which is that
   // word alone ("miss "): their words are then not counted again on their own, for this feeling or another.
   const used = new Set();
+  const phrases = new Map();
   for (const m of MOODS) for (const w of m.words) {
     if (!w.includes(" ")) continue;
     const parts = w.trim().split(" ");
@@ -175,16 +182,59 @@ export function readMood(text) {
       if (!parts.every((x, k) => tokens[i + k].word === x && !used.has(i + k))) continue;
       if (parts.length > 1 && CLAUSE_END.test(plain.slice(tokens[i].end, tokens[i + parts.length - 1].at))) continue;
       parts.forEach((_, k) => used.add(i + k));
-      if (!turned(i)) note(m, w.trim(), tokens[i].at);
+      phrases.set(i, { mood: m, word: w.trim() });
     }
   }
+  const wanting = (t, i) => /^(love|like)$/.test(t.word) &&
+    [tokens[i - 1], tokens[i - 2]].some(start => start && WANTING_MODAL.test(plain.slice(start.at, t.at)));
+  const startsClause = i => i === 0 || tokens[i - 1].word === "but" ||
+    CLAUSE_END.test(plain.slice(tokens[i - 1].end, tokens[i].at));
+  const skipsFeeling = (t, i) => (used.has(i) && !phrases.has(i)) || wanting(t, i);
+  // An exact match ("brighter" is hopeful) wins over a shorter word with an ending ("bright" is joyful).
+  const namedMood = (word, i) => phrases.get(i)?.mood ??
+    MOODS.find(m => word === m.id || word === m.name.toLowerCase() || m.words.includes(word)) ??
+    MOODS.find(m => m.words.some(w => !w.includes(" ") && wordMatches(word, w)));
+  const hasNearbyFeeling = i => {
+    for (let next = i + 1; next <= i + 2 && next < tokens.length; next++) {
+      const t = tokens[next];
+      if (startsClause(next) || t.word === "but") break;
+      if (!skipsFeeling(t, next) && namedMood(t.word, next)) return true;
+    }
+    return false;
+  };
+  // A negation turns any feeling within two words in its clause. Filler words and skipped verbs
+  // let it reach farther to the first feeling.
+  let lastNeg = null;
+  let negation = false;
+  let requestNo = null; // the last "no" read as introducing a request
   tokens.forEach((t, i) => {
-    if (used.has(i) || NEGATIONS.has(t.word) || turned(i)) return;
-    // A word listed as it is belongs to that feeling ("brighter" is hopeful), before a shorter listed word with an
-    // ending is tried ("bright" is joyful).
-    const named = MOODS.find(m => t.word === m.id || t.word === m.name.toLowerCase() || m.words.includes(t.word)) ??
-      MOODS.find(m => m.words.some(w => !w.includes(" ") && wordMatches(t.word, w)));
-    if (named) note(named, t.word, t.at);
+    const clauseStart = startsClause(i);
+    if (clauseStart || t.word === "but") {
+      lastNeg = null;
+      negation = false;
+    }
+    if (NEGATIONS.has(t.word)) {
+      // A clause-initial "no" can introduce a request, as in "no make it happy"; so can a "no" repeating it ("no no ...").
+      if (t.word === "no" && (clauseStart || requestNo === i - 1) && !hasNearbyFeeling(i)) {
+        requestNo = i;
+        return;
+      }
+      lastNeg = i;
+      negation = true;
+      return;
+    }
+    if (skipsFeeling(t, i) || (negation && NEGATED_VERBS.has(t.word))) return;
+    const named = namedMood(t.word, i);
+    if (!named) {
+      if (!NEGATION_SKIPS.has(t.word)) negation = false;
+      return;
+    }
+    const withinTwoWords = lastNeg !== null && i - lastNeg <= 2;
+    if (!negation && !withinTwoWords) {
+      note(named, phrases.get(i)?.word ?? t.word, t.at);
+      lastNeg = null;
+    }
+    negation = false;
   });
   if (!found.size) return null;
   for (const [pair, to] of MIXES) {

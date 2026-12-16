@@ -40,16 +40,126 @@ test("no feeling in the words reads as none, and a turned word is not counted", 
   assert.equal(readMood(null), null);
   assert.equal(readMood("something with guitars"), null);
   assert.equal(readMood("not sad"), null);
+  assert.equal(readMood("never happy"), null);
   assert.equal(readMood("not sad at all, joyful").mood.id, "joyful");
   assert.equal(readMood("never angry, just calm").mood.id, "calm");
   // A negation ends with its clause: what comes after the comma, the full stop or "but" is asked for.
-  assert.equal(readMood("not sad, happy").mood.id, "joyful");
   assert.equal(readMood("Not angry. Calm.").mood.id, "calm");
   assert.equal(readMood("not sad but hopeful").mood.id, "hopeful");
   assert.equal(readMood("not happy - sad").mood.id, "sad");
   assert.equal(readMood("not very sad"), null, "one word between is still turned");
   assert.equal(readMood("without the end of summer"), null, "a turned phrase");
   assert.equal(readMood("x".repeat(MAX_DESCRIPTION) + " sad"), null, "only the first " + MAX_DESCRIPTION + " characters are read");
+});
+
+test("a negation reaches past filler words in its clause", () => {
+  assert.equal(readMood("I don't want it sad"), null);
+  assert.equal(readMood("not at all sad"), null);
+  // The negation ends at the feeling it turned, so a later feeling in the clause is heard.
+  assert.equal(readMood("not at all sad happy")?.mood.id, "joyful");
+  assert.equal(readMood("I don't want it to sound too sad"), null);
+  assert.equal(readMood("I don't want it sad, I want it happy").mood.id, "joyful");
+  assert.equal(readMood("I don't want it, sad is fine").mood.id, "sad");
+  assert.equal(readMood("I don't want it but sad is fine").mood.id, "sad");
+  assert.equal(readMood("not sad and happy").mood.id, "joyful");
+  assert.equal(readMood("not at all bitter sweet and calm").mood.id, "calm");
+  assert.equal(readMood("without the piano in the first verse sad").mood.id, "sad");
+  assert.equal(readMood("I don't think I'd really love it sad"), null);
+});
+
+test("a negation reaches any feeling one or two words away in its clause", () => {
+  for (const description of [
+    "no more sad songs",
+    "no more angry songs",
+    "no longer sad",
+    "not that sad",
+    "not another sad song",
+    "without sounding sad",
+    "no real sadness",
+    "nothing more sad",
+    "never again sad",
+    "not anymore sad",
+    "not something sad",
+    "not sad happy",
+    "no happy upbeat songs",
+    "no slow sad songs",
+  ]) {
+    assert.equal(readMood(description), null, description);
+  }
+  assert.equal(readMood("not sad, happy")?.mood.id, "joyful");
+  assert.equal(readMood("no calm happy songs, make it angry")?.mood.id, "angry");
+  assert.equal(readMood("not really, sad")?.mood.id, "sad");
+});
+
+test("a negated part of the arrangement does not turn the feeling after it", () => {
+  for (const [description, mood] of [
+    ["something without drums that feels calm", "calm"],
+    ["no drums and calm", "calm"],
+    ["a song with no vocals that feels hopeful", "hopeful"],
+    ["less drums more joy", "joyful"],
+    ["never stop being happy", "joyful"],
+  ]) {
+    assert.equal(readMood(description)?.mood.id ?? null, mood, description);
+  }
+});
+
+test("a negation reaches past liking and needing verbs to the feeling", () => {
+  for (const description of [
+    "I don't like sad songs",
+    "I don't love sad songs",
+    "I don't enjoy sad songs",
+    "I do not like sad songs",
+    "we don't like sad",
+    "I don't need sad",
+    "he never likes sad songs",
+    "he never loves sad songs",
+    "he never enjoys sad songs",
+    "he never needs sad songs",
+    // The feeling three or more words past the negation, so only skipping the verb reaches it.
+    "I don't like it too sad",
+    "I don't love it so sad",
+    "we never need it really sad",
+    "I don't enjoy it too sad",
+  ]) {
+    assert.equal(readMood(description), null, description);
+  }
+});
+
+test("a bare no at the start of a clause can introduce a request", () => {
+  for (const description of [
+    "no I want it happy",
+    "no make it happy",
+    "no we want it happy",
+    "actually, no make it happy",
+    "no just make it happy",
+    "no it needs to be happy",
+    "no I'd love it happy",
+    "no no make it happy",
+    "no no no, make it happy",
+  ]) {
+    assert.equal(readMood(description)?.mood.id, "joyful", description);
+  }
+  assert.equal(readMood("no happy songs"), null);
+  assert.equal(readMood("no sad songs"), null);
+  assert.equal(readMood("no, not sad"), null);
+  assert.equal(readMood("no more bitter sweet songs"), null);
+  assert.equal(readMood("no no sad songs"), null);
+});
+
+test("love and like after a modal ask for a feeling", () => {
+  assert.equal(readMood("I'd love it happy").mood.id, "joyful");
+  assert.equal(readMood("I'd love a sad song").mood.id, "sad");
+  assert.equal(readMood("I would love it to feel sad").mood.id, "sad");
+  assert.equal(readMood("we'd really love something calm").mood.id, "calm");
+  assert.equal(readMood("I would so love a calm song").mood.id, "calm");
+  assert.equal(readMood("I should love a sad song").mood.id, "sad");
+  assert.equal(readMood("I'd like a sad song").mood.id, "sad");
+  assert.equal(readMood("I’d love a song"), null);
+  assert.equal(readMood("a love song").mood.id, "tender");
+  assert.equal(readMood("full of love").mood.id, "tender");
+  assert.equal(readMood("tender and loving").mood.id, "tender");
+  assert.equal(readMood("if I could, love would fill the song").mood.id, "tender");
+  assert.equal(readMood("I would. Love is the theme.").mood.id, "tender");
 });
 
 test("a short listed word matches itself and its endings, not a longer word that starts with it", () => {
