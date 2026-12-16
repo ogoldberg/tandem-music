@@ -13,8 +13,11 @@ The key comes from `GEMINI_API_KEY` in the environment, read at run time and nev
 .venv/bin/python -I tools/lyria-spike/spike.py run --out <dir> --mode arrange --style "acoustic folk with guitar and upright bass" --tag folk
 .venv/bin/python -I tools/lyria-spike/spike.py run --out <dir> --mode style --tag pop
 
+# Score the saved WAVs again (no network): rewrites each results-*.json in <dir>
+.venv/bin/python -I tools/lyria-spike/spike.py score --out <dir>
+
 # One call: does the API refuse a voice clip?
 .venv/bin/python -I tools/lyria-spike/spike.py vocal --clip <wav>
 ```
 
-`run` writes `results-<mode>-<tag>.json` and `lyria4-<mode>-<tag>-shift{0,6}.wav` into `<dir>`. The measures (frame match, profile cosine, the tritone and two-bars-late controls) come from `tools/mrt-spike/spike.py`; `tests/test_lyria_spike.py` checks the clip start and waveform share measures and the request shape without the network.
+`run` writes `results-<mode>-<tag>.json` and `lyria4-<mode>-<tag>-shift{0,6}.wav` into `<dir>`, and exits nonzero (after writing the results file) unless both calls returned a WAV that was scored. Each result is scored from zero (`fixed`) and from the start where the clip best matches its own notes (`aligned`, with `covers`, the share of the reference that stretch holds). The measures (frame match, profile cosine, the tritone and two-bars-late controls) come from `tools/mrt-spike/spike.py`; `tests/test_lyria_spike.py` checks the reference's pitches, the clip start, both scorings, the waveform share to the sample, the request shape and that a failed call fails the run, without the network.
