@@ -1539,3 +1539,33 @@ def test_a_conversation_that_is_not_tandems_is_refused(tmp_path, data, message):
     (folder / "conversation.json").write_bytes(data)
     with pytest.raises(pj.ProjectError, match=message):
         pj.read_folder(folder)
+
+
+@pytest.mark.parametrize("talk", [None, TALK])
+def test_a_conversation_json_tandem_did_not_write_is_never_replaced_or_removed(tmp_path, talk):
+    # #214 review round 1: a folder saved before JAM.1 can hold the person's own file under that name. Tandem's own
+    # conversation.json always names its format; another file is left alone by a save without a conversation, and stops a
+    # save with one before anything is written.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    mine = b'{"my_notes": "personal"}'
+    (folder / "conversation.json").write_bytes(mine)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talk} if talk else {})}))
+    if talk is None:
+        pj.write_folder(folder, files)
+    else:
+        with pytest.raises(pj.ProjectError, match="conversation.json in Song was not written by Tandem"):
+            pj.write_folder(folder, files)
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    assert (folder / "conversation.json").read_bytes() == mine
+
+
+def test_tandems_own_conversation_json_is_replaced(tmp_path):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    newer = TALK.replace(b"Kept.", b"Kept it.")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": newer})))
+    assert (folder / "conversation.json").read_bytes() == newer

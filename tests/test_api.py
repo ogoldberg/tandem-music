@@ -224,22 +224,22 @@ def test_the_model_is_told_in_words_when_melody_lock_is_on(client,monkeypatch):
     assert "one beat lasts 60/bpm seconds" in server.SYSTEM
 
 def test_the_chat_disclosure_matches_what_chat_sends():
-    # SEC.5 follow-up: the panel and SECURITY.md say chat sends the whole project and the recent chat;
-    # the band's description, layer and take names and earlier turns really go to the model, audio never.
-    req=server.ChatRequest(message="brighter",history=[{"role":"user","content":"earlier turn"}],project={
+    # SEC.5 follow-up: the panel and SECURITY.md say chat sends the whole project, the recent chat and (JAM.1) the
+    # session notes; the band's description, layer and take names, earlier turns and the notes really go to the model, audio never.
+    req=server.ChatRequest(message="brighter",history=[{"role":"user","content":"earlier turn"}],notes=["chorus stays on strings"],project={
         "band":{"id":"b-1","style":"lo-fi brushes","follows":"melody","seconds":12.5,"muted":False,"model":"musicgen-melody"},
         "layers":[{"id":"l1","name":"Backing oohs","seconds":4}],"lyrics":"la la","mix":{"melody":{"level":-7.5}},
         "takes":{"list":[{"id":"t1","name":"Morning take","seconds":3},{"id":"t2","name":"Evening take","seconds":3}],
                  "comp":[{"take":"t2","from":0,"to":3}]}})
     sent=json.dumps(server.chat_messages(req))
-    for text in ("lo-fi brushes","Backing oohs","la la","earlier turn","-7.5","Morning take","Evening take"): assert text in sent
+    for text in ("lo-fi brushes","Backing oohs","la la","earlier turn","chorus stays on strings","-7.5","Morning take","Evening take"): assert text in sent
     panel=open("index.html",encoding="utf-8").read()
     # UX.3: one sentence above the chat, the full list behind What is sent.
     assert "never your recordings" in panel and "<summary>What is sent</summary>" in panel
-    assert "Your whole project (notes" in panel and "and the recent chat go to the configured AI model" in panel
+    assert "Your whole project (notes" in panel and "the recent chat and What Tandem remembers go to the configured AI model" in panel
     assert "but no recordings" in panel
     security=open("docs/SECURITY.md",encoding="utf-8").read()
-    assert "sends the whole project" in security and "the last 10 chat turns" in security
+    assert "sends the whole project" in security and "the last 10 chat turns and the song's session notes" in security
 
 def test_note_levels_are_accepted_and_sent_only_where_set():
     # DYN.1: a note's or hit's level `v` (0.05..1) is part of the project; a note without one is sent as before.

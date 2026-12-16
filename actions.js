@@ -154,21 +154,26 @@ export function songSummary(project, { key } = {}) {
 // tests/actions.test.mjs checks they match).
 export const CHAT_BODY_MAX_BYTES = 262_144;
 
-// The chat request's JSON text. The song summary and the history are optional context: when the request
-// would be over the server's limit, the summary goes first (the prompt is then as before AI.7), then the
-// oldest turns of the history one by one, rather than the request being refused. A partial chord list is not
-// sent, since the model would read it as the whole song. A project within ChatProject's limits and the longest
-// message fit on their own, so a generated part (a beat, chords) never leaves the chat unable to send.
+// The chat request's JSON text. The song summary, the history and (JAM.1) the session notes are optional context:
+// when the request would be over the server's limit, the summary goes first (the prompt is then as before AI.7), then
+// the oldest turns of the history one by one, then the notes, all of them, rather than the request being refused. A
+// partial chord list or notes list is not sent, since the model would read it as the whole (and return the notes
+// without the rest); without notes the reply brings none and the studio keeps its own. A project within ChatProject's
+// limits and the longest message fit on their own, so a generated part (a beat, chords) never leaves the chat unable to send.
 export function chatBody(body, { maxBytes = CHAT_BODY_MAX_BYTES } = {}) {
   let text = JSON.stringify(body);
   if (utf8Bytes(text) <= maxBytes) return text;
   const { song, ...rest } = body;
   text = JSON.stringify(rest);
-  if (!Array.isArray(rest.history)) return text;
-  const history = [...rest.history];
-  while (history.length && utf8Bytes(text) > maxBytes) {
-    history.shift();
-    text = JSON.stringify({ ...rest, history });
+  if (Array.isArray(rest.history)) {
+    while (rest.history.length && utf8Bytes(text) > maxBytes) {
+      rest.history = rest.history.slice(1);
+      text = JSON.stringify(rest);
+    }
+  }
+  if (utf8Bytes(text) > maxBytes && "notes" in rest) {
+    delete rest.notes;
+    text = JSON.stringify(rest);
   }
   return text;
 }

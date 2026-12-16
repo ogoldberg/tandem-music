@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
-  conversationJson, readConversation, notesText, notesFromText,
+  conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, DRAFT_SONG_KEY, CONVERSATION_KEY,
 } from "../conversation.js";
 import { chatBody, chatTooLong, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
 import { writeBundle, readBundle, unzipFiles, encodeWav } from "../bundle.js";
@@ -94,9 +94,9 @@ test("over a long conversation the request stays under the server's body cap, wi
   const text = chatBody(body);
   assert.ok(bytes(text) <= CHAT_BODY_MAX_BYTES, String(bytes(text)));
   const sent = JSON.parse(text);
-  // The notes always go whole; turns go oldest first only as far as must (here every one: the song and the message
-  // leave no room for a turn of 9,000 bytes).
-  assert.deepEqual(sent.notes, c.notes);
+  // The notes go whole or not at all (a part of them would be read as all of them); turns go oldest first only as far
+  // as must (here every one: the song and the message leave no room for a turn of 9,000 bytes).
+  if ("notes" in sent) assert.deepEqual(sent.notes, c.notes);
   assert.ok(sent.history.length <= TURNS_SENT);
   assert.deepEqual(sent.history, sent.history.length ? c.turns.slice(-sent.history.length) : []);
   // An ordinary song sends the last TURNS_SENT turns and the notes, with its summary.
@@ -105,4 +105,57 @@ test("over a long conversation the request stays under the server's body cap, wi
   assert.deepEqual(plain.history, c.turns.slice(-TURNS_SENT));
   assert.deepEqual(plain.notes, c.notes);
   assert.deepEqual(plain.song, song);
+});
+
+test("a song that fitted before JAM.1 still sends: the notes go after the summary and the turns, whole or not at all", () => {
+  // #214 review round 1: the longest numbers the project allows, a song that fits with no notes and none of the turns.
+  const part = Array.from({ length: CHAT_LIMITS.items }, (_, i) => ({ m: 60 + (i % 12), t: Number((599.123456789 - i / 7).toFixed(13)),
+    d: Number((0.123456789 + i / 1e4).toFixed(13)), v: Number((0.1234567891234567 + i / 1e6).toFixed(13)) }));
+  const project = { bpm: 123.456789, instrument: "piano", melody_locked: true, notes: part, harmony: part, voice2: part,
+    drums: part.map(({ t }) => ({ k: "snare", t })), lyrics: "€".repeat(MAX_LYRICS) };
+  const body = { message: "€".repeat(TURN_CHARS), project, history: [] };
+  assert.ok(bytes(chatBody(body)) <= CHAT_BODY_MAX_BYTES, "the song fits without notes");
+  const notes = Array(NOTES_MAX).fill("€".repeat(NOTE_CHARS));
+  const text = chatBody({ ...body, notes, history: [{ role: "user", content: "earlier" }] });
+  assert.ok(bytes(text) <= CHAT_BODY_MAX_BYTES, String(bytes(text)));
+  const sent = JSON.parse(text);
+  assert.equal(sent.notes, undefined);
+  assert.deepEqual(sent.history, []);
+  // With room for them the notes go whole.
+  const room = JSON.parse(chatBody({ ...body, project: { ...project, lyrics: "" }, notes }));
+  assert.deepEqual(room.notes, notes);
+});
+
+test("a Tandem file with the longest conversation opens again: conversation.json keeps the newest turns that fit", async () => {
+  // #214 review round 1: 200 turns of 3,000 three-byte characters (and of characters JSON writes six bytes for) are
+  // more than the reader takes, so the writer leaves the oldest turns out; the notes are always kept.
+  const project = { bpm: 100, notes: [], drums: [] };
+  for (const ch of ["€", "\u0001", "\u{1F3B8}"]) {
+    const turns = Array.from({ length: TURNS_KEPT }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: ch.repeat(TURN_CHARS).slice(0, TURN_CHARS - 4) + i }));
+    const notes = Array(NOTES_MAX).fill(ch.repeat(NOTE_CHARS).slice(0, NOTE_CHARS - 2) + "x");
+    const zip = writeBundle({ project, conversation: { turns, notes } });
+    const file = (await unzipFiles(zip)).get(CONVERSATION_FILE);
+    assert.ok(file.length <= MAX_CONVERSATION_BYTES, String(file.length));
+    const back = (await readBundle(zip)).conversation;
+    assert.deepEqual(back.notes, cleanConversation({ notes }).notes);
+    const kept = cleanConversation({ turns }).turns;
+    assert.ok(back.turns.length > 0 && back.turns.length < kept.length);
+    assert.deepEqual(back.turns, kept.slice(-back.turns.length));
+  }
+  // A conversation that fits is written whole.
+  const small = { turns: [{ role: "user", content: "hi" }], notes: [] };
+  assert.deepEqual(readConversation(conversationJson(small)), small);
+});
+
+test("a stored conversation is read back only for the song it was stored with", () => {
+  // #214 review round 1: a second tab on another song writes its conversation under the same key.
+  const c = { turns: [{ role: "user", content: "hi" }], notes: ["Darker"] };
+  const stored = storedConversation(c, "song-a");
+  assert.equal(stored.song, "song-a");
+  assert.deepEqual(conversationOf(stored, "song-a"), c);
+  assert.deepEqual(conversationOf(stored, "song-b"), emptyConversation());
+  assert.deepEqual(conversationOf(c, "song-a"), emptyConversation());
+  assert.deepEqual(conversationOf({ ...c, song: "" }, ""), emptyConversation());
+  assert.deepEqual(conversationOf(null, "song-a"), emptyConversation());
+  assert.notEqual(DRAFT_SONG_KEY, CONVERSATION_KEY);
 });

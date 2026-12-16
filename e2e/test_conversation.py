@@ -105,3 +105,78 @@ def test_the_chat_and_its_notes_stay_with_the_song(studio, tmp_path):
     page.wait_for_function("document.getElementById('notecount').textContent !== ''")
     show_part(page, "song")
     shows_the_conversation(page)
+
+
+def keep_notes(page, text):
+    page.fill("#chatnotes", text)
+    page.locator("#chatnotes").dispatch_event("change")
+    expect(page.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
+
+
+def test_a_new_song_after_a_conversation_alone_can_be_undone(studio):
+    # #214 review round 1: on a blank song the conversation is the only thing; New song starts another song, so Undo
+    # brings the conversation back and Redo the new song.
+    page = studio
+    show_part(page, "song")
+    keep_notes(page, "No busy hi-hats")
+    page.click("#newsong")
+    expect(page.locator("#status")).to_contain_text("New song")
+    show_part(page, "song")
+    shows_none(page)
+    expect(page.locator("#undo")).to_be_enabled()
+    page.click("#undo")
+    expect(page.locator("#chatnotes")).to_have_value("No busy hi-hats")
+    page.click("#redo")
+    shows_none(page)
+
+
+def test_a_reply_leaves_notes_being_typed_alone(studio):
+    # #214 review round 1: the person is typing in What Tandem remembers (no change event yet) when the reply arrives.
+    import tandem_backend as server
+    page = studio
+    show_part(page, "song")
+    held = []
+    page.route("**/api/chat", lambda route: held.append(route))
+    page.fill("#prompt", "darker")
+    page.click("#chatform button[type=submit]")
+    for _ in range(200):
+        if held:
+            break
+        page.wait_for_timeout(25)
+    assert held, "the chat request was not sent"
+    page.locator("#chatnotes").focus()
+    page.locator("#chatnotes").press_sequentially("Keep my edit")
+    route = held[0]
+    req = server.ChatRequest.model_validate(json.loads(route.request.post_data))
+    route.fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Darker.", "actions": [], "notes": ["Model replacement"]}), req))
+    expect(page.locator("#chat .bubble")).to_have_text([WELCOME, "darker", "Darker."])
+    expect(page.locator("#chatnotes")).to_have_value("Keep my edit")
+    page.locator("#chatnotes").dispatch_event("change")
+    expect(page.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
+    assert page.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).notes") == ["Keep my edit"]
+
+
+def test_a_second_tab_on_another_song_never_attaches_its_notes_to_this_draft(studio):
+    # #214 review round 1: tab B starts a new song while tab A, still on the song before, keeps a note; B's reload
+    # shows its own song with no notes.
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "The chorus stays on strings")
+    b = a.context.new_page()
+    problems = []
+    b.on("pageerror", lambda exc: problems.append(f"pageerror: {exc}"))
+    b.on("console", lambda msg: problems.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+    b.goto(a.url)
+    b.wait_for_function("document.getElementById('notecount').textContent !== ''")
+    show_part(b, "song")
+    expect(b.locator("#chatnotes")).to_have_value("The chorus stays on strings")
+    b.click("#newsong")
+    expect(b.locator("#status")).to_contain_text("New song")
+    show_part(b, "song")
+    shows_none(b)
+    keep_notes(a, "The chorus stays on strings\nNo busy hi-hats")
+    b.reload()
+    b.wait_for_function("document.getElementById('notecount').textContent !== ''")
+    show_part(b, "song")
+    shows_none(b)
+    assert not problems, "\n".join(problems)

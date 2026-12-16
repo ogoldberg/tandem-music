@@ -228,6 +228,24 @@ def _made_present(folder):
     return (folder / MADE).exists() or (folder / MADE).is_symlink()
 
 
+def _conversation_present(folder):
+    return (folder / CONVERSATION).exists() or (folder / CONVERSATION).is_symlink()
+
+
+def _is_tandem_conversation(folder):
+    """#214 review round 1: a conversation.json is Tandem's own, which a save replaces or removes, only when it is a plain
+    file of a Tandem conversation naming its format, as conversation.js conversationJson always writes it. A folder saved
+    before JAM.1 can hold the person's own file under that name."""
+    path = folder / CONVERSATION
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        talk = json.loads(_read_plain(path, folder.name, MAX_CONVERSATION).decode("utf-8"))
+    except (ProjectError, UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(talk, dict) and talk.get("format") == "tandem-conversation"
+
+
 def _new_tmp(folder, name):
     """Create a temporary file beside `name` that did not exist before: (path, open descriptor, read and write).
 
@@ -611,6 +629,10 @@ def write_folder(folder, files):
     # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
     if made is not None and _made_present(folder) and not _is_tandem_made(folder):
         raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
+    # #214 review round 1: a conversation.json Tandem did not write stops a save that has a conversation before anything
+    # is written, and a save without one leaves it alone.
+    if CONVERSATION in files and _conversation_present(folder) and not _is_tandem_conversation(folder):
+        raise ProjectError(f"{CONVERSATION} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
     written = None
     for name in order:
         if name == FILES["meta"]:
@@ -632,9 +654,11 @@ def write_folder(folder, files):
             _write_file(folder, name, _meta(files, folder.name, written))
         else:
             _write_file(folder, name, files[name])
-    for name in (*RECORDINGS, CONVERSATION):
+    for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)
+    if CONVERSATION not in files and _is_tandem_conversation(folder):
+        (folder / CONVERSATION).unlink(missing_ok=True)
     # A layer or take the project no longer has: its recording goes too. Only plain files named like one.
     for path in folder.iterdir():
         if _extra(path.name) and path.name not in files and path.is_file() and not path.is_symlink():

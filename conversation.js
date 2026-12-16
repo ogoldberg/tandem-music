@@ -15,6 +15,10 @@ export const TURNS_KEPT = 200;
 export const TURNS_SENT = 10;
 export const CONVERSATION_FILE = "conversation.json";
 export const CONVERSATION_KEY = "draft-conversation";
+// #214 review round 1: the draft's song, an id written beside the draft with every draft write. The conversation is
+// stored with the id of the song it belongs to and read back only for that song, so a second tab still on another song
+// never attaches its conversation to this draft (or this conversation to its draft).
+export const DRAFT_SONG_KEY = "draft-song";
 // The largest conversation.json read back (tandem_desktop/projects.py MAX_CONVERSATION).
 export const MAX_CONVERSATION_BYTES = 1024 * 1024;
 
@@ -51,6 +55,14 @@ export function cleanConversation(x) {
   return { turns: cleanTurns(x.turns), notes: cleanNotes(x.notes) };
 }
 
+// The conversation as stored under CONVERSATION_KEY: cleaned, with the id of its song.
+export const storedConversation = (c, song) => ({ song, ...cleanConversation(c) });
+// The stored conversation when it belongs to this song, else an empty one.
+export function conversationOf(stored, song) {
+  const ours = !!stored && typeof stored === "object" && typeof song === "string" && song !== "" && stored.song === song;
+  return ours ? cleanConversation(stored) : emptyConversation();
+}
+
 export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);
 
 // A new conversation with one exchange added (the oldest turns dropped past TURNS_KEPT).
@@ -65,11 +77,25 @@ export function chatFields(c) {
   return { history: turns.slice(-TURNS_SENT), notes };
 }
 
-// conversation.json's text, or null when there is nothing to keep (no file is written then).
+const fileText = c => JSON.stringify({ format: "tandem-conversation", version: 1, ...c }, null, 2);
+const utf8 = text => new TextEncoder().encode(text).length;
+
+// conversation.json's text, or null when there is nothing to keep (no file is written then). #214 review round 1: the
+// text is at most MAX_CONVERSATION_BYTES, what the reader takes, so a song written always opens again: the oldest turns
+// are left out as far as must (the notes keep what matters of them, and they always fit).
 export function conversationJson(c) {
   const clean = cleanConversation(c);
   if (!hasConversation(clean)) return null;
-  return JSON.stringify({ format: "tandem-conversation", version: 1, ...clean }, null, 2);
+  let text = fileText(clean);
+  if (utf8(text) <= MAX_CONVERSATION_BYTES) return text;
+  // The fewest turns to leave out, found by halving: leaving more out never makes the text longer.
+  let lo = 1, hi = clean.turns.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (utf8(fileText({ ...clean, turns: clean.turns.slice(mid) })) <= MAX_CONVERSATION_BYTES) hi = mid;
+    else lo = mid + 1;
+  }
+  return fileText({ ...clean, turns: clean.turns.slice(lo) });
 }
 
 // The conversation in conversation.json's text. Throws when the text is not a Tandem conversation.
