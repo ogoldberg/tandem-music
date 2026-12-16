@@ -952,7 +952,8 @@ def read_folder(folder):
     if FILES["project"] not in files:
         raise ProjectError(f"{folder.name} has no project.json, so it is not a Tandem project folder.")
     _check(files)
-    files[FILES["meta"]] = _meta(files, folder.name)
+    # #214 review round 11: the Tandem file says it holds the conversation read here, so the studio keeps it.
+    files[FILES["meta"]] = _meta(files, folder.name, talk=CONVERSATION in files)
     return files
 
 

@@ -5,7 +5,7 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
-  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites,
+  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites, latestFor,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -360,4 +360,24 @@ test("a song brought back by Undo takes its stored conversation, even an empty o
   // None stored for the song: the tab's own is the song's, written; an empty one is not.
   assert.deepEqual(restoreWrites(undefined, ["s2"], "s1", local), [own("s1", local, ["s2"]), local]);
   assert.deepEqual(restoreWrites(undefined, [], "s1", emptyConversation()), [[], emptyConversation()]);
+});
+
+test("a song removed past SONGS_KEPT sends, keeps a reply and keeps notes without a note another tab cleared (#214 review round 11)", () => {
+  const stale = { turns: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }], notes: ["Cleared"] };
+  const gone = { songs: [], gone: [{ song: "old", digest: conversationDigest(emptyConversation()) }] };
+  // The read before a request: the removed song's older copy is not what is sent.
+  assert.deepEqual(latestFor(undefined, gone, "old", stale), emptyConversation());
+  // The copy the song had when it was removed is still this tab's to keep, and a song never removed keeps the tab's own.
+  const had = { songs: [], gone: [{ song: "old", digest: conversationDigest(stale) }] };
+  assert.deepEqual(latestFor(undefined, had, "old", stale), stale);
+  assert.deepEqual(latestFor(undefined, { songs: [] }, "old", stale), stale);
+  // A stored conversation is always the latest.
+  assert.deepEqual(latestFor(storedConversation({ turns: [], notes: ["Theirs"] }, "old"), gone, "old", stale), { turns: [], notes: ["Theirs"] });
+  // A reply that comes back after the song was removed is added to none, so the cleared note is not kept again.
+  const [, next] = replyWrites(undefined, gone, "old", stale, { user: "again", assistant: "ok", sent: [], notes: null });
+  assert.deepEqual(next.notes, []);
+  assert.deepEqual(next.turns.map(t => t.content), ["again", "ok"]);
+  // Notes changed in that tab replace the notes, without the older turns.
+  const [, noted] = notesWrites(undefined, gone, "old", stale, ["New"]);
+  assert.deepEqual(noted, { turns: [], notes: ["New"] });
 });

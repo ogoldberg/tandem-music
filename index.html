@@ -82,7 +82,7 @@ import {cleanLayers,addLayer,removeLayer,setInto,newLayerId,layerKey,isLayerKey,
 import {INSTRUMENTS,VOICES,playNote,synthDrum} from './voices.js';
 import {createSampleBank,playSample,playDrumSample,loadWithin} from './samples.js';
 import {applyActions,feelingActions,songSummary,chatBody,chatTooLong} from './actions.js';
-import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,notesFromText,NOTES_MAX,conversationKey,conversationKeys,keepWrites,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites,restoreWrites} from './conversation.js';
+import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,notesFromText,NOTES_MAX,conversationKey,conversationKeys,keepWrites,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites,restoreWrites,latestFor} from './conversation.js';
 import {MODES,generateHarmony,detectKey,keyLabel as harmonyKeyName,harmonyLines,chordsForKey,CHORD_QUALITIES,chordName,readChords,changeChord} from './harmony.js';
 import {notesInBox,allIndices,toggleIndex,snapTime,moveNotes,resizeNote as resizeRollNote,lengthenNotes,drawNote,deleteNotes,shiftOctave,stepInKey,shiftSemitones,duplicateToVoice,VOICE_INTERVALS,MIN_PITCH,MAX_PITCH} from './noteedit.js';
 import {detectPhrases,movePhrase,transposePhrase,copyPhraseToEnd,phraseOf,MAX_MELODY_NOTES} from './phrases.js';
@@ -578,8 +578,9 @@ async function startSong(title,label,fields={}){if(startingSong)return null;if(t
 // #214 review round 6: the conversation stored for this tab's song, which another tab on the same song may have added to,
 // taken in before a song switch decides whether the song had a conversation, so the version kept and Undo carry it.
 // #214 review round 10: also before a chat request takes its history and notes, so a note another tab cleared is not
-// sent again; notes being typed here are left as typed.
-async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored]=await kv.getMany([conversationKey(song)]);if(serial!==songSerial)return;const theirs=storedFor(stored,song);if(!theirs||JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);const typing=notesTyped,typed=$('chatnotes').value;renderChat();if(typing){$('chatnotes').value=typed;notesTyped=true}}
+// sent again; notes being typed here are left as typed. Round 11: a song removed past SONGS_KEPT keeps this tab's copy only
+// while it is the one the song had (latestFor), and a save reads it first too (latestSnapshot).
+async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored,songs]=await kv.getMany(conversationKeys(song));if(serial!==songSerial)return;const theirs=latestFor(stored,songs,song,chatNow);if(JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);const typing=notesTyped,typed=$('chatnotes').value;renderChat();if(typing){$('chatnotes').value=typed;notesTyped=true}}
 // Only another studio tab can add to this song's stored conversation, so the read waits only once one has said it is open
 // (each tab says hello on opening and every open tab answers); alone, a song switch starts at once, as before. Without
 // BroadcastChannel the read always happens.
@@ -816,7 +817,7 @@ const mixPart=p=>({mix:cleanMix(p.mix)}),layersPart=p=>({layers:cleanLayers(p.la
 // Named versions (EDIT.2): kept in IndexedDB by versions.js (STORE.2a); restoring is an undoable edit.
 let renderGen=0;
 async function renderVersions(){const root=$('versionlist'),gen=++renderGen;if(!versions){root.textContent=storageProblem;return}let list;try{list=await versions.list()}catch(e){if(gen===renderGen)root.textContent=e.message;return}if(gen!==renderGen)return;versionCount=list.length;guideRefresh();root.replaceChildren();if(!list.length){root.textContent='No saved versions yet.';return}for(const v of list){const r=document.createElement('div');r.className='row version';const label=document.createElement('span');label.className='grow';label.textContent=v.name+(v.auto?' (kept automatically)':'')+' · '+new Date(v.savedAt).toLocaleString();const open=document.createElement('button');open.textContent='Restore';open.title='Restore '+v.name;open.onclick=async()=>{try{const p=await versions.get(v.id);if(!p)throw Error('That version no longer exists.');if(p.instrument!=null&&!INSTRUMENTS.includes(p.instrument))throw Error('Unsupported instrument: '+p.instrument);checkHarmony(p);checkBand(p.band);checkTimbre(p.timbre);checkSung(p.voice2_sung);cleanMix(p.mix);cleanLayers(p.layers);cleanTakes(p.takes);cleanSections(p.sections);cleanLyrics(p.lyrics);cleanGenre(p.genre);checkUses(p.uses);cleanGrid(p.grid,p.bpm||100);cleanMade(p.made);const talk=await versions.conversation(v.id),links=recordings?await versions.audio(v.id):null;let missing=null;if(links){missing=await restoreAudio(links,p);if(missing)saveDraftAudio()}edit('Restore version: '+v.name,()=>{newProject();Object.assign(state,{bpm:p.bpm||100,instrument:p.instrument||'piano',melody_locked:p.melody_locked!==false,notes:p.notes,drums:p.drums,...harmonyPart(p),...bandPart(p),...timbrePart(p),...sungPart(p),...mixPart(p),...layersPart(p),...takesPart(p),...sectionsPart(p),...lyricsPart(p),...genrePart(p),...gridPart(p),...placedPart(p),...madePart(p)})});setChat(talk);status('Restored version: '+v.name+(missing?.length?'. '+missingText(missing):''))}catch(e){status(e.message)}renderVersions()};const del=document.createElement('button');del.textContent='Delete';del.title='Delete '+v.name;del.onclick=async()=>{try{await versions.remove(v.id);status('Deleted version: '+v.name);collectRecordings()}catch(e){status(e.message)}renderVersions()};r.append(label,open,del);root.append(r)}}
-async function saveVersion(name,opts={}){opts={...opts,conversation:chatNow};if(!versions)throw Error(storageProblem);normalize();const project=projectFromState(state),blobs=currentAudio();const v=recordings&&(audio||GEN_KEYS.some(k=>partBlob(k)))?await recordings.hold(async()=>versions.save(name,project,await putAudio(blobs),opts)):await versions.save(name,project,null,opts);showPersistence(true);return v}
+async function saveVersion(name,opts={}){await latestChat();opts={...opts,conversation:chatNow};if(!versions)throw Error(storageProblem);normalize();const project=projectFromState(state),blobs=currentAudio();const v=recordings&&(audio||GEN_KEYS.some(k=>partBlob(k)))?await recordings.hold(async()=>versions.save(name,project,await putAudio(blobs),opts)):await versions.save(name,project,null,opts);showPersistence(true);return v}
 // SONG.2: at the version limit the oldest kept version is never dropped silently: the save waits in #versionfull (and the
 // guided #gversionfull) until Remove it and save, which removes exactly the version named there, or Cancel.
 let pendingVersion=null;
@@ -1675,17 +1676,21 @@ async function folderRequest(path,opts={}){const r=await fetch(path,{...opts,hea
 if(launch){$('savefolder').hidden=$('openfolder').hidden=false}
 // The project and its recordings as they are now, taken together before anything is converted (FIX.8).
 const projectSnapshot=()=>({name:projectName,project:JSON.parse(JSON.stringify(projectFromState(state))),blobs:currentAudio(),conversation:chatNow});
+// #214 review round 11: a save (a version, a Tandem file, the Mac app's folder) takes the song's conversation as stored, so a
+// note another tab cleared is not saved again; a song switched while it is read is refused, not saved as the other song.
+async function latestChat(){const serial=songSerial;if(otherTabs)await storedChat();if(serial!==songSerial)throw Error('The song changed while it was being saved: save it again.')}
+async function latestSnapshot(){await latestChat();return projectSnapshot()}
 async function projectFile(snap=projectSnapshot()){const recs={};
   for(const s of Object.keys(snap.blobs))if(snap.blobs[s])recs[s]=await toWav(snap.blobs[s],b=>context().decodeAudioData(b));
   return writeBundle({name:snap.name,savedAt:Date.now(),project:snap.project,recordings:recs,conversation:snap.conversation,made:madeText(snap.project,{recordings:Object.keys(recs),madeFrom:Object.fromEntries(['polished','tuned'].map(s=>[s,recs[s]?recordingMadeFrom(wavComment(recs[s]),s)??!!recs.vocal:null]))})})}
 // FIX.6: a recording the device could not keep is downloaded with its project as a Tandem file (Open project reads it).
 // FIX.8: the warning is cleared only if the file still holds the project and every recording as they are when it is ready.
-$('audiorescue').onclick=async()=>{try{status('Preparing the Tandem file…');const snap=projectSnapshot(),file=await projectFile(snap);download(new Blob([file],{type:BUNDLE_TYPE}),bundleFileName(snap.name));
+$('audiorescue').onclick=async()=>{try{status('Preparing the Tandem file…');const snap=await latestSnapshot(),file=await projectFile(snap);download(new Blob([file],{type:BUNDLE_TYPE}),bundleFileName(snap.name));
   const now=projectSnapshot();if(!sameAudio(now.blobs,snap.blobs)||JSON.stringify(now.project)!==JSON.stringify(snap.project)){status('Downloaded the project, but it changed while the file was prepared: download it again to keep the latest.');return}
   const recs=Object.values(snap.blobs).some(Boolean);rescuedSeq=draftSeq;unkept(false);draftUnkept(false);status(recs?'Downloaded the project with its recording.':'Downloaded the project.')}catch(e){status('Could not prepare the Tandem file: '+e.message)}};
 // SHARE.1: Save song keeps the song with every recording as one Tandem file named after it (Open project reads it), so the
 // recordings are not only in this browser's storage.
-$('savebundle').onclick=async()=>{try{status('Preparing the song file…');const snap={...projectSnapshot(),name:songName()},name=songFileName(snap.name,'bundle'),file=await projectFile(snap);download(new Blob([file],{type:BUNDLE_TYPE}),name);
+$('savebundle').onclick=async()=>{try{status('Preparing the song file…');const snap={...await latestSnapshot(),name:songName()},name=songFileName(snap.name,'bundle'),file=await projectFile(snap);download(new Blob([file],{type:BUNDLE_TYPE}),name);
   const n=Object.values(snap.blobs).filter(Boolean).length;status('Saved '+name+(n?' with '+n+' recording'+(n===1?'':'s'):', with no recordings')+'.')}catch(e){status('Could not save the song file: '+e.message)}};
 // SHARE.1: Share the song: the mix as Play and Export WAV make it (your voice in it unless muted) as a WAV named after the
 // song, through the share sheet where the browser shares the file, else downloaded. Safari refuses a share that comes too
@@ -1713,7 +1718,7 @@ async function sendSong(ready,retried){const {file,note,voice}=ready;let why='';
   download(file,file.name);status('Downloaded '+file.name+voice+'.'+note+why)}
 $('savefolder').onclick=async()=>{try{
   status('Preparing the project folder…');
-  const body=await projectFile();
+  const body=await projectFile(await latestSnapshot());
   status('Choose where to save the project folder…');
   const r=await folderRequest('/api/desktop/project/save',{method:'POST',headers:{'content-type':BUNDLE_TYPE},body});
   if(r.status===204){status('Not saved.');return}

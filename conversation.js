@@ -127,6 +127,14 @@ export function mayKeep(list, song, local) {
   return !gone || gone.digest === conversationDigest(local);
 }
 
+// #214 review round 11: the song's conversation as this tab should take it, given what conversationKeys reads: the stored
+// one, else `local` while it may be kept (mayKeep), else none. Used by the read before a chat request and by every write
+// that builds on the tab's own copy (a reply, notes, Undo back to a song), so a song removed past SONGS_KEPT never brings
+// back a note another tab cleared, even when it was removed while a reply was on its way.
+export function latestFor(stored, list, song, local) {
+  return storedFor(stored, song) ?? (mayKeep(list, song, local) ? cleanConversation(local) : emptyConversation());
+}
+
 // #214 review round 2: the writes that keep the draft, in one transaction: the project and its song id, and, round 9, the
 // tab's conversation of the song only when none is stored for it (the stored one is the latest: every tab writes it).
 // Round 10: the list names the song as the draft's, so it is never removed.
@@ -168,14 +176,14 @@ export function withReply(base, { user, assistant, sent, notes }) {
 // is added to the song's stored conversation (another tab may have added turns or changed the notes since), else to
 // `local`, the tab's own. Returns [writes, the conversation with the reply].
 export function replyWrites(stored, list, song, local, reply) {
-  const next = withReply(storedFor(stored, song) ?? local, reply);
+  const next = withReply(latestFor(stored, list, song, local), reply);
   return [conversationWrites(list, song, next), next];
 }
 
 // #214 review round 5: the writes that keep notes the person changed, given what replyWrites gets: the notes replace the
 // song's stored conversation's (turns another tab kept meanwhile stay), else `local`'s. Returns [writes, the conversation].
 export function notesWrites(stored, list, song, local, notes) {
-  const next = { ...cleanConversation(storedFor(stored, song) ?? local), notes: cleanNotes(notes) };
+  const next = { ...latestFor(stored, list, song, local), notes: cleanNotes(notes) };
   return [conversationWrites(list, song, next), next];
 }
 
@@ -188,8 +196,7 @@ export function notesWrites(stored, list, song, local, notes) {
 export function restoreWrites(stored, list, song, local) {
   const theirs = storedFor(stored, song);
   if (theirs) return [[], theirs];
-  if (!mayKeep(list, song, local)) return [[], emptyConversation()];
-  const c = cleanConversation(local);
+  const c = latestFor(stored, list, song, local);
   return [keepWrites(stored, list, song, c), c];
 }
 

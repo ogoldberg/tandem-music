@@ -1528,6 +1528,25 @@ def test_the_conversation_is_a_file_of_the_folder_and_goes_when_the_song_has_non
     assert "conversation.json" not in zip_names(pj.bundle_from_files(pj.read_folder(folder)))
 
 
+def test_a_folder_opened_and_saved_again_keeps_its_conversation(tmp_path):
+    # #214 review round 11: Open folder's Tandem file says in tandem.json that it holds the conversation, as the studio's
+    # reader (bundle.js readBundle) and files_from_bundle require, so Save -> Open -> Save to the same folder keeps it.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    opened = pj.bundle_from_files(pj.read_folder(folder))
+    assert json.loads(zip_names(opened)["tandem.json"])["conversation"] is True
+    again = pj.files_from_bundle(opened)
+    assert again["conversation.json"] == TALK
+    pj.write_folder(folder, again)
+    assert (folder / "conversation.json").read_bytes() == TALK
+    # A folder without a conversation opens with no flag.
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    pj.write_folder(plain, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    assert "conversation" not in json.loads(zip_names(pj.bundle_from_files(pj.read_folder(plain)))["tandem.json"])
+
+
 @pytest.mark.parametrize("data, message", [
     (b"not json", "conversation.json could not be read"),
     (b"[]", "conversation.json is not a Tandem conversation."),

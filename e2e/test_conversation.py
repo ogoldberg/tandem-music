@@ -619,3 +619,41 @@ def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
     expect(b.locator("#chat .bubble")).to_have_text(["darker", "Darker.", "brighter", "Brighter."])
     expect(b.locator("#chatnotes")).to_have_value("Typed in B")
     assert not problems, "\n".join(problems)
+
+
+def test_a_save_in_a_stale_tab_never_keeps_a_note_another_tab_cleared(studio, tmp_path):
+    # #214 review round 11: tabs A and B are on one song with a note; A clears it, and B, which has not seen the clear, saves
+    # a version and the song's Tandem file: both keep the conversation as stored, without the note, and B shows it cleared.
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Do not save again")
+    b, problems = second_tab(a)
+    c, more = second_tab(a)
+    for tab in (b, c):
+        expect(tab.locator("#chatnotes")).to_have_value("Do not save again")
+    keep_notes(a, "")
+    for _ in range(200):
+        if a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == []:
+            break
+        a.wait_for_timeout(25)
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == []
+    for tab in (b, c):
+        expect(tab.locator("#chatnotes")).to_have_value("Do not save again")
+    b.fill("#versionname", "From B")
+    b.click("#saveversion")
+    expect(b.locator("#status")).to_have_text("Saved version: From B")
+    kept = b.evaluate("async () => (" + IDB_GET + ")('versions')")
+    entry = next(e for e in (kept if isinstance(kept, list) else kept["entries"]) if e["name"] == "From B")
+    assert "Do not save again" not in json.dumps(entry.get("conversation"))
+    expect(b.locator("#chatnotes")).to_have_value("")
+    # The Tandem file, saved from a third tab still showing the note, has none either.
+    with c.expect_download() as dl:
+        c.click("#savebundle")
+    path = tmp_path / "song.tandem.zip"
+    dl.value.save_as(path)
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        talk = json.loads(z.read("conversation.json")) if "conversation.json" in names else {"notes": []}
+    assert talk["notes"] == []
+    expect(c.locator("#chatnotes")).to_have_value("")
+    assert problems == [] and more == []
