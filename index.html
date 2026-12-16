@@ -577,7 +577,9 @@ const EMPTY_SONG={bpm:100,instrument:'piano',notes:[],drums:[]},EXAMPLE_SONG={ma
 async function startSong(title,label,fields={}){if(startingSong)return null;if(takeRun||takeStarting)throw Error('Stop recording first: the take belongs to the song you are recording it into.');if(keyTake||keyStarting)throw Error('Stop recording from the keyboard first: the notes you play belong to the song you are playing them into.');if(practiceRun||practiceStarting)throw Error('Stop practising first: the pass you are singing belongs to the song you are practising.');const run=switchSong(title,label,fields);startingSong=run;try{return await run}finally{startingSong=null}}
 // #214 review round 6: the conversation stored for this tab's song, which another tab on the same song may have added to,
 // taken in before a song switch decides whether the song had a conversation, so the version kept and Undo carry it.
-async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored]=await kv.getMany([conversationKey(song)]);if(serial!==songSerial)return;const theirs=storedFor(stored,song);if(!theirs||JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);renderChat()}
+// #214 review round 10: also before a chat request takes its history and notes, so a note another tab cleared is not
+// sent again; notes being typed here are left as typed.
+async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored]=await kv.getMany([conversationKey(song)]);if(serial!==songSerial)return;const theirs=storedFor(stored,song);if(!theirs||JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);const typing=notesTyped,typed=$('chatnotes').value;renderChat();if(typing){$('chatnotes').value=typed;notesTyped=true}}
 // Only another studio tab can add to this song's stored conversation, so the read waits only once one has said it is open
 // (each tab says hello on opening and every open tab answers); alone, a song switch starts at once, as before. Without
 // BroadcastChannel the read always happens.
@@ -1576,6 +1578,7 @@ $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim(
 // One request to the chat and its reply applied as one edit. MOOD.2: the feeling last made goes with it (`feel`), and a
 // set_feel in the reply is shown in Make it feel as well. Returns {answer, reports, changed}, or null when the chat could not be reached.
 async function askTandem(text,{feelOnly=false,stale=null}={}){
+  {const epoch=projectEpoch;await storedChat().catch(()=>{});if(epoch!==projectEpoch)return null}
   const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const ask={epoch,text};asking.add(ask);const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
   try{
     const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});

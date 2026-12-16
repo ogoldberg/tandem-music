@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
-  conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
+  conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
@@ -219,7 +219,8 @@ test("an empty stored conversation is still the song's, so a tab learns another 
   assert.equal(storedFor(cleared, ""), null);
 });
 
-const own = (song, c, songs = []) => [[conversationKey(song), storedConversation(c, song)], [CONVERSATIONS_KEY, [song, ...songs]]];
+const own = (song, c, songs = [], draft = null) => [[conversationKey(song), storedConversation(c, song)],
+  [CONVERSATIONS_KEY, { songs: [{ song, digest: conversationDigest(c) }, ...songs.map(s => ({ song: s }))], draft, gone: [] }]];
 
 test("each song's conversation is kept under a key of its own, the songs listed latest first (#214 review round 9)", () => {
   const c = { turns: [], notes: ["Only in song A"] };
@@ -229,7 +230,7 @@ test("each song's conversation is kept under a key of its own, the songs listed 
   // Past SONGS_KEPT the songs written longest ago are removed.
   const many = Array.from({ length: SONGS_KEPT }, (_, i) => `s${i}`);
   const writes = conversationWrites(many, "new", c);
-  assert.deepEqual(writes[1], [CONVERSATIONS_KEY, ["new", ...many.slice(0, SONGS_KEPT - 1)]]);
+  assert.deepEqual(writes[1], [CONVERSATIONS_KEY, { songs: [{ song: "new", digest: conversationDigest(c) }, ...many.slice(0, SONGS_KEPT - 1).map(song => ({ song }))], draft: null, gone: [{ song: `s${SONGS_KEPT - 1}` }] }]);
   assert.deepEqual(writes.slice(2), [[conversationKey(`s${SONGS_KEPT - 1}`), undefined]]);
   // A new song with nothing said takes no place; a song with a stored conversation keeps even an empty one (a clear).
   assert.deepEqual(keepWrites(undefined, [], "song-a", emptyConversation()), []);
@@ -238,9 +239,12 @@ test("each song's conversation is kept under a key of its own, the songs listed 
   // Writing the draft writes its song id with it, and the tab's conversation only when none is stored for the song.
   const project = { bpm: 90, notes: [], drums: [] };
   const draft = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"], [DRAFT_DIGEST_KEY, draftDigest(project)]];
-  assert.deepEqual(draftWrites(storedConversation(emptyConversation(), "song-a"), ["song-a"], "song-a", project, c), draft);
-  assert.deepEqual(draftWrites(undefined, [], "song-a", project, c), [...draft, ...own("song-a", c)]);
-  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation()), draft);
+  // Round 10: the list names the draft's song, once.
+  const named = (songs = []) => [CONVERSATIONS_KEY, { songs, draft: "song-a", gone: [] }];
+  assert.deepEqual(draftWrites(storedConversation(emptyConversation(), "song-a"), ["song-a"], "song-a", project, c), [...draft, named([{ song: "song-a" }])]);
+  assert.deepEqual(draftWrites(storedConversation(emptyConversation(), "song-a"), { songs: [{ song: "song-a" }], draft: "song-a", gone: [] }, "song-a", project, c), draft);
+  assert.deepEqual(draftWrites(undefined, [], "song-a", project, c), [...draft, ...own("song-a", c, [], "song-a")]);
+  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation()), [...draft, named()]);
 });
 
 test("Undo back to a song after both tabs moved on keeps the note another tab cleared (#214 review round 9)", async () => {
@@ -264,6 +268,33 @@ test("Undo back to a song after both tabs moved on keeps the note another tab cl
   // Even with A's stale note passed in, the draft write leaves the stored conversation alone.
   await draft("S1", noted);
   assert.deepEqual(kv.data.get(conversationKey("S1")).notes, []);
+});
+
+test("the draft's song is never removed past SONGS_KEPT, and a removed song does not bring back a cleared note (#214 review round 10)", async () => {
+  const kv = memoryKV(), stale = { turns: [], notes: ["Cleared"] };
+  const change = (song, fn) => kv.updateMany(conversationKeys(song), ([stored, list]) => fn(stored, list));
+  // The draft's song keeps a note, then clears it; SONGS_KEPT other songs are written after it.
+  await change("draft", (x, l) => [draftWrites(x, l, "draft", { bpm: 110 }, stale), null]);
+  await change("draft", (x, l) => notesWrites(x, l, "draft", stale, []));
+  for (let i = 0; i < SONGS_KEPT; i++) await change(`old${i}`, (x, l) => notesWrites(x, l, `old${i}`, stale, ["other"]));
+  assert.deepEqual(kv.data.get(conversationKey("draft")).notes, [], "the draft's song is still kept");
+  assert.deepEqual(await change("draft", (x, l) => restoreWrites(x, l, "draft", stale)), emptyConversation());
+  // old0 was removed. A tab still holding the cleared note does not bring it back by Undo or by taking the draft.
+  await change("old0", (x, l) => notesWrites(x, l, "old0", stale, []));
+  for (let i = 0; i < SONGS_KEPT; i++) await change(`new${i}`, (x, l) => notesWrites(x, l, `new${i}`, stale, ["other"]));
+  assert.equal(kv.data.get(conversationKey("old0")), undefined);
+  assert.deepEqual(await change("old0", (x, l) => restoreWrites(x, l, "old0", stale)), emptyConversation());
+  await change("old0", (x, l) => [draftWrites(x, l, "old0", { bpm: 90 }, stale), null]);
+  assert.equal(kv.data.get(conversationKey("old0")), undefined);
+  // new0 was removed too (the draft's song keeps its place). A tab holding the conversation new0 had when removed brings it
+  // back, and it is listed again.
+  const had = { turns: [], notes: ["other"] };
+  assert.equal(kv.data.get(conversationKey("new0")), undefined);
+  assert.deepEqual(await change("new0", (x, l) => restoreWrites(x, l, "new0", { turns: [], notes: ["older"] })), emptyConversation());
+  assert.deepEqual(await change("new0", (x, l) => restoreWrites(x, l, "new0", had)), had);
+  assert.deepEqual(kv.data.get(conversationKey("new0")).notes, ["other"]);
+  assert.ok(!readSongs(kv.data.get(CONVERSATIONS_KEY)).gone.some(e => e.song === "new0"));
+  assert.ok(readSongs(kv.data.get(CONVERSATIONS_KEY)).songs.length <= SONGS_KEPT);
 });
 
 test("the stored song id is the draft's only while the digest beside it is the draft's (#214 review round 3)", () => {

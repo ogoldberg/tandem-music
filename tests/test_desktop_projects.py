@@ -38,13 +38,17 @@ PROJECT = {"format": "tandem-project", "version": 1, "bpm": 96, "instrument": "p
 
 
 def bundle(files=None, *, meta=None, project=PROJECT, compress=zipfile.ZIP_STORED):
-    """A zip like bundle.js writeBundle makes."""
+    """A zip like bundle.js writeBundle makes: #214 review round 10, tandem.json says when it holds conversation.json."""
     out = io.BytesIO()
+    files = files if files is not None else {"original.wav": wav_bytes()}
+    if meta is None:
+        meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "savedAt": 1700000000000,
+                **({"conversation": True} if "conversation.json" in files else {})}
     with zipfile.ZipFile(out, "w", compress) as z:
-        z.writestr("tandem.json", json.dumps(meta if meta is not None else {"format": "tandem-bundle", "version": 1, "name": "Song", "savedAt": 1700000000000}))
+        z.writestr("tandem.json", json.dumps(meta))
         if project is not None:
             z.writestr("project.json", json.dumps(project, indent=2))  # JSON.stringify(project, null, 2)
-        for name, data in (files if files is not None else {"original.wav": wav_bytes()}).items():
+        for name, data in files.items():
             z.writestr(name, data)
     return out.getvalue()
 
@@ -1571,7 +1575,8 @@ def test_a_conversation_json_tandem_did_not_write_is_never_replaced_or_removed(t
     mine = b'{"my_notes": "personal"}'
     (folder / "conversation.json").write_bytes(mine)
     before = {p.name: p.read_bytes() for p in folder.iterdir()}
-    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talk} if talk else {})}))
+    # #214 review round 10: the save brings another recording, so a recording written before the refusal would show.
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(0.2), **({"conversation.json": talk} if talk else {})}))
     if talk is None:
         pj.write_folder(folder, files)
     else:
@@ -1883,12 +1888,21 @@ def test_a_failed_project_write_leaves_a_sidecar_ignored_before_still_ignored(tm
         assert not (folder / "tandem.json").exists()
 
 
+def no_hard_links(monkeypatch):
+    """A volume without hard links (exFAT, some network shares)."""
+    def link(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "hard links unsupported")
+    monkeypatch.setattr(pj.os, "link", link)
+
+
+@pytest.mark.parametrize("links", [True, False])
 @pytest.mark.parametrize("meta_before", [True, False])
 @pytest.mark.parametrize("full_from", ["conversation.json", "project.json"])
 def test_a_full_disk_from_the_conversation_or_the_project_leaves_an_ignored_sidecar_ignored(tmp_path, monkeypatch,
-                                                                                           full_from, meta_before):
+                                                                                           full_from, meta_before, links):
     # #214 review round 9: the disk fills up while conversation.json is staged, or while project.json is, and stays
     # full: putting tandem.json back must write no new file data, so the stale sidecar the folder ignored stays ignored.
+    # Round 10: also on a volume without hard links, where the held tandem.json is a copy made before the flag.
     folder = tmp_path / "Song"
     folder.mkdir()
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
@@ -1906,6 +1920,8 @@ def test_a_full_disk_from_the_conversation_or_the_project_leaves_an_ignored_side
         return stage(where, name, data)
 
     monkeypatch.setattr(pj, "_stage_file", disk_full)
+    if not links:
+        no_hard_links(monkeypatch)
     with pytest.raises(OSError) as error:
         pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
                                                             project={**PROJECT, "bpm": 130})))
@@ -1922,6 +1938,8 @@ def test_a_full_disk_from_the_conversation_or_the_project_leaves_an_ignored_side
         assert not (folder / "tandem.json").exists()
     assert not [p.name for p in folder.iterdir() if p.name.startswith(".tandem.json")], "nothing held is left behind"
     # The next save, with room, flags its conversation and reads it back.
+    if not links:
+        no_hard_links(monkeypatch)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
                                                         project={**PROJECT, "bpm": 130})))
     assert pj.read_folder(folder)["conversation.json"] == NEWER_TALK
@@ -1949,6 +1967,20 @@ def test_a_tandem_json_link_is_put_back_as_a_link_after_a_failed_save(tmp_path, 
     assert (folder / "tandem.json").is_symlink()
     assert os.readlink(folder / "tandem.json") == str(tmp_path / "elsewhere.json")
     assert not [p.name for p in folder.iterdir() if p.name.startswith(".tandem.json")]
+
+
+@pytest.mark.parametrize("flag", [True, None, False, "yes"])
+def test_a_tandem_files_conversation_is_the_songs_only_when_its_tandem_json_says_so(tmp_path, flag):
+    # #214 review round 10: as bundle.js readBundle and the folder reader hold, conversation.json in a Tandem file is the
+    # song's only with "conversation": true in its tandem.json; otherwise it is left out and never saved into the folder.
+    meta = {"format": "tandem-bundle", "version": 1, "name": "Song", **({} if flag is None else {"conversation": flag})}
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}, meta=meta))
+    assert ("conversation.json" in files) == (flag is True)
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, files)
+    assert pj.read_folder(folder).get("conversation.json") == (TALK if flag is True else None)
+    assert (folder / "conversation.json").exists() == (flag is True)
 
 
 def test_a_tandem_file_with_an_unmarked_conversation_is_saved_without_it(tmp_path):

@@ -129,6 +129,17 @@ def _check(files):
     return files
 
 
+def _flags_conversation(meta):
+    """#214 review round 10: whether tandem.json's bytes say the file holds the song's conversation.json."""
+    if meta is None:
+        return False
+    try:
+        meta = json.loads(meta.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get(CONVERSATION_KEY) is True
+
+
 def files_from_bundle(data):
     """The files of a Tandem file the studio sent (a zip at the top level, as bundle.js writes it)."""
     try:
@@ -148,6 +159,10 @@ def files_from_bundle(data):
             files = {i.filename: archive.read(i) for i in infos}
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError) as exc:
             raise ProjectError(f"The Tandem file is damaged: {exc}") from exc
+    # #214 review round 10: conversation.json is the song's only when tandem.json says so (`CONVERSATION_KEY`), as
+    # bundle.js readBundle and the folder reader hold: without the flag it is left out, never saved.
+    if CONVERSATION in files and not _flags_conversation(files.get(FILES["meta"])):
+        del files[CONVERSATION]
     # #214 review round 8: a conversation.json that does not name its format is not the song's (a legacy folder's own
     # file zipped with it), in a Tandem file as in a folder (`_tandem_conversation`): it is left out, never saved.
     talk = files.get(CONVERSATION)
@@ -843,17 +858,28 @@ def _hold_meta(folder):
     """#214 review round 9: the folder's tandem.json as it is before a save flags its conversation, held without writing
     a byte: None when there is none, else a hidden second link to the file itself (`.tandem.json.<hex>.held`), which the
     save's own tandem.json replaces under the name only. A tandem.json that is not a plain file (a link) is moved aside
-    as it is. Fails (and the save stops, before the flag) when it cannot be held."""
+    as it is. Fails (and the save stops, before the flag) when it cannot be held. Round 10: on a volume without hard
+    links (exFAT, some network shares) the held file is a copy of its bytes, written and synced before the flag, so
+    putting it back is still a rename."""
     path = folder / FILES["meta"]
     if not path.exists() and not path.is_symlink():
         return None
     if path.is_symlink() or not path.is_file():
         return _move_new(path, _hidden(folder, "held", name=FILES["meta"]))
+    linked = True
     while True:
         held = _hidden(folder, "held", name=FILES["meta"])()
         try:
-            os.link(path, held, follow_symlinks=False)
+            if linked:
+                os.link(path, held, follow_symlinks=False)
+            else:
+                _copy_new(path, held)
         except FileExistsError:
+            continue
+        except OSError:
+            if not linked:
+                raise
+            linked = False
             continue
         return held
 

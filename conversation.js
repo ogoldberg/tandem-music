@@ -80,29 +80,63 @@ export function storedFor(stored, song) {
   return ours ? cleanConversation(stored) : null;
 }
 
+// #214 review round 10: the list of songs kept (CONVERSATIONS_KEY) as read: {songs, draft, gone}. `songs` is the songs
+// kept, the one written last first, each {song, digest} with the digest of the conversation written for it; `draft` the
+// draft's song, which is never removed; `gone` the songs removed past SONGS_KEPT, each with the digest of the conversation
+// it had, latest first, at most GONE_KEPT. A list from round 9 (an array of ids) reads as those songs with no digests.
+export const GONE_KEPT = 1024;
+const entries = list => (Array.isArray(list) ? list.map(song => ({ song })) : Array.isArray(list?.songs) ? list.songs : [])
+  .filter(e => e && typeof e.song === "string" && e.song !== "");
+export function readSongs(list) {
+  const x = list && typeof list === "object" && !Array.isArray(list) ? list : {};
+  const gone = Array.isArray(x.gone) ? x.gone.filter(e => e && typeof e.song === "string" && e.song !== "") : [];
+  return { songs: entries(list), draft: typeof x.draft === "string" && x.draft !== "" ? x.draft : null, gone };
+}
+// The digest of a conversation as kept for a song.
+export const conversationDigest = c => draftDigest(cleanConversation(c));
+
 // The writes that keep `c` as the song's conversation, given the list of songs kept (CONVERSATIONS_KEY) read in the same
-// transaction: the song's key, the list with the song first, and the removal (undefined) of songs past SONGS_KEPT.
-export function conversationWrites(songs, song, c) {
-  const others = Array.isArray(songs) ? songs.filter(s => typeof s === "string" && s !== "" && s !== song) : [];
-  const list = [song, ...others];
+// transaction: the song's key, the list with the song first, and the removal (undefined) of songs past SONGS_KEPT, the
+// oldest first, never the draft's song (round 10); `draft` is the draft's song when this write makes one.
+export function conversationWrites(list, song, c, draft) {
+  const was = readSongs(list), keep = draft ?? was.draft;
+  const order = [{ song, digest: conversationDigest(c) }, ...was.songs.filter(e => e.song !== song)];
+  const room = SONGS_KEPT - order.filter(e => e.song === song || e.song === keep).length;
+  const kept = [], out = [];
+  let n = 0;
+  for (const e of order) (e.song === song || e.song === keep || n++ < room ? kept : out).push(e);
+  const gone = [...out, ...was.gone.filter(e => e.song !== song && !out.some(o => o.song === e.song))].slice(0, GONE_KEPT);
   return [
     [conversationKey(song), storedConversation(c, song)],
-    [CONVERSATIONS_KEY, list.slice(0, SONGS_KEPT)],
-    ...list.slice(SONGS_KEPT).map(s => [conversationKey(s), undefined]),
+    [CONVERSATIONS_KEY, { songs: kept, draft: keep, gone }],
+    ...out.map(e => [conversationKey(e.song), undefined]),
   ];
 }
 
 // The writes that keep a conversation this tab set (a clear, a version or a file opened), given what conversationKeys
 // reads: none for an empty conversation where none is stored (a new song), so a new song takes no place in the list.
-export function keepWrites(stored, songs, song, c) {
-  return storedFor(stored, song) || hasConversation(cleanConversation(c)) ? conversationWrites(songs, song, c) : [];
+export function keepWrites(stored, list, song, c, draft) {
+  return storedFor(stored, song) || hasConversation(cleanConversation(c)) ? conversationWrites(list, song, c, draft) : [];
+}
+
+// #214 review round 10: whether `local` may be kept for a song none is stored for: always, unless the song's conversation
+// was removed past SONGS_KEPT and `local` is not the one it had (another tab changed it after this tab last did, so
+// `local` is older than what was removed: a note cleared there is not put back).
+export function mayKeep(list, song, local) {
+  const gone = readSongs(list).gone.find(e => e.song === song);
+  return !gone || gone.digest === conversationDigest(local);
 }
 
 // #214 review round 2: the writes that keep the draft, in one transaction: the project and its song id, and, round 9, the
 // tab's conversation of the song only when none is stored for it (the stored one is the latest: every tab writes it).
-export function draftWrites(stored, songs, song, project, c) {
+// Round 10: the list names the song as the draft's, so it is never removed.
+export function draftWrites(stored, list, song, project, c) {
   const writes = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, draftDigest(project)]];
-  return storedFor(stored, song) ? writes : [...writes, ...keepWrites(stored, songs, song, c)];
+  const was = readSongs(list);
+  if (storedFor(stored, song) || !mayKeep(list, song, c) || !hasConversation(cleanConversation(c))) {
+    return was.draft === song ? writes : [...writes, [CONVERSATIONS_KEY, { ...was, draft: song }]];
+  }
+  return [...writes, ...conversationWrites(list, song, c, song)];
 }
 
 // #214 review round 3: the draft's song id as start-up reads it: the id stored beside the draft while the digest stored
@@ -133,27 +167,30 @@ export function withReply(base, { user, assistant, sent, notes }) {
 // #214 review round 3: the writes that keep a reply, given what conversationKeys reads in the same transaction: the reply
 // is added to the song's stored conversation (another tab may have added turns or changed the notes since), else to
 // `local`, the tab's own. Returns [writes, the conversation with the reply].
-export function replyWrites(stored, songs, song, local, reply) {
+export function replyWrites(stored, list, song, local, reply) {
   const next = withReply(storedFor(stored, song) ?? local, reply);
-  return [conversationWrites(songs, song, next), next];
+  return [conversationWrites(list, song, next), next];
 }
 
 // #214 review round 5: the writes that keep notes the person changed, given what replyWrites gets: the notes replace the
 // song's stored conversation's (turns another tab kept meanwhile stay), else `local`'s. Returns [writes, the conversation].
-export function notesWrites(stored, songs, song, local, notes) {
+export function notesWrites(stored, list, song, local, notes) {
   const next = { ...cleanConversation(storedFor(stored, song) ?? local), notes: cleanNotes(notes) };
-  return [conversationWrites(songs, song, next), next];
+  return [conversationWrites(list, song, next), next];
 }
 
 // #214 review round 8: the writes that keep a song's conversation when Undo or Redo brings the song back in this tab, given
 // what conversationKeys reads in the same transaction: the song's stored one, even an empty one (another tab changed or
 // cleared it while this tab was on another song, round 9: whatever song the draft is now), with nothing written; else
 // `local`, the tab's own, written. Returns [writes, the song's conversation].
-export function restoreWrites(stored, songs, song, local) {
+// Round 10: a song whose conversation was removed past SONGS_KEPT comes back with `local` only when that is the one it
+// had (mayKeep), else with none.
+export function restoreWrites(stored, list, song, local) {
   const theirs = storedFor(stored, song);
   if (theirs) return [[], theirs];
+  if (!mayKeep(list, song, local)) return [[], emptyConversation()];
   const c = cleanConversation(local);
-  return [keepWrites(stored, songs, song, c), c];
+  return [keepWrites(stored, list, song, c), c];
 }
 
 export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);

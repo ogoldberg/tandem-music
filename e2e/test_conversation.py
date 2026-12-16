@@ -575,3 +575,47 @@ def test_a_reply_brings_its_notes_when_they_are_still_those_sent(studio):
             break
         page.wait_for_timeout(25)
     assert page.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["The old note", "Darker now"]
+
+
+def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
+    # #214 review round 10: tabs A and B are on one song with a note; A clears it, and B's next request, which B has not
+    # seen the clear for, sends the notes as stored: none. Notes being typed in B stay as typed.
+    import tandem_backend as server
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Do not send again")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Do not send again")
+    keep_notes(a, "")
+    for _ in range(200):
+        if a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == []:
+            break
+        a.wait_for_timeout(25)
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == []
+    req, prompt = ask(b, server, json.dumps({"reply": "Darker.", "actions": []}), "darker")
+    assert req.notes == [] and "Do not send again" not in prompt
+    expect(b.locator("#chatnotes")).to_have_value("")
+    # B again, after A keeps a note, with typing in its own box not kept yet (the form sent without leaving the box): the
+    # request sends A's note, and the typing stays.
+    keep_notes(a, "From tab A")
+    for _ in range(200):
+        if a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["From tab A"]:
+            break
+        a.wait_for_timeout(25)
+    sent = []
+    b.route("**/api/chat", lambda route: sent.append(route))
+    b.locator("#chatnotes").focus()
+    b.locator("#chatnotes").press_sequentially("Typed in B")
+    b.evaluate("() => { document.getElementById('prompt').value = 'brighter'; document.getElementById('chatform').requestSubmit(); }")
+    for _ in range(200):
+        if sent:
+            break
+        b.wait_for_timeout(25)
+    assert sent, "the chat request was not sent"
+    req = server.ChatRequest.model_validate(json.loads(sent[0].request.post_data))
+    assert req.notes == ["From tab A"]
+    expect(b.locator("#chatnotes")).to_have_value("Typed in B")
+    sent[0].fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Brighter.", "actions": []}), req))
+    expect(b.locator("#chat .bubble")).to_have_text(["darker", "Darker.", "brighter", "Brighter."])
+    expect(b.locator("#chatnotes")).to_have_value("Typed in B")
+    assert not problems, "\n".join(problems)
