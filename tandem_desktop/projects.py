@@ -735,6 +735,12 @@ def write_folder(folder, files):
     # is written, and a save without one leaves it alone.
     if CONVERSATION in files and _conversation_present(folder) and not _is_tandem_conversation(folder):
         raise ProjectError(f"{CONVERSATION} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
+    # #214 review round 6: a conversation.json still in iCloud (only its placeholder here) stops the save before anything
+    # is written when it is Tandem's (tandem.json says a save wrote one) or when this save writes one: once downloaded
+    # it would come back beside the new project, as the last song's conversation or over this one's.
+    if not _conversation_present(folder) and (folder / f".{CONVERSATION}.icloud").exists() and (
+            talk is not None or _saved_conversation(folder)):
+        raise ProjectError(f"{CONVERSATION} is still in iCloud and not on this Mac yet; download the folder in Finder, then save again.")
     written = None
     talk_change = None
     for name in order:
@@ -835,8 +841,11 @@ def read_folder(folder):
                 raise ProjectError(f"{name} is still in iCloud and not on this Mac yet; download the folder in Finder, then open it again.")
             continue
         data = _read_plain(path, folder.name, MAX_BYTES - total)
-        if name == CONVERSATION and not _tandem_conversation(data):
-            continue  # #214 review round 2: the save path's rule; a file without Tandem's mark is never the song's.
+        if name == CONVERSATION and not (_tandem_conversation(data) and _saved_conversation(folder)):
+            # #214 review round 2: the save path's rule; a file without Tandem's mark is never the song's. Round 6: nor one
+            # beside a project whose save wrote no conversation (tandem.json says), such as the last song's coming back
+            # from iCloud after that save.
+            continue
         files[name] = data
         total += len(data)
     if FILES["project"] not in files:

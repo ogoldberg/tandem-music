@@ -131,7 +131,10 @@ const CHAT_WELCOME=$('chat').textContent.trim();
 // another song never replaces the draft's conversation; start-up reads the three together.
 let notesTyped=false;const songIds=new Map();
 function songId(){let id=songIds.get(songSerial);if(!id){id=crypto.randomUUID();songIds.set(songSerial,id)}return id}
-function renderChat(){$('chat').replaceChildren();if(!chatNow.turns.length)message(CHAT_WELCOME);for(const t of chatNow.turns)message(t.content,t.role);$('chatnotes').value=notesText(chatNow.notes);notesTyped=false}
+// #214 review round 6: asking holds the questions sent and not answered yet ({serial, text}); their exchange is kept only
+// with the reply, so renderChat shows the song's own after its turns and the question stays on screen while it waits.
+const asking=new Set();
+function renderChat(){$('chat').replaceChildren();const waiting=[...asking].filter(a=>a.serial===songSerial);if(!chatNow.turns.length)message(CHAT_WELCOME);for(const t of chatNow.turns)message(t.content,t.role);for(const a of waiting)message(a.text,'user');$('chatnotes').value=notesText(chatNow.notes);notesTyped=false}
 function keepChat(){chats.set(songSerial,chatNow);const song=songId(),c=chatNow;if(kv)held(kv.updateMany([DRAFT_SONG_KEY],([draftSong])=>[conversationWrites(draftSong,song,c),null])).catch(e=>status('Could not keep the conversation on this device: '+(e?.message||'the write was cancelled')))}
 function setChat(c){chatNow=cleanConversation(c);keepChat();renderChat()}
 // #214 review round 3: a chat reply kept: added to this tab's conversation at once, then, in one transaction, to the
@@ -162,7 +165,10 @@ let editView;function editIn(view,label,fn){const was=editView;editView=view;try
 // inside the edit ('keep' for a change that is not authorship, such as a new tempo); any other part the edit changed was changed by
 // the person. An edit that sets `made` itself (a song opened or restored) is not tracked.
 let madeMarks=null;function madeBy(parts,who){if(madeMarks)for(const k of [].concat(parts))(madeMarks[k]??=[]).push(...[].concat(who))}
-function edit(label,fn){if(trialPlay)stop();resumeOff();if(keepSel)keepSel=false;else clearSelection();lineTry=null;shapeTry=null;drawnLine=null;const before=snap(),madeWas=state.made,outerMarks=madeMarks;madeMarks={};let recorded=false;try{fn()}finally{try{state.made=state.made===madeWas?trackMade(JSON.parse(before).project,state,madeMarks):cleanMade(state.made)}catch{state.made={}}madeMarks=outerMarks;recorded=edits.record(before,snap(),label);if(!currentHeard())heardFeedback=null;const inView=editView===undefined?gview:editView;if(recorded&&inView&&!$('guide').hidden)viewUsed.add(inView);update();renderVocalNotes()}return recorded}
+// #214 review round 6: an edit that recorded no change writes no draft (draftQuiet), so a tab whose song is no longer the
+// draft never puts its song back as the draft by a change that changed nothing.
+let draftQuiet=false;
+function edit(label,fn){if(trialPlay)stop();resumeOff();if(keepSel)keepSel=false;else clearSelection();lineTry=null;shapeTry=null;drawnLine=null;const before=snap(),madeWas=state.made,outerMarks=madeMarks;madeMarks={};let recorded=false;try{fn()}finally{try{state.made=state.made===madeWas?trackMade(JSON.parse(before).project,state,madeMarks):cleanMade(state.made)}catch{state.made={}}madeMarks=outerMarks;recorded=edits.record(before,snap(),label);if(!currentHeard())heardFeedback=null;const inView=editView===undefined?gview:editView;if(recorded&&inView&&!$('guide').hidden)viewUsed.add(inView);draftQuiet=!recorded;try{update()}finally{draftQuiet=false}renderVocalNotes()}return recorded}
 function refreshHistory(){for(const [id,can,label,verb] of [['undo',edits.canUndo,edits.undoLabel,'Undo'],['redo',edits.canRedo,edits.redoLabel,'Redo']]){$(id).disabled=$('g'+id).disabled=!can;$(id).title=$('g'+id).title=can?verb+': '+label:'Nothing to '+verb.toLowerCase()}}
 function undo(){if(trialPlay)stop();const e=edits.undo(snap());if(e){restore(e.snapshot);status('Undid: '+e.label)}}
 function redo(){if(trialPlay)stop();const e=edits.redo(snap());if(e){restore(e.snapshot);status('Redid: '+e.label)}}
@@ -368,7 +374,7 @@ let draftSeq=0,draftSettled=0,keptDraft=null,rescuedSeq=0;
 // RESUME.1: when the draft last changed, kept beside it under DRAFT_TIME_KEY for the Welcome back card; draftJson is the
 // draft as last written (or as read at start-up), so a write of the same song does not count as a change.
 const DRAFT_TIME_KEY='draft-changed';let draftJson=null,draftChanged=null;
-function saveDraft(){if(kv){const now=JSON.stringify(state);if(now!==draftJson){draftJson=now;held(kv.set(DRAFT_TIME_KEY,Date.now())).catch(()=>{})}}if(!kv){if(storageProblem&&keptDraft!==null)draftUnkept(JSON.stringify(state)!==keptDraft);return}const n=++draftSeq;let write;try{const project=JSON.parse(JSON.stringify(state)),song=songId(),c=chatNow;write=kv.updateMany([DRAFT_SONG_KEY],([draftSong])=>[draftWrites(draftSong,song,project,c),null])}catch(e){write=Promise.reject(e)}held(write).then(()=>{if(n<draftSettled)return;draftSettled=n;draftUnkept(false)},e=>{if(n<draftSettled)return;draftSettled=n;if(n<=rescuedSeq)return;if(!draftFailed)status('Could not save the draft on this device: '+(e?.message||'the write was cancelled'));draftUnkept(true)})}
+function saveDraft(){if(draftQuiet)return;if(kv){const now=JSON.stringify(state);if(now!==draftJson){draftJson=now;held(kv.set(DRAFT_TIME_KEY,Date.now())).catch(()=>{})}}if(!kv){if(storageProblem&&keptDraft!==null)draftUnkept(JSON.stringify(state)!==keptDraft);return}const n=++draftSeq;let write;try{const project=JSON.parse(JSON.stringify(state)),song=songId(),c=chatNow;write=kv.updateMany([DRAFT_SONG_KEY],([draftSong])=>[draftWrites(draftSong,song,project,c),null])}catch(e){write=Promise.reject(e)}held(write).then(()=>{if(n<draftSettled)return;draftSettled=n;draftUnkept(false)},e=>{if(n<draftSettled)return;draftSettled=n;if(n<=rescuedSeq)return;if(!draftFailed)status('Could not save the draft on this device: '+(e?.message||'the write was cancelled'));draftUnkept(true)})}
 // STORE.2a: recordings are kept in the Origin Private File System by recordings.js; the draft's links to them live under
 // DRAFT_AUDIO_KEY (not in state: /api/chat's project schema has no room for them) and each version keeps its own links.
 let recordings=null,recordingProblem='';
@@ -563,7 +569,15 @@ const EMPTY_SONG={bpm:100,instrument:'piano',notes:[],drums:[]},EXAMPLE_SONG={ma
 // A take being recorded belongs to the song it started in, so the song cannot be replaced until it is stopped (review of #147).
 // FIX.10: nothing being recorded or practised may land in the next song, and Record waits while the song before is kept (startingSong is that promise).
 async function startSong(title,label,fields={}){if(startingSong)return null;if(takeRun||takeStarting)throw Error('Stop recording first: the take belongs to the song you are recording it into.');if(keyTake||keyStarting)throw Error('Stop recording from the keyboard first: the notes you play belong to the song you are playing them into.');if(practiceRun||practiceStarting)throw Error('Stop practising first: the pass you are singing belongs to the song you are practising.');const run=switchSong(title,label,fields);startingSong=run;try{return await run}finally{startingSong=null}}
-async function switchSong(title,label,fields){const next=projectFields({...EMPTY_SONG,...fields}),now=JSON.stringify(projectFromState(state)),same=!audio&&!hasConversation(chatNow)&&[next,projectFields({...EMPTY_SONG,...EXAMPLE_SONG})].some(p=>now===JSON.stringify(projectFromState(p)));const kept=same?'':await keepDraft(title);if(audio)await unloadAudio();const talked=hasConversation(chatNow);edit(label,()=>{const serial=songSerial,was=snap();newProject();Object.assign(state,next);/* A reset that changes nothing is the same song: no edit, so Redo stays; the epoch still moved, so pending requests are dropped. #214 review round 1: unless the song had a conversation, which the new song does not keep: then it is a new song, so Undo brings the conversation back. */songSerial=serial;if(snap()!==was||talked)songSerial=projectEpoch});keepChat();projectName='';setSongName('');return kept}
+// #214 review round 6: the conversation stored for this tab's song, which another tab on the same song may have added to,
+// taken in before a song switch decides whether the song had a conversation, so the version kept and Undo carry it.
+async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored]=await kv.getMany([CONVERSATION_KEY]);if(serial!==songSerial)return;const theirs=conversationOf(stored,song);if(!hasConversation(theirs)||JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);renderChat()}
+// Only another studio tab can add to this song's stored conversation, so the read waits only once one has said it is open
+// (each tab says hello on opening and every open tab answers); alone, a song switch starts at once, as before. Without
+// BroadcastChannel the read always happens.
+const studioTabs=typeof BroadcastChannel==='function'?new BroadcastChannel('tandem-studio-tabs'):null;let otherTabs=!studioTabs;
+if(studioTabs){studioTabs.onmessage=e=>{otherTabs=true;if(e.data==='hello')studioTabs.postMessage('here')};studioTabs.postMessage('hello')}
+async function switchSong(title,label,fields){if(otherTabs)await storedChat().catch(()=>{});const next=projectFields({...EMPTY_SONG,...fields}),now=JSON.stringify(projectFromState(state)),same=!audio&&!hasConversation(chatNow)&&[next,projectFields({...EMPTY_SONG,...EXAMPLE_SONG})].some(p=>now===JSON.stringify(projectFromState(p)));const kept=same?'':await keepDraft(title);if(audio)await unloadAudio();const talked=hasConversation(chatNow);edit(label,()=>{const serial=songSerial,was=snap();newProject();Object.assign(state,next);/* A reset that changes nothing is the same song: no edit, so Redo stays; the epoch still moved, so pending requests are dropped. #214 review round 1: unless the song had a conversation, which the new song does not keep: then it is a new song, so Undo brings the conversation back. */songSerial=serial;if(snap()!==was||talked)songSerial=projectEpoch});keepChat();projectName='';setSongName('');return kept}
 async function demo(){try{const kept=await startSong('the example','Load example',EXAMPLE_SONG);if(kept==null)return null;status('Example loaded — press Play'+(kept?'.'+kept:''));return kept}catch(e){status(e.message);return null}}
 $('newsong').onclick=async()=>{try{const kept=await startSong('a new song','New song');if(kept!=null)status('New song: sing, play or type to start.'+kept)}catch(e){status(e.message)}};
 $('demo').onclick=demo;
@@ -1556,7 +1570,7 @@ $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim(
 // One request to the chat and its reply applied as one edit. MOOD.2: the feeling last made goes with it (`feel`), and a
 // set_feel in the reply is shown in Make it feel as well. Returns {answer, reports, changed}, or null when the chat could not be reached.
 async function askTandem(text,{feelOnly=false,stale=null}={}){
-  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
+  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const ask={serial:songSerial,text};asking.add(ask);const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
   try{
     const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});
     const answer=await response.json();
@@ -1602,7 +1616,7 @@ async function askTandem(text,{feelOnly=false,stale=null}={}){
     status((changed?'Applied '+((actions||[]).length-problems.length)+' AI edit(s). Undo is available.':'The AI reply did not change the project.')+(problems.length?' '+problems.length+' could not be done; see the chat.':''));return {answer,reports,changed}
   }catch(err){
     if(epoch!==projectEpoch)return null;message('Could not contact the AI: '+err.message);status('AI request failed');if(/^HTTP 401\b/.test(err.message)){$('connection').open=true;if($('guide').hidden){message('Enter the access token under Connection (advanced), below the chat.');$('token').focus()}else message('Enter the access token under Connection (advanced): open Settings, choose Show every control, then pick Song; it is below the chat.')}return null
-  }
+  }finally{asking.delete(ask)}
 }
 // STORE.2a: open IndexedDB, bring in what older versions left in localStorage, then read the draft. If storage is
 // unavailable, say so, show a legacy draft read-only and keep working without saving.

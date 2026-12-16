@@ -1781,5 +1781,31 @@ def test_a_conversation_still_in_icloud_is_asked_for_only_when_tandem_saved_one(
     (saved / "conversation.json").rename(saved / ".conversation.json.icloud")
     with pytest.raises(pj.ProjectError, match="still in iCloud"):
         pj.read_folder(saved)
-    pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
-    assert "conversation" not in json.loads((saved / "tandem.json").read_bytes())
+    # #214 review round 6: and a save over it stops before anything is written, with or without a conversation.
+    project = (saved / "project.json").read_bytes()
+    for talk in ({}, {"conversation.json": TALK.replace(b"strings", b"brass")}):
+        with pytest.raises(pj.ProjectError, match="still in iCloud"):
+            pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **talk},
+                                                               project={**PROJECT, "bpm": 129})))
+        assert (saved / "project.json").read_bytes() == project
+        assert not (saved / "conversation.json").exists()
+    # A folder whose placeholder may be the person's own: a save with a conversation stops too, one without goes on.
+    with pytest.raises(pj.ProjectError, match="still in iCloud"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 129})))
+    assert (folder / ".conversation.json.icloud").exists()
+
+
+def test_a_conversation_beside_a_project_saved_without_one_is_not_read(tmp_path):
+    # #214 review round 6: the last song's conversation.json coming back (from iCloud, or put back by hand) beside a
+    # project whose save wrote none is not that project's: tandem.json says no conversation was saved.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    (folder / "conversation.json").rename(tmp_path / "away.json")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 129})))
+    (tmp_path / "away.json").rename(folder / "conversation.json")
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 129
+    assert "conversation.json" not in got
+    assert (folder / "conversation.json").read_bytes() == TALK, "the file itself is left where it is"

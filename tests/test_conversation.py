@@ -89,3 +89,18 @@ def test_the_notes_limits_match_conversation_js():
     assert f"export const NOTES_MAX = {server.NOTES_MAX};" in js
     assert f"export const NOTE_CHARS = {server.NOTE_CHARS};" in js
     assert "export const TURN_CHARS = 3000;" in js and server.ChatTurn.model_fields["content"].metadata[0].max_length==3000
+
+
+def test_a_broken_character_from_the_model_is_left_out_of_the_reply(client, monkeypatch):
+    # #214 review round 6: a lone surrogate (half of a character) in a note, the reply or the reading made a valid
+    # reply fail when it was written out; it is left out and the rest of the reply arrives.
+    half=chr(0xd800)
+    fake_model(monkeypatch,{"reply":"Kept "+half+"it.","actions":[],"notes":["broken "+half+" glyph",half,"good note"]})
+    r=ask(client,notes=["No busy hi-hats"])
+    assert r.status_code==200
+    assert r.json()["notes"]==["broken glyph","good note"]
+    assert r.json()["reply"]=="Kept it."
+    from types import SimpleNamespace
+    req=SimpleNamespace(project=SimpleNamespace(melody_locked=True),practice=object(),notes=None)
+    plan=server.chat_plan(json.dumps({"reply":"Read.","actions":[],"reading":"Sharp "+half+"on the high note."}),req)
+    assert plan["reading"]=="Sharp on the high note."

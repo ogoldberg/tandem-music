@@ -841,11 +841,15 @@ def _one_line(note: str) -> str:
     if not note.strip() or "\n" in note or "\r" in note: raise ValueError("a session note is one line of text")
     return note
 SessionNote=Annotated[str,Field(min_length=1,max_length=NOTE_CHARS),AfterValidator(_one_line)]
+def well_formed(text: str) -> str:
+    """The text without lone surrogates (half a character), which a model's JSON can carry as an escape and which
+    cannot be written out as UTF-8; a whole character is one code point here and is kept (#214 review round 6)."""
+    return "".join(c for c in text if not 0xD800<=ord(c)<=0xDFFF)
 def clean_notes(value):
     """JAM.1: the notes a reply brought up to date, as conversation.js cleanNotes keeps them: strings only, white space
     as single spaces, at most NOTE_CHARS each, empty ones dropped, at most NOTES_MAX. None when they are not a list."""
     if not isinstance(value,list): return None
-    out=[" ".join(n.split())[:NOTE_CHARS].strip() for n in value if isinstance(n,str)]
+    out=[" ".join(well_formed(n).split())[:NOTE_CHARS].strip() for n in value if isinstance(n,str)]
     return [n for n in out if n][:NOTES_MAX]
 class ChatRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -1091,7 +1095,7 @@ def chat_plan(raw, req: ChatRequest):
     if not isinstance(obj,dict): raise ValueError("Model did not return a JSON object")
     written=obj.get("actions",[])
     actions=normalize_actions(written)
-    reply=str(obj.get("reply","I updated your arrangement."))[:1200]
+    reply=well_formed(str(obj.get("reply","I updated your arrangement.")))[:1200]
     if req.project.melody_locked:
         kept=[a for a in actions if not touches_melody(a)]
         # The reply was written for the actions the model sent, so it must not claim a dropped one.
@@ -1105,7 +1109,7 @@ def chat_plan(raw, req: ChatRequest):
     # PRACTICE.4: the model's reading of the practice measurements, kept apart from the reply so the page can
     # label it as such; only when a pass was sent. It never brings actions of its own.
     reading=obj.get("reading") if req.practice else None
-    if isinstance(reading,str) and reading.strip(): plan["reading"]=reading.strip()[:1500]
+    if isinstance(reading,str) and well_formed(reading).strip(): plan["reading"]=well_formed(reading).strip()[:1500]
     # JAM.1: the session notes brought up to date, clamped like actions; only when the studio sent notes and the reply
     # gave a list. Without them the studio keeps the notes it has.
     if req.notes is not None and (notes:=clean_notes(obj.get("notes"))) is not None: plan["notes"]=notes

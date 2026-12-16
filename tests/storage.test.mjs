@@ -209,32 +209,56 @@ test("getMany reads and updateMany changes several keys in one transaction (#214
   assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11], "nothing is written when fn throws");
 });
 
+test("updateMany is one transaction: updates made at once each see the one before (#214 review round 6)", async () => {
+  const kv = await openKV(fakeIndexedDB());
+  await kv.setMany([["count", 0]]);
+  const add = () => kv.updateMany(["count"], ([n]) => [[["count", n + 1]], n + 1]);
+  assert.deepEqual((await Promise.all([add(), add(), add()])).sort(), [1, 2, 3]);
+  assert.deepEqual(await kv.getMany(["count"]), [3]);
+});
+
 // A small working IndexedDB: one store, transactions that apply their puts on completion, all or nothing (an aborted
-// transaction writes none of them). Requests succeed in order on later turns, as in a browser.
+// transaction writes none of them). Requests succeed in order on later turns, as in a browser. Transactions run one at
+// a time, each starting once the one before it has completed or aborted (#214 review round 6): a browser never lets two
+// read-write transactions on one store overlap, so a read-modify-write split over two transactions can lose an update.
 function fakeIndexedDB() {
   const data = new Map();
+  const queue = [];
+  let running = false;
+  const next = () => { running = false; const start = queue.shift(); if (start) { running = true; start(); } };
   const db = {
     objectStoreNames: { contains: () => true },
     transaction() {
-      const tx = { error: null }, puts = [];
-      let pending = 0, aborted = false;
+      const tx = { error: null }, puts = [], later = [];
+      let pending = 0, aborted = false, started = false, done = false;
+      const whenStarted = fn => (started ? fn() : later.push(fn));
+      const finish = () => { if (!done) { done = true; next(); } };
       const settle = () => setTimeout(() => {
-        if (pending || aborted) return;
+        if (pending || aborted || done) return;
         for (const [k, v] of puts) data.set(k, structuredClone(v));
+        finish();
         tx.oncomplete?.();
       }, 0);
-      const request = result => {
+      const request = read => {
         const req = {};
         pending++;
-        setTimeout(() => { pending--; if (!aborted) req.onsuccess?.({ target: { result } }); settle(); }, 0);
+        whenStarted(() => setTimeout(() => {
+          pending--;
+          if (!aborted) req.onsuccess?.({ target: { result: read() } });
+          settle();
+        }, 0));
         return req;
       };
       tx.objectStore = () => ({
-        get: key => request(structuredClone(puts.findLast(([k]) => k === key)?.[1] ?? data.get(key))),
-        put(value, key) { puts.push([key, value]); return request(key); },
+        get: key => request(() => structuredClone(puts.findLast(([k]) => k === key)?.[1] ?? data.get(key))),
+        put(value, key) { puts.push([key, value]); return request(() => key); },
       });
-      tx.abort = () => { aborted = true; setTimeout(() => tx.onabort?.({ target: tx }), 0); };
-      settle();
+      tx.abort = () => {
+        aborted = true;
+        setTimeout(() => { finish(); tx.onabort?.({ target: tx }); }, 0);
+      };
+      const start = () => { started = true; later.splice(0).forEach(fn => fn()); settle(); };
+      if (running) queue.push(start); else { running = true; start(); }
       return tx;
     },
     close() {},

@@ -141,6 +141,55 @@ def test_a_new_song_after_a_conversation_alone_can_be_undone(studio):
     shows_none(page)
 
 
+def test_a_new_song_in_a_stale_tab_can_bring_back_the_note_another_tab_kept(studio):
+    # #214 review round 6: tabs A and B are on one blank song; A keeps a note, then B, which has not seen it, starts a
+    # new song. The note is the song's conversation, so B's New song is a new song and B's Undo brings the note back.
+    a = studio
+    b, problems = second_tab(a)
+    show_part(a, "song")
+    keep_notes(a, "Only kept in tab A")
+    for _ in range(200):
+        if a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 1:
+            break
+        a.wait_for_timeout(25)
+    b.click("#newsong")
+    expect(b.locator("#status")).to_contain_text("New song")
+    show_part(b, "song")
+    shows_none(b)
+    expect(b.locator("#undo")).to_be_enabled()
+    b.click("#undo")
+    expect(b.locator("#chatnotes")).to_have_value("Only kept in tab A")
+    assert not problems, "\n".join(problems)
+
+
+def test_a_note_kept_while_a_reply_is_on_its_way_leaves_the_question_shown(studio):
+    # #214 review round 6: the question stays on screen when a note kept meanwhile draws the chat again, and the reply
+    # follows it.
+    import tandem_backend as server
+    page = studio
+    show_part(page, "song")
+    held = []
+    page.route("**/api/chat", lambda route: held.append(route))
+    page.fill("#prompt", "darker")
+    page.click("#chatform button[type=submit]")
+    for _ in range(200):
+        if held:
+            break
+        page.wait_for_timeout(25)
+    assert held, "the chat request was not sent"
+    keep_notes(page, "A note while waiting")
+    expect(page.locator("#chat .bubble")).to_have_text([WELCOME, "darker"])
+    route = held[0]
+    req = server.ChatRequest.model_validate(json.loads(route.request.post_data))
+    route.fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Darker.", "actions": []}), req))
+    expect(page.locator("#chat .bubble")).to_have_text([WELCOME, "darker", "Darker."])
+    page.reload()
+    page.wait_for_function(STARTED)
+    show_part(page, "song")
+    expect(page.locator("#chat .bubble")).to_have_text(["darker", "Darker."])
+    expect(page.locator("#chatnotes")).to_have_value("A note while waiting")
+
+
 def test_a_reply_leaves_notes_being_typed_alone(studio):
     # #214 review round 1: the person is typing in What Tandem remembers (no change event yet) when the reply arrives.
     import tandem_backend as server
@@ -299,19 +348,23 @@ def test_a_tandem_from_before_the_conversation_can_no_longer_write_the_draft(stu
     assert a.locator("#notecount").text_content() != "0 notes"
 
 
-def test_a_reply_with_no_changes_leaves_another_tabs_draft_alone(studio):
+@pytest.mark.parametrize("same_tempo", [False, True])
+def test_a_reply_with_no_changes_leaves_another_tabs_draft_alone(studio, same_tempo):
     # #214 review round 5: tab A is on the example; tab B starts a new song and keeps a note. A reply in A that changes
-    # nothing makes no edit, so B's song stays the draft: B's reload shows B's song and note.
+    # nothing makes no edit, so B's song stays the draft: B's reload shows B's song and note. Round 6: so does a reply
+    # whose action changes nothing (the tempo A already has): an edit that records no change writes no draft.
     import tandem_backend as server
     a = studio
     a.click("#demo")
     show_part(a, "song")
+    bpm = int(a.locator("#bpm").input_value())
     b, problems = second_tab(a)
     b.click("#newsong")
     expect(b.locator("#status")).to_contain_text("New song")
     show_part(b, "song")
     keep_notes(b, "Only in song B")
-    ask(a, server, json.dumps({"reply": "Sounds good as it is.", "actions": []}), "how is it")
+    actions = [{"type": "set_tempo", "bpm": bpm}] if same_tempo else []
+    ask(a, server, json.dumps({"reply": "Sounds good as it is.", "actions": actions}), "how is it")
     expect(a.locator("#status")).to_contain_text("did not change the project")
     b.reload()
     b.wait_for_function(STARTED)
