@@ -11,6 +11,7 @@
 //                 project lists (TRACK.1, layers.js); take-<id>.wav for each take it keeps (TAKE.1, takes.js)
 //   made.txt      who made each part (PROV.1, made.js madeText), when the writer gives it; never read back: the
 //                 project's own `made` field is the record
+//   conversation.json  the song's chat turns and session notes (JAM.1, conversation.js), when it has any
 //
 // Written uncompressed (WAV hardly compresses, and every zip tool reads stored entries); read stored or
 // deflated, at the top or inside one folder, ignoring Finder's __MACOSX entries. DOM-free so Node tests
@@ -21,6 +22,7 @@ import { LAYER_FILE, isLayerKey, layerFile, layerIdOf, layerKey } from "./layers
 import { TAKE_FILE, isExtraKey, takeFile, takeIdOf, takeKey } from "./takes.js";
 import { cleanBeat, grooveHits, barsToCover } from "./beats.js";
 import { MADE_FILE } from "./made.js";
+import { CONVERSATION_FILE, MAX_CONVERSATION_BYTES, conversationJson, readConversation } from "./conversation.js";
 
 export const BUNDLE_EXT = ".tandem.zip";
 export const BUNDLE_TYPE = "application/zip";
@@ -286,7 +288,8 @@ export function ideaProject(idea = null) {
 const isProject = p => !!p && typeof p === "object" && !Array.isArray(p) && Array.isArray(p.notes) && Array.isArray(p.drums)
   && (p.format === undefined || p.format === "tandem-project");
 
-export function writeBundle({ name = "", savedAt = null, project, recordings = {}, made = null }, options) {
+// JAM.1: `conversation` (conversation.js), when it holds turns or notes, is written as conversation.json.
+export function writeBundle({ name = "", savedAt = null, project, recordings = {}, made = null, conversation = null }, options) {
   if (!isProject(project)) throw Error("Not a Tandem project: it needs notes and drums.");
   const meta = { format: "tandem-bundle", version: 1, name: String(name).trim().slice(0, MAX_NAME), savedAt: Number.isFinite(savedAt) ? savedAt : null };
   const files = [
@@ -294,6 +297,8 @@ export function writeBundle({ name = "", savedAt = null, project, recordings = {
     { name: BUNDLE_FILES.project, data: encoder.encode(JSON.stringify({ format: "tandem-project", version: 1, ...project }, null, 2)) },
   ];
   if (made != null) files.push({ name: MADE_FILE, data: encoder.encode(made) });
+  const talk = conversationJson(conversation);
+  if (talk != null) files.push({ name: CONVERSATION_FILE, data: encoder.encode(talk) });
   for (const slot of [...AUDIO_SLOTS, ...Object.keys(recordings).filter(isExtraKey)]) {
     if (!recordings[slot]) continue;
     if (!isWav(recordings[slot])) throw Error(`The ${slot} recording must be WAV.`);
@@ -308,7 +313,7 @@ function parse(bytes, file) {
   try { return JSON.parse(new TextDecoder().decode(bytes)); } catch (err) { throw Error(`${file} could not be read: ${err.message}`); }
 }
 
-// {name, savedAt, project, recordings: {original?, polished?, tuned?, vocal?, accompaniment?, band?, timbre?, voice2_sung?, "layer-<id>"?, "take-<id>"?}} with each recording as WAV bytes.
+// {name, savedAt, project, conversation, recordings: {original?, polished?, tuned?, vocal?, accompaniment?, band?, timbre?, voice2_sung?, "layer-<id>"?, "take-<id>"?}} with each recording as WAV bytes.
 export async function readBundle(bytes, options) {
   const all = await unzipFiles(bytes, options);
   const files = new Map([...all].filter(([n]) => !n.startsWith("__MACOSX/") && !n.split("/").pop().startsWith("._")));
@@ -345,7 +350,14 @@ export async function readBundle(bytes, options) {
     if (!isWav(data)) throw Error(`${name} is not a WAV recording.`);
     recordings[layer ? layerKey(layer[1]) : takeKey(take[1])] = data;
   }
-  return { name, savedAt, project, recordings };
+  // JAM.1: the song's conversation, or null when the file has none.
+  let conversation = null;
+  const talk = files.get(folder + CONVERSATION_FILE);
+  if (talk) {
+    if (talk.length > MAX_CONVERSATION_BYTES) throw Error(`${CONVERSATION_FILE} is too large.`);
+    conversation = readConversation(new TextDecoder().decode(talk));
+  }
+  return { name, savedAt, project, conversation, recordings };
 }
 
 // A name with the characters some file systems refuse replaced, at most 60 characters ("" when nothing is left).

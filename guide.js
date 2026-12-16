@@ -306,7 +306,7 @@ export function takeReport(plan, states = {}, notes = {}) {
 // is shown and put back in its place for Show every control (the studio page's relocate). A selector, then the slot's id.
 export const MOVES = Object.freeze([
   ["#transport", "slot-timeline"], ["#melodyroll", "slot-roll"], ["#heardinfo", "slot-roll"], ["#melodytools", "slot-roll"], ["#melodymore", "slot-more"],
-  ["#lyricsbox", "slot-words"], ["#wave", "slot-wave"], ["#whatsent", "slot-chat"], ["#chat", "slot-chat"], ["#chatform", "slot-chat"],
+  ["#lyricsbox", "slot-words"], ["#wave", "slot-wave"], ["#whatsent", "slot-chat"], ["#chat", "slot-chat"], ["#chatform", "slot-chat"], ["#chatmemory", "slot-chat"],
   // Sing: Recording options.
   ["#recoptions", "slot-recopts"],
   // Voice: Clean up the sound in view; hear it as recorded, the downloads, the pitch line and Separate under More.
@@ -392,7 +392,7 @@ const PLACE_IDS = {
   "view:sections:more": "loop clearloop evolution sectionname marksection sectionunmark",
   "view:takes": "grecordlayer comptake compfrom compto compin comploop",
   "view:practise": "practice warmup addwarmup practiceforget practicestop practicekeep practiceask",
-  "view:ask": "melodylock whatsent chatform prompt",
+  "view:ask": "melodylock whatsent chatform prompt chatnotes",
   settings: "ghelpersback gcleanup gpitchname gtuneengine gtranscriber gbeatstyle gshowall greset transcriber=#gtranscriber tuneengine=#gtuneengine",
   "settings:ai": "aiprovider aimodel aibaseurl aikey aisave aiforget connection api token connect",
   share: "gshareplay gsharestop gsongname gsharevoice gsharesong gsavebundle gsavefolder gversionname gsaveversion gmoreapps gshareall gsongsheet songname=#gsongname songsheet=#gsongsheet " +

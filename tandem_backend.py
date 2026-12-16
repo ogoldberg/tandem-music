@@ -329,6 +329,9 @@ def lyrics_js():
 def tension_js():
     return FileResponse(Path(__file__).resolve().parent / "tension.js", media_type="text/javascript")
 
+@app.get("/conversation.js", include_in_schema=False)
+def conversation_js():
+    return FileResponse(Path(__file__).resolve().parent / "conversation.js", media_type="text/javascript")
 @app.get("/heard.js", include_in_schema=False)
 def heard_js():
     return FileResponse(Path(__file__).resolve().parent / "heard.js", media_type="text/javascript")
@@ -831,6 +834,19 @@ class FeelMade(BaseModel):
     beat: Literal[("none",)+GROOVES] | None = None
     drums_level: float | None = Field(default=None,ge=-30,le=6,allow_inf_nan=False)
     room: float | None = Field(default=None,ge=0,le=1,allow_inf_nan=False)
+# JAM.1: the session notes the model keeps up to date and the person can edit (conversation.js NOTES_MAX, NOTE_CHARS).
+NOTES_MAX=12
+NOTE_CHARS=160
+def _one_line(note: str) -> str:
+    if not note.strip() or "\n" in note or "\r" in note: raise ValueError("a session note is one line of text")
+    return note
+SessionNote=Annotated[str,Field(min_length=1,max_length=NOTE_CHARS),AfterValidator(_one_line)]
+def clean_notes(value):
+    """JAM.1: the notes a reply brought up to date, as conversation.js cleanNotes keeps them: strings only, white space
+    as single spaces, at most NOTE_CHARS each, empty ones dropped, at most NOTES_MAX. None when they are not a list."""
+    if not isinstance(value,list): return None
+    out=[" ".join(n.split())[:NOTE_CHARS].strip() for n in value if isinstance(n,str)]
+    return [n for n in out if n][:NOTES_MAX]
 class ChatRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     message: str = Field(min_length=1,max_length=3000)
@@ -842,6 +858,8 @@ class ChatRequest(BaseModel):
     song: SongSummary | None = None
     # MOOD.2: the feeling Make it feel last made on this song, so "darker" has something to be darker than.
     feel: FeelMade | None = None
+    # JAM.1: the song's session notes, sent by the studio with every message (an empty list before there are any).
+    notes: list[SessionNote] | None = Field(default=None,max_length=NOTES_MAX)
 
 # AI.7: every studio action the model may ask for is declared once, in actions.json. The prompt's action
 # list, normalize_actions and melody lock below are built from it, and actions.js runs each one in the studio.
@@ -979,6 +997,15 @@ PRACTICE_NOTE=("If the request asks about this practice pass or about the singin
     "entries, notes slow to settle or wobbling), naming the notes, and keep \"reply\" to one short sentence. They are "
     "pitch and timing measurements only: never claim to have heard the voice, its tone or its words, and do not change "
     "the project because of them. Leave \"reading\" out when the request is not about the practice.\n")
+NOTES_NOTE=("Also return \"notes\": the session notes above brought up to date, the whole list, at most "+str(NOTES_MAX)+" lines of at "
+    "most "+str(NOTE_CHARS)+" characters each. They are what a band would remember of this conversation: what was decided "
+    "(\"the chorus stays on strings\"), what the person likes and dislikes (\"no busy hi-hats\"), and the names the person "
+    "gave parts of the song (\"the lift is bars 9 to 12\"). Keep a note unless the person changed their mind or it no "
+    "longer holds; the person reads and edits them. Leave \"notes\" out when they need no change.\n")
+def notes_lines(notes: list[str]):
+    """JAM.1: the session notes for the prompt, one a line."""
+    if not notes: return "Session notes: none yet.\n"
+    return "Session notes (what this conversation has settled; the person can edit them):\n"+"".join("- "+" ".join(n.split())+"\n" for n in notes)
 def practice_lines(practice: PracticePass, bpm: float):
     """PRACTICE.4: the practice pass in words for the prompt, one line per scored note in time order. A note
     ends a phrase when a rest of a beat or more follows it before the next scored note, or it is the last."""
@@ -1054,7 +1081,9 @@ def chat_messages(req: ChatRequest):
     summary=song_lines(req.song,req.project) if req.song else ""
     # MOOD.2: the feeling last made, only when the studio sent one; without it the prompt is as before.
     feel=("Feel: the arrangement was last made "+json.dumps(req.feel.model_dump(exclude_none=True),separators=(",",":"))+" with set_feel.\n") if req.feel else ""
-    return prior+[{"role":"user","content":genre+feel+summary+"Current project: "+json.dumps(project)[:18000]+"\n"+lock+practice+"Request: "+req.message}]
+    # JAM.1: the session notes and how to keep them, only when the studio sent them; without them the prompt is as before.
+    notes=notes_lines(req.notes)+NOTES_NOTE if req.notes is not None else ""
+    return prior+[{"role":"user","content":genre+feel+notes+summary+"Current project: "+json.dumps(project)[:18000]+"\n"+lock+practice+"Request: "+req.message}]
 def chat_plan(raw, req: ChatRequest):
     """The reply and the allowed actions from the model's text: parsed, allowlisted and clamped, and
     with melody lock on, every melody change left out. Raises ValueError when the text is not JSON."""
@@ -1077,6 +1106,9 @@ def chat_plan(raw, req: ChatRequest):
     # label it as such; only when a pass was sent. It never brings actions of its own.
     reading=obj.get("reading") if req.practice else None
     if isinstance(reading,str) and reading.strip(): plan["reading"]=reading.strip()[:1500]
+    # JAM.1: the session notes brought up to date, clamped like actions; only when the studio sent notes and the reply
+    # gave a list. Without them the studio keeps the notes it has.
+    if req.notes is not None and (notes:=clean_notes(obj.get("notes"))) is not None: plan["notes"]=notes
     return plan
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request):

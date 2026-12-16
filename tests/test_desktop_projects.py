@@ -1503,3 +1503,39 @@ def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Newer credits"})))
     monkeypatch.undo()
     assert (folder / "made.txt").read_bytes() == b"Newer credits"
+
+
+TALK = json.dumps({"format": "tandem-conversation", "version": 1,
+                   "turns": [{"role": "user", "content": "Keep the chorus on strings"}, {"role": "assistant", "content": "Kept."}],
+                   "notes": ["The chorus stays on strings"]}, indent=2).encode()
+
+
+def test_the_conversation_is_a_file_of_the_folder_and_goes_when_the_song_has_none(tmp_path):
+    # JAM.1: conversation.json is written beside the project, read back into the Tandem file, and removed when a later
+    # save has no conversation; the person's own files are left alone.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert (folder / "conversation.json").read_bytes() == TALK
+    assert zip_names(pj.bundle_from_files(pj.read_folder(folder)))["conversation.json"] == TALK
+    (folder / "notes.txt").write_text("mine")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    assert sorted(p.name for p in folder.iterdir()) == ["notes.txt", "original.wav", "project.json", "tandem.json"]
+    assert "conversation.json" not in zip_names(pj.bundle_from_files(pj.read_folder(folder)))
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"not json", "conversation.json could not be read"),
+    (b"[]", "conversation.json is not a Tandem conversation."),
+    (json.dumps({"format": "something-else"}).encode(), "conversation.json is not a Tandem conversation."),
+    (b" " * (pj.MAX_CONVERSATION + 1), "conversation.json is too large."),
+])
+def test_a_conversation_that_is_not_tandems_is_refused(tmp_path, data, message):
+    with pytest.raises(pj.ProjectError, match=message):
+        pj.files_from_bundle(bundle({"conversation.json": data}))
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    (folder / "project.json").write_text(json.dumps(PROJECT))
+    (folder / "conversation.json").write_bytes(data)
+    with pytest.raises(pj.ProjectError, match=message):
+        pj.read_folder(folder)

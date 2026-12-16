@@ -326,3 +326,23 @@ test("#52: findSame names a version holding exactly this project and these recor
   assert.equal(await store.findSame(project(), null), null);
   assert.deepEqual((await store.findSame(project(120), {})).name, "Other");
 });
+
+test("JAM.1: a version keeps its song's conversation, and a draft talked about since is not the same", async () => {
+  const store = createVersionStore(memoryKV(), { now: clock() });
+  const talk = { turns: [{ role: "user", content: "darker" }, { role: "assistant", content: "Made it darker." }], notes: ["Darker than the demo"] };
+  const quiet = await store.save("Quiet", project());
+  const talked = await store.save("Talked", project(120), null, { conversation: talk });
+  assert.equal(await store.conversation(quiet.id), null);
+  assert.deepEqual(await store.conversation(talked.id), talk);
+  assert.equal(await store.conversation("nope"), null);
+  // An empty conversation is no conversation: nothing is stored for it.
+  const none = await store.save("Empty talk", project(90), null, { conversation: { turns: [], notes: [] } });
+  assert.equal(await store.conversation(none.id), null);
+  assert.equal((await store.findSame(project(90), null, { turns: [], notes: [] })).name, "Empty talk");
+  // findSame matches the conversation too.
+  assert.equal((await store.findSame(project(120), null, talk)).name, "Talked");
+  assert.equal(await store.findSame(project(120), null), null);
+  assert.equal(await store.findSame(project(120), null, { ...talk, notes: ["Brighter"] }), null);
+  assert.equal(await store.findSame(project(), null, talk), null);
+  assert.equal((await store.findSame(project(), null)).name, "Quiet");
+});

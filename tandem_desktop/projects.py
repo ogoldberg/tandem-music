@@ -8,6 +8,7 @@ A project folder holds exactly the files of a Tandem file (bundle.js, MOB.3), un
                   accompaniment.wav when it was separated (SEP.1); band.wav when a band was generated (GEN.2);
                   timbre.wav when the voice was played as an instrument (TIMBRE.1)
                   harmony-voice-sung.wav when the take was sung on the harmony voice (HARM.3)
+    conversation.json the song's chat turns and session notes, when it has any (JAM.1)
     made.txt      who made each part (PROV.1), written beside the project; never read back (the project's
                   own `made` field is the record)
 
@@ -36,10 +37,14 @@ import anyio
 FILES = {"meta": "tandem.json", "project": "project.json", "original": "original.wav",
          "polished": "polished.wav", "tuned": "tuned.wav", "vocal": "vocal.wav", "accompaniment": "accompaniment.wav",
          "band": "band.wav", "timbre": "timbre.wav",
-         "voice2_sung": "harmony-voice-sung.wav"}
+         "voice2_sung": "harmony-voice-sung.wav", "conversation": "conversation.json"}
 RECORDINGS = ("original.wav", "polished.wav", "tuned.wav", "vocal.wav", "accompaniment.wav", "band.wav", "timbre.wav",
               "harmony-voice-sung.wav")
 # PROV.1: who made each part, for people and other apps; the studio writes it with every save and never reads it.
+# JAM.1: the song's chat turns and session notes (conversation.js), written when the song has any and read back;
+# at most conversation.js MAX_CONVERSATION_BYTES.
+CONVERSATION = FILES["conversation"]
+MAX_CONVERSATION = 1024 * 1024
 MADE = "made.txt"
 MAX_MADE = 64 * 1024
 # #198 review round 16: a made.txt is Tandem's own, which a save replaces or removes, only when the folder's tandem.json
@@ -112,6 +117,12 @@ def _check(files):
         raise ProjectError(f"A project holds at most {MAX_TAKES} take recordings.")
     if MADE in files and len(files[MADE]) > MAX_MADE:
         raise ProjectError(f"{MADE} is too large.")
+    if CONVERSATION in files:
+        if len(files[CONVERSATION]) > MAX_CONVERSATION:
+            raise ProjectError(f"{CONVERSATION} is too large.")
+        talk = _json(files[CONVERSATION], CONVERSATION)
+        if not isinstance(talk, dict) or talk.get("format", "tandem-conversation") != "tandem-conversation":
+            raise ProjectError(f"{CONVERSATION} is not a Tandem conversation.")
     return files
 
 
@@ -590,10 +601,10 @@ def write_folder(folder, files):
     folder = Path(folder)
     files = dict(files)
     made = files.pop(MADE, None)
-    order = _recordings(files) + [FILES["project"], FILES["meta"]]
+    order = _recordings(files) + [n for n in (CONVERSATION,) if n in files] + [FILES["project"], FILES["meta"]]
     # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
     # first file is written, so the folder never holds the new recordings beside the old project.json.
-    for name in dict.fromkeys([*order, *RECORDINGS, MADE]):
+    for name in dict.fromkeys([*order, *RECORDINGS, CONVERSATION, MADE]):
         if (folder / name).is_dir() and not (folder / name).is_symlink():
             raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
     # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
@@ -621,7 +632,7 @@ def write_folder(folder, files):
             _write_file(folder, name, _meta(files, folder.name, written))
         else:
             _write_file(folder, name, files[name])
-    for name in RECORDINGS:
+    for name in (*RECORDINGS, CONVERSATION):
         if name not in files:
             (folder / name).unlink(missing_ok=True)
     # A layer or take the project no longer has: its recording goes too. Only plain files named like one.
@@ -686,7 +697,7 @@ def bundle_from_files(files):
     """A Tandem file (stored zip, as bundle.js writes it) of a project's files."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
-        for name in [FILES["meta"], FILES["project"], *_recordings(files)]:
+        for name in [FILES["meta"], FILES["project"], CONVERSATION, *_recordings(files)]:
             if name in files:
                 z.writestr(name, files[name])
     return out.getvalue()

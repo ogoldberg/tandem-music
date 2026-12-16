@@ -1,0 +1,87 @@
+// JAM.1: the conversation belongs to the song. The chat's turns and the session notes are kept with the
+// song (on the device beside the draft, with each version, conversation.json in the Tandem file and the
+// project folder), never in the project, so the project schema and /api/chat's ChatProject do not change.
+// Each chat request carries the last TURNS_SENT turns as `history` and the notes as `notes`; the model
+// returns the notes brought up to date in its reply (tandem_backend.py clean_notes clamps them the same
+// way), and the person can read and edit them. DOM-free so Node tests import it directly.
+
+export const NOTES_MAX = 12;
+export const NOTE_CHARS = 160;
+// The same cap as tandem_backend.py ChatTurn.content: a remembered turn is sent back as history.
+export const TURN_CHARS = 3000;
+// The turns kept with a song; older ones are dropped (the notes keep what matters of them).
+export const TURNS_KEPT = 200;
+// The turns sent with each request (tandem_backend.py chat_messages reads the last 10).
+export const TURNS_SENT = 10;
+export const CONVERSATION_FILE = "conversation.json";
+export const CONVERSATION_KEY = "draft-conversation";
+// The largest conversation.json read back (tandem_desktop/projects.py MAX_CONVERSATION).
+export const MAX_CONVERSATION_BYTES = 1024 * 1024;
+
+// Text cut to at most n UTF-16 units, without leaving half of a two-unit character at the end (the
+// server refuses a lone surrogate).
+const cut = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+
+// One note as kept: white space (new lines included) as single spaces, trimmed, at most NOTE_CHARS.
+export function cleanNote(s) {
+  return typeof s === "string" ? cut(s.replace(/\s+/g, " ").trim(), NOTE_CHARS).trim() : "";
+}
+
+// The notes as kept: strings only, empty ones dropped, at most NOTES_MAX. Anything but a list is none.
+export function cleanNotes(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map(cleanNote).filter(Boolean).slice(0, NOTES_MAX);
+}
+
+// The turns as kept: {role: "user" | "assistant", content} with content cut to TURN_CHARS, the last
+// TURNS_KEPT of them. Anything else is left out.
+export function cleanTurns(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(t => t && typeof t === "object" && (t.role === "user" || t.role === "assistant") && typeof t.content === "string" && t.content.trim())
+    .map(t => ({ role: t.role, content: cut(t.content, TURN_CHARS) }))
+    .slice(-TURNS_KEPT);
+}
+
+export const emptyConversation = () => ({ turns: [], notes: [] });
+
+// A conversation from storage or a file, cleaned: {turns, notes}. Anything unreadable is an empty one.
+export function cleanConversation(x) {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return emptyConversation();
+  return { turns: cleanTurns(x.turns), notes: cleanNotes(x.notes) };
+}
+
+export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);
+
+// A new conversation with one exchange added (the oldest turns dropped past TURNS_KEPT).
+export function addExchange(c, user, assistant) {
+  const was = cleanConversation(c);
+  return { turns: cleanTurns([...was.turns, { role: "user", content: user }, { role: "assistant", content: assistant }]), notes: was.notes };
+}
+
+// The request fields a conversation gives: the last TURNS_SENT turns and the notes.
+export function chatFields(c) {
+  const { turns, notes } = cleanConversation(c);
+  return { history: turns.slice(-TURNS_SENT), notes };
+}
+
+// conversation.json's text, or null when there is nothing to keep (no file is written then).
+export function conversationJson(c) {
+  const clean = cleanConversation(c);
+  if (!hasConversation(clean)) return null;
+  return JSON.stringify({ format: "tandem-conversation", version: 1, ...clean }, null, 2);
+}
+
+// The conversation in conversation.json's text. Throws when the text is not a Tandem conversation.
+export function readConversation(text) {
+  let x;
+  try { x = JSON.parse(text); } catch (err) { throw Error(`${CONVERSATION_FILE} could not be read: ${err.message}`); }
+  if (!x || typeof x !== "object" || Array.isArray(x) || (x.format !== undefined && x.format !== "tandem-conversation")) {
+    throw Error(`${CONVERSATION_FILE} is not a Tandem conversation.`);
+  }
+  return cleanConversation(x);
+}
+
+// The notes as the person edits them: one a line.
+export const notesText = notes => cleanNotes(notes).join("\n");
+export const notesFromText = text => cleanNotes(String(text ?? "").split(/\r?\n/));
