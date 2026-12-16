@@ -5,7 +5,7 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, DRAFT_SONG_KEY, CONVERSATION_KEY,
-  conversationWrites, draftWrites,
+  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { chatBody, chatTooLong, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
@@ -96,9 +96,11 @@ test("over a long conversation the request stays under the server's body cap, wi
   const text = chatBody(body);
   assert.ok(bytes(text) <= CHAT_BODY_MAX_BYTES, String(bytes(text)));
   const sent = JSON.parse(text);
-  // The notes go whole or not at all (a part of them would be read as all of them); turns go oldest first only as far
-  // as must (here every one: the song and the message leave no room for a turn of 9,000 bytes).
-  if ("notes" in sent) assert.deepEqual(sent.notes, c.notes);
+  // The notes go whole or not at all (a part of them would be read as all of them), and they go last: here, with the
+  // summary and every turn left out, they fit and are sent (#214 review round 3); turns go oldest first only as far as
+  // must (here every one: the song and the message leave no room for a turn of 9,000 bytes).
+  assert.deepEqual(sent.notes, c.notes);
+  assert.equal(sent.song, undefined);
   assert.ok(sent.history.length <= TURNS_SENT);
   assert.deepEqual(sent.history, sent.history.length ? c.turns.slice(-sent.history.length) : []);
   // An ordinary song sends the last TURNS_SENT turns and the notes, with its summary.
@@ -177,7 +179,47 @@ test("the conversation is kept only while its song is the draft; the draft bring
   assert.deepEqual(conversationWrites(undefined, "song-a", c), []);
   // Writing the draft writes its song id with it; when the draft was another song's, this song's conversation comes too.
   const project = { bpm: 90, notes: [], drums: [] };
-  assert.deepEqual(draftWrites("song-a", "song-a", project, c), [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"]]);
-  assert.deepEqual(draftWrites("song-b", "song-a", project, c),
-    [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"], [CONVERSATION_KEY, storedConversation(c, "song-a")]]);
+  const own = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"], [DRAFT_DIGEST_KEY, draftDigest(project)]];
+  assert.deepEqual(draftWrites("song-a", "song-a", project, c), own);
+  assert.deepEqual(draftWrites("song-b", "song-a", project, c), [...own, [CONVERSATION_KEY, storedConversation(c, "song-a")]]);
+});
+
+test("the stored song id is the draft's only while the digest beside it is the draft's (#214 review round 3)", () => {
+  const draft = { bpm: 90, notes: [{ m: 60, t: 0, d: 1 }], drums: [] };
+  const copy = structuredClone(draft);
+  assert.equal(draftDigest(copy), draftDigest(draft), "the same draft read back has the same digest");
+  assert.notEqual(draftDigest({ ...draft, bpm: 91 }), draftDigest(draft));
+  assert.notEqual(draftDigest({ bpm: 90, notes: [], drums: [] }), draftDigest(draft));
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft)), "song-a");
+  // An older Tandem wrote the draft alone: the digest beside the id is another draft's, or none at all.
+  const blank = { bpm: 100, notes: [], drums: [] };
+  assert.equal(draftSongOf(blank, "song-a", draftDigest(draft)), null);
+  assert.equal(draftSongOf(draft, "song-a", undefined), null);
+  assert.equal(draftSongOf(draft, undefined, draftDigest(draft)), null);
+  assert.equal(draftSongOf(draft, "", draftDigest(draft)), null);
+  // Start-up gives the draft it read the tab's id only while neither the draft nor the id beside it changed.
+  assert.deepEqual(claimWrites(draft, "old", copy, "old", "new"), [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)]]);
+  assert.deepEqual(claimWrites(draft, undefined, copy, undefined, "new"), [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)]]);
+  assert.deepEqual(claimWrites(draft, "old", blank, "old", "new"), []);
+  assert.deepEqual(claimWrites(draft, "old", copy, "other", "new"), []);
+});
+
+test("a reply is added to the conversation as stored, and its notes kept only while the notes are those sent (#214 review round 3)", () => {
+  const reply = { user: "darker", assistant: "Darker.", sent: ["The old note"], notes: ["Model using the old note"] };
+  const turns = [{ role: "user", content: "darker" }, { role: "assistant", content: "Darker." }];
+  // Nothing changed meanwhile: the reply's notes are kept.
+  assert.deepEqual(withReply({ turns: [], notes: ["The old note"] }, reply), { turns, notes: ["Model using the old note"] });
+  // The notes changed meanwhile, or the reply brought none: the notes stay.
+  assert.deepEqual(withReply({ turns: [], notes: ["Keep my newer edit"] }, reply), { turns, notes: ["Keep my newer edit"] });
+  assert.deepEqual(withReply({ turns: [], notes: ["The old note"] }, { ...reply, notes: null }), { turns, notes: ["The old note"] });
+  // Another tab on this song kept a turn and a note: the stored conversation is the base.
+  const earlier = [{ role: "user", content: "from tab B" }, { role: "assistant", content: "Noted." }];
+  const stored = storedConversation({ turns: earlier, notes: ["Keep my newer edit"] }, "song-a");
+  const local = { turns: [], notes: ["The old note"] };
+  const next = { turns: [...earlier, ...turns], notes: ["Keep my newer edit"] };
+  assert.deepEqual(replyWrites("song-a", stored, "song-a", local, reply), [[[CONVERSATION_KEY, storedConversation(next, "song-a")]], next]);
+  // Stored for another song (or none): the tab's own is the base; written only while the song is the draft's.
+  const mine = { turns, notes: ["Model using the old note"] };
+  assert.deepEqual(replyWrites("song-a", storedConversation(local, "song-b"), "song-a", local, reply), [[[CONVERSATION_KEY, storedConversation(mine, "song-a")]], mine]);
+  assert.deepEqual(replyWrites("song-b", stored, "song-a", local, reply), [[], mine]);
 });

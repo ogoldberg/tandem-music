@@ -1,4 +1,4 @@
-import { DRAFT_KEY, DRAFT_SONG_KEY } from "./storage.js";
+import { DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest } from "./storage.js";
 
 // JAM.1: the conversation belongs to the song. The chat's turns and the session notes are kept with the
 // song (on the device beside the draft, with each version, conversation.json in the Tandem file and the
@@ -20,7 +20,7 @@ export const CONVERSATION_KEY = "draft-conversation";
 // #214 review round 1: the draft's song, an id written beside the draft with every draft write. The conversation is
 // stored with the id of the song it belongs to and read back only for that song, so a second tab still on another song
 // never attaches its conversation to this draft (or this conversation to its draft).
-export { DRAFT_SONG_KEY };
+export { DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest };
 // The largest conversation.json read back (tandem_desktop/projects.py MAX_CONVERSATION).
 export const MAX_CONVERSATION_BYTES = 1024 * 1024;
 
@@ -74,9 +74,44 @@ export function conversationWrites(draftSong, song, c) {
 // #214 review round 2: the writes that keep the draft, in one transaction: the project and its song id, and the song's
 // conversation when the draft was another song's (the tab's song takes the draft, and its conversation comes with it).
 export function draftWrites(draftSong, song, project, c) {
-  const writes = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, song]];
+  const writes = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, draftDigest(project)]];
   if (draftSong !== song) writes.push([CONVERSATION_KEY, storedConversation(c, song)]);
   return writes;
+}
+
+// #214 review round 3: the draft's song id as start-up reads it: the id stored beside the draft while the digest stored
+// with it is the draft's, else none (the draft was written by a Tandem from before JAM.1, so it is another song).
+export function draftSongOf(draft, draftSong, digest) {
+  return typeof draftSong === "string" && draftSong !== "" && digest === draftDigest(draft) ? draftSong : null;
+}
+
+// #214 review round 3: the writes start-up makes to give the draft it read (`draft`, with `draftSong` beside it) the
+// tab's song id, only while neither the draft nor the id beside it changed since (another tab saved in between).
+export function claimWrites(draft, draftSong, nowDraft, nowSong, song) {
+  const digest = draftDigest(draft);
+  return nowSong === draftSong && draftDigest(nowDraft) === digest ? [[DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest]] : [];
+}
+
+const sameNotes = (a, b) => JSON.stringify(cleanNotes(a)) === JSON.stringify(cleanNotes(b));
+
+// #214 review round 3: a chat reply's exchange added to the conversation `base`: {user, assistant, sent, notes}, the
+// notes sent with the request and the notes the reply brought (null for none, or when the person was typing them). The
+// reply's notes are kept only while base still has the notes that were sent; a note changed meanwhile, in this tab or
+// another, stays.
+export function withReply(base, { user, assistant, sent, notes }) {
+  const was = cleanConversation(base);
+  const fresh = Array.isArray(notes) && sameNotes(was.notes, sent);
+  return { turns: cleanTurns([...was.turns, { role: "user", content: user }, { role: "assistant", content: assistant }]), notes: fresh ? cleanNotes(notes) : was.notes };
+}
+
+// #214 review round 3: the writes that keep a reply, given the draft's song id and the stored conversation read in the
+// same transaction: the reply is added to the stored conversation while it is this song's (another tab may have added
+// turns or changed the notes since), else to `local`, the tab's own; written only while the song is the draft's.
+// Returns [writes, the conversation with the reply].
+export function replyWrites(draftSong, stored, song, local, reply) {
+  const ours = draftSong === song && !!stored && typeof stored === "object" && stored.song === song;
+  const next = withReply(ours ? conversationOf(stored, song) : local, reply);
+  return [conversationWrites(draftSong, song, next), next];
 }
 
 export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);

@@ -12,6 +12,24 @@ export const VERSIONS_KEY = "versions";
 // from an older Tandem is another song, with an id of its own.
 export const DRAFT_SONG_KEY = "draft-song";
 export const newSongId = () => globalThis.crypto.randomUUID();
+// #214 review round 3: the draft the song id was written with, as a digest kept beside it. A Tandem from before JAM.1,
+// still open in another tab, writes the draft alone; the id (and the conversation stored with it) then belongs to the
+// draft no longer, which start-up sees as a digest that does not match the draft.
+export const DRAFT_DIGEST_KEY = "draft-song-digest";
+// A digest of a draft's JSON text (cyrb53, 53 bits, with the text's length): equal for the same draft read back, since
+// IndexedDB keeps an object's keys in order.
+export function draftDigest(draft) {
+  const text = JSON.stringify(draft ?? null);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+}
 // Where versions before STORE.2a kept the draft and versions.
 export const LEGACY_DRAFT_KEY = "tandem-draft";
 export const LEGACY_VERSIONS_KEY = "tandem-versions";
@@ -150,7 +168,7 @@ export async function migrateLegacy(kv, local) {
     let draft;
     try { draft = JSON.parse(rawDraft); } catch { draft = undefined; }
     if (draft && typeof draft === "object" && Array.isArray(draft.notes) && Array.isArray(draft.drums)) {
-      writes.push([DRAFT_KEY, draft], [DRAFT_SONG_KEY, newSongId()]);
+      writes.push([DRAFT_KEY, draft], [DRAFT_SONG_KEY, newSongId()], [DRAFT_DIGEST_KEY, draftDigest(draft)]);
       report.draft = true;
     }
     // A draft the app could never open is dropped, as the old start-up code ignored it.

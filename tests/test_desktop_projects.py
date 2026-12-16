@@ -1637,21 +1637,21 @@ def test_a_conversation_json_changed_before_its_removal_is_kept(tmp_path, monkey
     folder.mkdir()
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
     mine = b'{"my_notes": "personal"}'
-    write, digest, written = pj._write_file, pj._conversation_digest, []
+    write, digest, written = pj._write_file, pj._conversation_bytes, []
 
     def writing(where, name, data):
         write(where, name, data)
         written.append(name)
 
     def checked(where):
-        # The last check, once the project is written: the file changes right after it says Tandem's.
+        # The last check, once the recordings are written: the file changes right after it says Tandem's.
         found = digest(where)
-        if found and "tandem.json" in written:
+        if found and "original.wav" in written:
             (folder / "conversation.json").write_bytes(mine)
         return found
 
     monkeypatch.setattr(pj, "_write_file", writing)
-    monkeypatch.setattr(pj, "_conversation_digest", checked)
+    monkeypatch.setattr(pj, "_conversation_bytes", checked)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
     kept = [p.read_bytes() for p in folder.iterdir() if p.name == "conversation.json" or p.name.startswith("conversation-kept-")]
     assert mine in kept
@@ -1667,3 +1667,56 @@ def test_saving_a_changed_conversation_leaves_no_hidden_copies(tmp_path):
         pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": talk})))
         assert (folder / "conversation.json").read_bytes() == talk
     assert sorted(p.name for p in folder.iterdir()) == ["conversation.json", "original.wav", "project.json", "tandem.json"]
+
+
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_a_folder_or_link_named_conversation_json_is_left_alone(tmp_path, kind):
+    # #214 review round 3: before JAM.1 Tandem never looked at conversation.json, so a folder of the person's (or a link)
+    # under that name neither stops the folder opening nor a save without a conversation; a save with one still stops.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    target = tmp_path / "elsewhere.json"
+    target.write_bytes(TALK)
+    if kind == "folder":
+        (folder / "conversation.json").mkdir()
+    else:
+        (folder / "conversation.json").symlink_to(target)
+    assert "conversation.json" not in pj.read_folder(folder)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    with pytest.raises(pj.ProjectError, match="conversation.json in Song"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert (folder / "conversation.json").is_dir() if kind == "folder" else (folder / "conversation.json").is_symlink()
+    assert target.read_bytes() == TALK
+
+
+NEWER_TALK = json.dumps({"format": "tandem-conversation", "version": 1, "turns": [], "notes": ["The new song's note"]}).encode()
+
+
+@pytest.mark.parametrize("before,after", [("talk", "newer"), ("none", "newer"), ("talk", "none")])
+def test_a_failed_project_write_puts_the_conversation_back(tmp_path, monkeypatch, before, after):
+    # #214 review round 3: the conversation and the project change together: when project.json cannot be written, the
+    # folder keeps the old project with its own conversation (or none), never the new song's.
+    talks = {"talk": TALK, "newer": NEWER_TALK, "none": None}
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talks[before]} if talks[before] else {})}))
+    pj.write_folder(folder, old)
+    old_project = (folder / "project.json").read_bytes()
+    new = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talks[after]} if talks[after] else {})}))
+    new["project.json"] = old_project + b"\n"
+    write = pj._write_file
+
+    def failing(where, name, data):
+        if name == "project.json":
+            raise OSError("simulated failed write")
+        write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", failing)
+    with pytest.raises(OSError, match="simulated failed write"):
+        pj.write_folder(folder, new)
+    monkeypatch.setattr(pj, "_write_file", write)
+    files = pj.read_folder(folder)
+    assert files["project.json"] == old_project
+    assert files.get("conversation.json") == talks[before]
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"

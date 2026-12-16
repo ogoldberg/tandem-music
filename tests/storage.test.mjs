@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BLOCKED_ERROR,
   migrateLegacy, persistence, storageError, openKV, PERSISTENCE_TEXT, CAPTURE_PERSISTENCE_TEXT,
-  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY,
+  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest,
 } from "../storage.js";
 import { memoryKV, memoryStorage } from "./memory-kv.mjs";
 
@@ -191,6 +191,8 @@ test("a legacy draft brought in is another song: it gets a song id of its own, i
   assert.equal(typeof id, "string");
   assert.ok(id && id !== "song-before");
   assert.equal(kv.writes, writes + 1, "the draft and its song id are written together");
+  // #214 review round 3: with the digest of the draft it was written with.
+  assert.equal(kv.data.get(DRAFT_DIGEST_KEY), draftDigest(kv.data.get(DRAFT_KEY)));
   // Nothing brought in leaves the song id alone.
   await migrateLegacy(kv, memoryStorage());
   assert.equal(kv.data.get(DRAFT_SONG_KEY), id);
