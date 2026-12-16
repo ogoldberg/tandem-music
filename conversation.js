@@ -129,6 +129,17 @@ export function notesWrites(draftSong, stored, song, local, notes) {
   return [conversationWrites(draftSong, song, next), next];
 }
 
+// #214 review round 8: the writes that keep a song's conversation when Undo or Redo brings the song back in this tab, given
+// the draft's song id and the stored conversation read in the same transaction: the stored one while it is this song's,
+// even an empty one (another tab changed or cleared it while this tab was on another song), with nothing written; else
+// `local`, the tab's own, written only while the song is the draft's. Returns [writes, the song's conversation].
+export function restoreWrites(draftSong, stored, song, local) {
+  const theirs = storedFor(stored, song);
+  if (theirs) return [[], theirs];
+  const c = cleanConversation(local);
+  return [conversationWrites(draftSong, song, c), c];
+}
+
 export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);
 
 // A new conversation with one exchange added (the oldest turns dropped past TURNS_KEPT).
@@ -164,14 +175,16 @@ export function conversationJson(c) {
   return fileText({ ...clean, turns: clean.turns.slice(lo) });
 }
 
-// The conversation in conversation.json's text. Throws when the text is not a Tandem conversation.
+// The conversation in conversation.json's text. Throws when the text is not a Tandem conversation. #214 review round 8:
+// null for an object that does not name its format (conversationJson always does): a legacy folder's own file at that
+// name, zipped with it, is not the song's, as the Mac app's folder reader (projects.py _tandem_conversation) holds.
 export function readConversation(text) {
   let x;
   try { x = JSON.parse(text); } catch (err) { throw Error(`${CONVERSATION_FILE} could not be read: ${err.message}`); }
   if (!x || typeof x !== "object" || Array.isArray(x) || (x.format !== undefined && x.format !== "tandem-conversation")) {
     throw Error(`${CONVERSATION_FILE} is not a Tandem conversation.`);
   }
-  return cleanConversation(x);
+  return x.format === undefined ? null : cleanConversation(x);
 }
 
 // The notes as the person edits them: one a line.

@@ -82,7 +82,7 @@ import {cleanLayers,addLayer,removeLayer,setInto,newLayerId,layerKey,isLayerKey,
 import {INSTRUMENTS,VOICES,playNote,synthDrum} from './voices.js';
 import {createSampleBank,playSample,playDrumSample,loadWithin} from './samples.js';
 import {applyActions,feelingActions,songSummary,chatBody,chatTooLong} from './actions.js';
-import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,notesFromText,NOTES_MAX,CONVERSATION_KEY,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,conversationWrites,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites} from './conversation.js';
+import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,notesFromText,NOTES_MAX,CONVERSATION_KEY,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,conversationWrites,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites,restoreWrites} from './conversation.js';
 import {MODES,generateHarmony,detectKey,keyLabel as harmonyKeyName,harmonyLines,chordsForKey,CHORD_QUALITIES,chordName,readChords,changeChord} from './harmony.js';
 import {notesInBox,allIndices,toggleIndex,snapTime,moveNotes,resizeNote as resizeRollNote,lengthenNotes,drawNote,deleteNotes,shiftOctave,stepInKey,shiftSemitones,duplicateToVoice,VOICE_INTERVALS,MIN_PITCH,MAX_PITCH} from './noteedit.js';
 import {detectPhrases,movePhrase,transposePhrase,copyPhraseToEnd,phraseOf,MAX_MELODY_NOTES} from './phrases.js';
@@ -145,6 +145,10 @@ function keepReply(r){const local=chatNow,serial=songSerial,song=songId();chatNo
 // #214 review round 5: notes the person changed, kept the same way: in this tab at once, then in one transaction in place
 // of the stored conversation's notes (notesWrites), so turns another tab kept for this song meanwhile stay.
 function keepNotes(notes){const local=chatNow,serial=songSerial,song=songId();chatNow={...local,notes};chats.set(serial,chatNow);const shown=chatNow;if(!kv)return;held(kv.updateMany([DRAFT_SONG_KEY,CONVERSATION_KEY],([draftSong,stored])=>notesWrites(draftSong,stored,song,local,notes))).then(next=>{if(serial!==songSerial||chatNow!==shown)return;chatNow=next;chats.set(serial,next);const typing=notesTyped,typed=$('chatnotes').value;renderChat();if(typing){$('chatnotes').value=typed;notesTyped=true}},e=>status('Could not keep the conversation on this device: '+(e?.message||'the write was cancelled')))}
+// #214 review round 8: the conversation of a song Undo or Redo brought back: this tab's at once, then, in one transaction,
+// the stored one when it is the song's, even an empty one (another tab changed it while this tab was on another song),
+// else this tab's written while the song is the draft's (restoreWrites); notes being typed meanwhile are left as typed.
+function keepRestored(){const local=chatNow,serial=songSerial,song=songId();chats.set(serial,local);if(!kv)return;held(kv.updateMany([DRAFT_SONG_KEY,CONVERSATION_KEY],([draftSong,stored])=>restoreWrites(draftSong,stored,song,local))).then(next=>{if(serial!==songSerial||chatNow!==local||JSON.stringify(next)===JSON.stringify(cleanConversation(local)))return;chatNow=next;chats.set(serial,next);const typing=notesTyped,typed=$('chatnotes').value;renderChat();if(typing){$('chatnotes').value=typed;notesTyped=true}},e=>status('Could not keep the conversation on this device: '+(e?.message||'the write was cancelled')))}
 // Edit history (EDIT.1): every change to the project or to the vocal tuning targets goes through edit(),
 // which records a before/after snapshot in history.js. Vocal targets belong to the current recording,
 // so loading a new recording drops them from every stored snapshot (see loadAudio).
@@ -155,7 +159,7 @@ function restore(s){
   heardFeedback=null;
   const x=JSON.parse(s),switched=x.songSerial!==songSerial;
   // Crossing songs invalidates pending chat, Make it feel, band, timbre and sung harmony jobs.
-  if(switched){songSerial=x.songSerial;projectEpoch++;feelFree();chatNow=chats.get(songSerial)??emptyConversation();keepChat();renderChat()}
+  if(switched){songSerial=x.songSerial;projectEpoch++;feelFree();chatNow=chats.get(songSerial)??emptyConversation();renderChat();keepRestored()}
   clearSelection();selSection=-1;lineTry=null;shapeTry=null;drawnLine=null;Object.assign(state,x.project);vocalNotes=x.vocal?.notes??null;originalVocalNotes=x.vocal?.original??null;tuningKey=x.key??{tonic:0,scale:'chromatic'};const feel=x.feel??null;if(switched||JSON.stringify(feel)!==JSON.stringify(lastFeel)){const m=moodById(feel?.feeling);feelShow(m,m?.name??FEEL_INTRO,null)}lastFeel=feel;update();renderVocalNotes();syncComp()
 }
 // UX.5: the guided change view open (gview), and the views an edit was made in since the song was opened (the tiles' mark).

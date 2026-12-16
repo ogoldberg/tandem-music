@@ -148,6 +148,16 @@ def files_from_bundle(data):
             files = {i.filename: archive.read(i) for i in infos}
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError) as exc:
             raise ProjectError(f"The Tandem file is damaged: {exc}") from exc
+    # #214 review round 8: a conversation.json that does not name its format is not the song's (a legacy folder's own
+    # file zipped with it), in a Tandem file as in a folder (`_tandem_conversation`): it is left out, never saved.
+    talk = files.get(CONVERSATION)
+    if talk is not None and len(talk) <= MAX_CONVERSATION and not _tandem_conversation(talk):
+        try:
+            unmarked = json.loads(talk.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            unmarked = None
+        if isinstance(unmarked, dict) and "format" not in unmarked:
+            del files[CONVERSATION]
     return _check(files)
 
 
@@ -743,6 +753,8 @@ def write_folder(folder, files):
         raise ProjectError(f"{CONVERSATION} is still in iCloud and not on this Mac yet; download the folder in Finder, then save again.")
     written = None
     talk_change = None
+    flagged = False
+    old_meta = None
     for name in order:
         if name == FILES["meta"]:
             # #198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings,
@@ -767,13 +779,19 @@ def write_folder(folder, files):
                 # project and its conversation are committed, so a failed tandem.json write after them (a full disk)
                 # never leaves the new project whose conversation is not read back. Only set here, never cleared: a
                 # flag with no conversation.json beside it reads as none. The made.txt hash recorded stays as it is.
+                # #214 review round 8: the tandem.json it replaces is kept, and put back when project.json is not written,
+                # so a conversation.json the folder ignored before (its project saved without one) stays ignored.
+                old_meta = _old_meta(folder)
                 _write_file(folder, FILES["meta"], _meta(files, folder.name, _made_digest(folder), talk=True))
+                flagged = True
             talk_change = _put_conversation(folder, talk)
         elif name == FILES["project"]:
             try:
                 _write_file(folder, name, files[name])
             except BaseException:
                 _undo_conversation(folder, talk_change)
+                if flagged:
+                    _undo_meta(folder, old_meta, files)
                 raise
             _commit_conversation(folder, talk_change)
         else:
@@ -810,6 +828,31 @@ def _read_plain(path, folder_name, limit):
     if len(data) > limit:
         raise ProjectError("The project is too large to open.")
     return data
+
+
+def _old_meta(folder):
+    """#214 review round 8: the folder's tandem.json as it is before a save flags its conversation: its bytes, None when
+    there is none, or False when something there could not be read as a plain file."""
+    path = folder / FILES["meta"]
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        return _read_plain(path, folder.name, MAX_MADE)
+    except ProjectError:
+        return False
+
+
+def _undo_meta(folder, old, files):
+    """#214 review round 8: tandem.json put back as it was before the save flagged its conversation, after project.json
+    could not be written: its old bytes, removed when there was none, else the save's own description without the flag.
+    Best effort: the save's own error is the one raised."""
+    try:
+        if old is None:
+            (folder / FILES["meta"]).unlink(missing_ok=True)
+        else:
+            _write_file(folder, FILES["meta"], old if old is not False else _meta(files, folder.name, _made_digest(folder)))
+    except (OSError, ProjectError):
+        pass
 
 
 def _saved_conversation(folder):

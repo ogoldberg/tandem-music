@@ -350,7 +350,7 @@ export async function readBundle(bytes, options) {
     if (!isWav(data)) throw Error(`${name} is not a WAV recording.`);
     recordings[layer ? layerKey(layer[1]) : takeKey(take[1])] = data;
   }
-  // JAM.1: the song's conversation, or null when the file has none.
+  // JAM.1: the song's conversation, or null when the file has none (#214 review round 8: or one not naming its format).
   let conversation = null;
   const talk = files.get(folder + CONVERSATION_FILE);
   if (talk) {

@@ -1846,3 +1846,50 @@ def test_a_conversation_beside_a_project_saved_without_one_is_not_read(tmp_path)
     assert json.loads(got["project.json"])["bpm"] == 129
     assert "conversation.json" not in got
     assert (folder / "conversation.json").read_bytes() == TALK, "the file itself is left where it is"
+
+
+@pytest.mark.parametrize("meta_before", [True, False])
+def test_a_failed_project_write_leaves_a_sidecar_ignored_before_still_ignored(tmp_path, monkeypatch, meta_before):
+    # #214 review round 8: the conversation flag written into tandem.json before the project is taken back when
+    # project.json cannot be written, so a stale conversation.json beside a project saved without one stays ignored.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
+    if not meta_before:
+        (folder / "tandem.json").unlink()
+    meta = (folder / "tandem.json").read_bytes() if meta_before else None
+    (folder / "conversation.json").write_bytes(TALK)
+    assert "conversation.json" not in pj.read_folder(folder)
+    write = pj._write_file
+
+    def disk_full(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", disk_full)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                            project={**PROJECT, "bpm": 130})))
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 110
+    assert "conversation.json" not in got
+    assert (folder / "conversation.json").read_bytes() == TALK
+    if meta_before:
+        assert (folder / "tandem.json").read_bytes() == meta
+    else:
+        assert not (folder / "tandem.json").exists()
+
+
+def test_a_tandem_file_with_an_unmarked_conversation_is_saved_without_it(tmp_path):
+    # #214 review round 8: conversation.json is the song's only when it names its format, in a zip as in a folder; an
+    # unmarked one (a legacy folder's own file zipped with it) is left out, never saved as the song's conversation.
+    unmarked = json.dumps({"notes": ["Unrelated folder memo"]}).encode()
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": unmarked}))
+    assert "conversation.json" not in files
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, files)
+    assert not (folder / "conversation.json").exists()

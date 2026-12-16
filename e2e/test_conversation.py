@@ -184,6 +184,37 @@ def test_a_new_song_in_a_stale_tab_sees_the_note_another_tab_cleared(studio):
     assert not problems, "\n".join(problems)
 
 
+def test_undo_back_to_a_song_another_tab_cleared_the_note_of_keeps_it_cleared(studio):
+    # #214 review round 8: tabs A and B show the song's one note; A starts a new song. B edits the song (so it is the
+    # draft again) and clears its note. A's Undo brings the song back with the stored conversation, now empty, and never
+    # writes A's remembered note back.
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Cleared in tab B")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Cleared in tab B")
+    a.click("#newsong")
+    expect(a.locator("#status")).to_contain_text("New song")
+    show_part(b, "song")
+    b.fill("#bpm", "123")
+    b.locator("#bpm").dispatch_event("change")
+    for _ in range(200):
+        if b.evaluate("async () => (await (" + IDB_GET + ")('draft'))?.bpm") == 123:
+            break
+        b.wait_for_timeout(25)
+    keep_notes(b, "")
+    for _ in range(200):
+        if b.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0:
+            break
+        b.wait_for_timeout(25)
+    show_part(a, "song")
+    a.click("#undo")
+    expect(a.locator("#chatnotes")).to_have_value("")
+    a.wait_for_timeout(300)
+    assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0
+    assert not problems, "\n".join(problems)
+
+
 def test_a_note_kept_while_a_reply_is_on_its_way_leaves_the_question_shown(studio):
     # #214 review round 6: the question stays on screen when a note kept meanwhile draws the chat again, and the reply
     # follows it.

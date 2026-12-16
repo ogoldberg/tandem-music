@@ -5,7 +5,7 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, CONVERSATION_KEY,
-  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites,
+  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { chatBody, chatTooLong, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
@@ -69,6 +69,19 @@ test("a Tandem file keeps the song's conversation, and a file without one opens 
   const none = writeBundle({ name: "Song", project, conversation: emptyConversation() });
   assert.ok(!(await unzipFiles(none)).has(CONVERSATION_FILE));
   assert.equal((await readBundle(none)).conversation, null);
+});
+
+test("a conversation.json that does not name its format is not the song's, read alone or in a Tandem file", async () => {
+  // #214 review round 8: as the folder reader (tandem_desktop/projects.py _tandem_conversation) does, an unmarked
+  // conversation.json (a legacy folder's own file zipped with it) is left out, so its notes never reach a chat request.
+  assert.equal(readConversation(JSON.stringify({ notes: ["Unrelated folder memo"] })), null);
+  const { zipFiles } = await import("../bundle.js");
+  const enc = new TextEncoder();
+  const legacy = zipFiles([
+    { name: "Legacy/project.json", data: enc.encode(JSON.stringify({ notes: [], drums: [] })) },
+    { name: "Legacy/conversation.json", data: enc.encode(JSON.stringify({ notes: ["Unrelated folder memo"] })) },
+  ]);
+  assert.equal((await readBundle(legacy)).conversation, null);
 });
 
 test("a conversation.json over its limit is refused when a Tandem file is opened", async () => {
@@ -244,4 +257,19 @@ test("#214 review round 5: notes changed in a tab replace the stored conversatio
   const mine = { turns: [], notes: ["A note from tab B"] };
   assert.deepEqual(notesWrites("song-a", storedConversation(local, "song-b"), "song-a", local, ["A note from tab B"]), [[[CONVERSATION_KEY, storedConversation(mine, "song-a")]], mine]);
   assert.deepEqual(notesWrites("song-b", stored, "song-a", local, ["A note from tab B"]), [[], mine]);
+});
+
+test("a song brought back by Undo takes its stored conversation, even an empty one, and writes its own only when none is stored", () => {
+  // #214 review round 8: another tab cleared the song's one note while this tab was on another song; Undo here must not
+  // write the note back.
+  const local = { turns: [], notes: ["Cleared in the other tab"] };
+  const [writes, c] = restoreWrites("s1", storedConversation(emptyConversation(), "s1"), "s1", local);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(c, emptyConversation());
+  const kept = { turns: [], notes: ["Changed in the other tab"] };
+  assert.deepEqual(restoreWrites("s1", storedConversation(kept, "s1"), "s1", local), [[], kept]);
+  // Another song's stored conversation: the tab's own is the song's, written while the song is the draft's.
+  assert.deepEqual(restoreWrites("s1", storedConversation(kept, "s2"), "s1", local), [[[CONVERSATION_KEY, storedConversation(local, "s1")]], local]);
+  assert.deepEqual(restoreWrites("s2", storedConversation(kept, "s2"), "s1", local), [[], local]);
+  assert.deepEqual(restoreWrites("s1", undefined, "s1", local), [[[CONVERSATION_KEY, storedConversation(local, "s1")]], local]);
 });
