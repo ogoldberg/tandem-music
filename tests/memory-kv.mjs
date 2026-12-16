@@ -20,6 +20,14 @@ export function memoryKV(initial = {}) {
       kv.writes++;
       return result;
     },
+    async getMany(keys) { return keys.map(k => clone(data.get(k))); },
+    async updateMany(keys, fn) {
+      const [entries, result] = fn(keys.map(k => clone(data.get(k))));
+      kv.check();
+      for (const [k, v] of entries) data.set(k, clone(v));
+      kv.writes++;
+      return result;
+    },
     async setMany(entries) { kv.check(); for (const [k, v] of entries) data.set(k, clone(v)); kv.writes++; },
     check() { if (kv.failWrites) throw storageError(kv.failWrites); },
   };

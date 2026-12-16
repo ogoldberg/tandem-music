@@ -7,6 +7,11 @@ export const DB_VERSION = 1;
 export const KV_STORE = "kv";
 export const DRAFT_KEY = "draft";
 export const VERSIONS_KEY = "versions";
+// JAM.1 (#214 review round 1): the draft's song, an id written beside the draft with every draft write; the conversation
+// is stored with it (conversation.js). Round 2: the draft and its song id are written together, and a draft brought in
+// from an older Tandem is another song, with an id of its own.
+export const DRAFT_SONG_KEY = "draft-song";
+export const newSongId = () => globalThis.crypto.randomUUID();
 // Where versions before STORE.2a kept the draft and versions.
 export const LEGACY_DRAFT_KEY = "tandem-draft";
 export const LEGACY_VERSIONS_KEY = "tandem-versions";
@@ -64,6 +69,36 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
     get(key) {
       return run("readonly", s => { const out = {}; s.get(key).onsuccess = e => { out.value = e.target.result; }; return out; });
     },
+    // Several keys read in one transaction, so no other tab's write lands between them (#214 review round 2).
+    getMany(keys) {
+      return run("readonly", s => {
+        const out = { value: keys.map(() => undefined) };
+        keys.forEach((key, i) => { s.get(key).onsuccess = e => { out.value[i] = e.target.result; }; });
+        return out;
+      });
+    },
+    // Read some keys and write what fn makes of them in a single transaction (#214 review round 2): fn gets the values
+    // (undefined for none) and returns [entries to put, result]; when it throws, nothing is written.
+    updateMany(keys, fn) {
+      const tx = db.transaction(KV_STORE, "readwrite");
+      const store = tx.objectStore(KV_STORE);
+      const values = keys.map(() => undefined);
+      let result, failure, left = keys.length;
+      const apply = () => {
+        try {
+          const [entries, out] = fn(values);
+          result = out;
+          for (const [k, v] of entries) store.put(v, k);
+        } catch (err) {
+          failure = err;
+          // The transaction may be over already (aborted by the storage itself mid-write): then there is nothing to undo.
+          try { tx.abort(); } catch { /* already finished */ }
+        }
+      };
+      if (!left) apply();
+      keys.forEach((key, i) => { store.get(key).onsuccess = e => { values[i] = e.target.result; if (--left === 0) apply(); }; });
+      return finished(tx).then(() => result, err => { throw failure ?? storageError(err); });
+    },
     set(key, value) {
       return run("readwrite", s => { s.put(value, key); return {}; });
     },
@@ -81,7 +116,8 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
           store.put(next, key);
         } catch (err) {
           failure = err;
-          tx.abort();
+          // The transaction may be over already (aborted by the storage itself mid-write): then there is nothing to undo.
+          try { tx.abort(); } catch { /* already finished */ }
         }
       };
       return finished(tx).then(() => result, err => { throw failure ?? storageError(err); });
@@ -114,7 +150,7 @@ export async function migrateLegacy(kv, local) {
     let draft;
     try { draft = JSON.parse(rawDraft); } catch { draft = undefined; }
     if (draft && typeof draft === "object" && Array.isArray(draft.notes) && Array.isArray(draft.drums)) {
-      writes.push([DRAFT_KEY, draft]);
+      writes.push([DRAFT_KEY, draft], [DRAFT_SONG_KEY, newSongId()]);
       report.draft = true;
     }
     // A draft the app could never open is dropped, as the old start-up code ignored it.

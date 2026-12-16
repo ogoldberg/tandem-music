@@ -5,7 +5,9 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, DRAFT_SONG_KEY, CONVERSATION_KEY,
+  conversationWrites, draftWrites,
 } from "../conversation.js";
+import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { chatBody, chatTooLong, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
 import { writeBundle, readBundle, unzipFiles, encodeWav } from "../bundle.js";
 import { MAX_LYRICS } from "../lyrics.js";
@@ -141,6 +143,12 @@ test("a Tandem file with the longest conversation opens again: conversation.json
     const kept = cleanConversation({ turns }).turns;
     assert.ok(back.turns.length > 0 && back.turns.length < kept.length);
     assert.deepEqual(back.turns, kept.slice(-back.turns.length));
+    // #214 review round 2: the newest turns that fit, not fewer: one more turn would be past what the reader takes.
+    const oneMore = JSON.stringify({ format: "tandem-conversation", version: 1, turns: kept.slice(-(back.turns.length + 1)), notes: back.notes }, null, 2);
+    assert.equal(JSON.parse(oneMore).turns.length, back.turns.length + 1);
+    assert.ok(bytes(oneMore) > MAX_CONVERSATION_BYTES, `${back.turns.length + 1} turns are ${bytes(oneMore)} bytes`);
+    // And the file is exactly what the writer gives for those turns, so the count above is the writer's own text.
+    assert.equal(new TextDecoder().decode(file), conversationJson({ turns: back.turns, notes: back.notes }));
   }
   // A conversation that fits is written whole.
   const small = { turns: [{ role: "user", content: "hi" }], notes: [] };
@@ -158,4 +166,18 @@ test("a stored conversation is read back only for the song it was stored with", 
   assert.deepEqual(conversationOf({ ...c, song: "" }, ""), emptyConversation());
   assert.deepEqual(conversationOf(null, "song-a"), emptyConversation());
   assert.notEqual(DRAFT_SONG_KEY, CONVERSATION_KEY);
+});
+
+test("the conversation is kept only while its song is the draft; the draft brings its song's conversation (#214 review round 2)", () => {
+  const c = { turns: [], notes: ["Only in song A"] };
+  assert.equal(DRAFT_SONG_KEY, STORED_SONG_KEY);
+  // A tab on song A keeps its conversation while A is the draft, and writes nothing once another tab's song B is.
+  assert.deepEqual(conversationWrites("song-a", "song-a", c), [[CONVERSATION_KEY, storedConversation(c, "song-a")]]);
+  assert.deepEqual(conversationWrites("song-b", "song-a", c), []);
+  assert.deepEqual(conversationWrites(undefined, "song-a", c), []);
+  // Writing the draft writes its song id with it; when the draft was another song's, this song's conversation comes too.
+  const project = { bpm: 90, notes: [], drums: [] };
+  assert.deepEqual(draftWrites("song-a", "song-a", project, c), [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"]]);
+  assert.deepEqual(draftWrites("song-b", "song-a", project, c),
+    [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"], [CONVERSATION_KEY, storedConversation(c, "song-a")]]);
 });

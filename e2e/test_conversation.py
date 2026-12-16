@@ -180,3 +180,54 @@ def test_a_second_tab_on_another_song_never_attaches_its_notes_to_this_draft(stu
     show_part(b, "song")
     shows_none(b)
     assert not problems, "\n".join(problems)
+
+
+def test_a_second_tab_on_the_song_before_never_replaces_this_drafts_conversation(studio):
+    # #214 review round 2: tab B starts a new song and keeps a note; tab A, still on the song before, then changes its
+    # notes. B's song is the draft, so its conversation is the one kept: B's reload shows B's note.
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Only in song A")
+    b = a.context.new_page()
+    problems = []
+    b.on("pageerror", lambda exc: problems.append(f"pageerror: {exc}"))
+    b.on("console", lambda msg: problems.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+    b.goto(a.url)
+    b.wait_for_function("document.getElementById('notecount').textContent !== ''")
+    b.click("#newsong")
+    expect(b.locator("#status")).to_contain_text("New song")
+    show_part(b, "song")
+    keep_notes(b, "Only in song B")
+    keep_notes(a, "Only in song A, changed")
+    b.reload()
+    b.wait_for_function("document.getElementById('notecount').textContent !== ''")
+    show_part(b, "song")
+    expect(b.locator("#chatnotes")).to_have_value("Only in song B")
+    # Once A's song is written as the draft, its conversation comes with it.
+    a.fill("#bpm", "90")
+    a.dispatch_event("#bpm", "change")
+    for _ in range(200):
+        if a.evaluate("async () => (await (" + IDB_GET + ")('draft')).bpm") == 90:
+            break
+        a.wait_for_timeout(25)
+    b.reload()
+    b.wait_for_function("document.getElementById('notecount').textContent !== ''")
+    show_part(b, "song")
+    expect(b.locator("#chatnotes")).to_have_value("Only in song A, changed")
+    assert not problems, "\n".join(problems)
+
+
+def test_a_draft_brought_in_from_an_older_tandem_starts_with_no_conversation(studio):
+    # #214 review round 2: an older Tandem's draft (in localStorage) replaces the stored draft at start-up; it is another
+    # song, so the notes kept with the draft before are not attached to it.
+    page = studio
+    show_part(page, "song")
+    keep_notes(page, "Only in the demo")
+    legacy = {"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
+              "notes": [{"m": 72, "t": 0, "d": 0.5}], "drums": []}
+    page.evaluate("draft => localStorage.setItem('tandem-draft', JSON.stringify(draft))", legacy)
+    page.reload()
+    page.wait_for_function("document.getElementById('notecount').textContent !== ''")
+    show_part(page, "song")
+    shows_none(page)
+    assert page.evaluate("async () => (await (" + IDB_GET + ")('draft')).notes") == legacy["notes"]

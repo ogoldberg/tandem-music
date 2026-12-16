@@ -1,3 +1,5 @@
+import { DRAFT_KEY, DRAFT_SONG_KEY } from "./storage.js";
+
 // JAM.1: the conversation belongs to the song. The chat's turns and the session notes are kept with the
 // song (on the device beside the draft, with each version, conversation.json in the Tandem file and the
 // project folder), never in the project, so the project schema and /api/chat's ChatProject do not change.
@@ -18,7 +20,7 @@ export const CONVERSATION_KEY = "draft-conversation";
 // #214 review round 1: the draft's song, an id written beside the draft with every draft write. The conversation is
 // stored with the id of the song it belongs to and read back only for that song, so a second tab still on another song
 // never attaches its conversation to this draft (or this conversation to its draft).
-export const DRAFT_SONG_KEY = "draft-song";
+export { DRAFT_SONG_KEY };
 // The largest conversation.json read back (tandem_desktop/projects.py MAX_CONVERSATION).
 export const MAX_CONVERSATION_BYTES = 1024 * 1024;
 
@@ -61,6 +63,20 @@ export const storedConversation = (c, song) => ({ song, ...cleanConversation(c) 
 export function conversationOf(stored, song) {
   const ours = !!stored && typeof stored === "object" && typeof song === "string" && song !== "" && stored.song === song;
   return ours ? cleanConversation(stored) : emptyConversation();
+}
+
+// #214 review round 2: the writes that keep a tab's conversation, given the draft's song id read in the same
+// transaction: only while its song is the draft, so a tab on another song never replaces the draft's conversation.
+export function conversationWrites(draftSong, song, c) {
+  return draftSong === song ? [[CONVERSATION_KEY, storedConversation(c, song)]] : [];
+}
+
+// #214 review round 2: the writes that keep the draft, in one transaction: the project and its song id, and the song's
+// conversation when the draft was another song's (the tab's song takes the draft, and its conversation comes with it).
+export function draftWrites(draftSong, song, project, c) {
+  const writes = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, song]];
+  if (draftSong !== song) writes.push([CONVERSATION_KEY, storedConversation(c, song)]);
+  return writes;
 }
 
 export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);

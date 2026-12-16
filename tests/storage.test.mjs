@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BLOCKED_ERROR,
   migrateLegacy, persistence, storageError, openKV, PERSISTENCE_TEXT, CAPTURE_PERSISTENCE_TEXT,
-  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY,
+  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY,
 } from "../storage.js";
 import { memoryKV, memoryStorage } from "./memory-kv.mjs";
 
@@ -182,3 +182,60 @@ test("a write whose transaction is aborted rejects with the request's error, not
   const kv = await openKV(abortingFactory());
   await assert.rejects(kv.set(DRAFT_KEY, draft), e => e?.name === "AbortError" && /aborted/.test(e.message));
 });
+
+test("a legacy draft brought in is another song: it gets a song id of its own, in the same write (#214 review round 2)", async () => {
+  const kv = memoryKV({ [DRAFT_KEY]: { ...draft, bpm: 90 }, [DRAFT_SONG_KEY]: "song-before" });
+  const writes = kv.writes;
+  await migrateLegacy(kv, memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) }));
+  const id = kv.data.get(DRAFT_SONG_KEY);
+  assert.equal(typeof id, "string");
+  assert.ok(id && id !== "song-before");
+  assert.equal(kv.writes, writes + 1, "the draft and its song id are written together");
+  // Nothing brought in leaves the song id alone.
+  await migrateLegacy(kv, memoryStorage());
+  assert.equal(kv.data.get(DRAFT_SONG_KEY), id);
+});
+
+test("getMany reads and updateMany changes several keys in one transaction (#214 review round 2)", async () => {
+  const kv = await openKV(fakeIndexedDB());
+  await kv.setMany([["a", 1], ["b", 2]]);
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 2, undefined]);
+  const out = await kv.updateMany(["a", "c"], ([a, c]) => [[["c", a + 10], ["b", 3]], "done"]);
+  assert.equal(out, "done");
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11]);
+  await assert.rejects(kv.updateMany(["a"], () => { throw Error("no"); }), /no/);
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11], "nothing is written when fn throws");
+});
+
+// A small working IndexedDB: one store, transactions that apply their puts on completion, all or nothing (an aborted
+// transaction writes none of them). Requests succeed in order on later turns, as in a browser.
+function fakeIndexedDB() {
+  const data = new Map();
+  const db = {
+    objectStoreNames: { contains: () => true },
+    transaction() {
+      const tx = { error: null }, puts = [];
+      let pending = 0, aborted = false;
+      const settle = () => setTimeout(() => {
+        if (pending || aborted) return;
+        for (const [k, v] of puts) data.set(k, structuredClone(v));
+        tx.oncomplete?.();
+      }, 0);
+      const request = result => {
+        const req = {};
+        pending++;
+        setTimeout(() => { pending--; if (!aborted) req.onsuccess?.({ target: { result } }); settle(); }, 0);
+        return req;
+      };
+      tx.objectStore = () => ({
+        get: key => request(structuredClone(puts.findLast(([k]) => k === key)?.[1] ?? data.get(key))),
+        put(value, key) { puts.push([key, value]); return request(key); },
+      });
+      tx.abort = () => { aborted = true; setTimeout(() => tx.onabort?.({ target: tx }), 0); };
+      settle();
+      return tx;
+    },
+    close() {},
+  };
+  return { open() { const req = { result: db }; setTimeout(() => req.onsuccess?.({ target: req }), 0); return req; } };
+}

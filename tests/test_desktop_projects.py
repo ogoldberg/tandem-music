@@ -1531,14 +1531,33 @@ def test_the_conversation_is_a_file_of_the_folder_and_goes_when_the_song_has_non
     (b" " * (pj.MAX_CONVERSATION + 1), "conversation.json is too large."),
 ])
 def test_a_conversation_that_is_not_tandems_is_refused(tmp_path, data, message):
+    # In a Tandem file it is refused; in a folder (#214 review round 2) it is the person's own file, which opening leaves
+    # out of the song and where it is.
     with pytest.raises(pj.ProjectError, match=message):
         pj.files_from_bundle(bundle({"conversation.json": data}))
     folder = tmp_path / "Song"
     folder.mkdir()
     (folder / "project.json").write_text(json.dumps(PROJECT))
     (folder / "conversation.json").write_bytes(data)
-    with pytest.raises(pj.ProjectError, match=message):
-        pj.read_folder(folder)
+    assert "conversation.json" not in pj.read_folder(folder)
+    assert (folder / "conversation.json").read_bytes() == data
+
+
+@pytest.mark.parametrize("data", [
+    b'{"notes": ["unrelated personal note"]}',
+    json.dumps({"format": "tandem-conversation", "turns": [], "notes": ["x" * 100]}).encode().ljust(pj.MAX_CONVERSATION + 1),
+])
+def test_a_folder_conversation_json_without_tandems_mark_is_never_read_as_the_songs(tmp_path, data):
+    # #214 review round 2: the save path treats a conversation.json with no Tandem format tag (or past what Tandem
+    # writes) as the person's own; opening the folder follows the same rule, so it never becomes the song's memory.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    (folder / "project.json").write_text(json.dumps(PROJECT))
+    (folder / "conversation.json").write_bytes(data)
+    files = pj.read_folder(folder)
+    assert "conversation.json" not in files
+    assert "conversation.json" not in zip_names(pj.bundle_from_files(files))
+    assert (folder / "conversation.json").read_bytes() == data
 
 
 @pytest.mark.parametrize("talk", [None, TALK])
@@ -1569,3 +1588,82 @@ def test_tandems_own_conversation_json_is_replaced(tmp_path):
     newer = TALK.replace(b"Kept.", b"Kept it.")
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": newer})))
     assert (folder / "conversation.json").read_bytes() == newer
+
+
+def _file_put_there_while_staging(monkeypatch, folder, mine):
+    """Writes `mine` at conversation.json just as the save stages its own conversation.json: after every check."""
+    stage = pj._stage_file
+
+    def staging(where, name, data):
+        if name == "conversation.json":
+            (folder / "conversation.json").write_bytes(mine)
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", staging)
+
+
+def test_a_conversation_json_put_there_during_a_save_is_never_replaced(tmp_path, monkeypatch):
+    # #214 review round 2: the ownership check runs before the save; a personal file that appears after it, before
+    # Tandem's is moved into place, stays as it is and the save stops.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    mine = b"personal"
+    _file_put_there_while_staging(monkeypatch, folder, mine)
+    with pytest.raises(pj.ProjectError, match="conversation.json in Song was changed by another app while Tandem saved it"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert (folder / "conversation.json").read_bytes() == mine
+
+
+def test_tandems_conversation_json_changed_during_a_save_is_kept(tmp_path, monkeypatch):
+    # #214 review round 2: Tandem's own conversation.json, replaced by the person's file after the check, is never
+    # replaced either.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    mine = b'{"my_notes": "personal"}'
+    _file_put_there_while_staging(monkeypatch, folder, mine)
+    newer = TALK.replace(b"Kept.", b"Kept it.")
+    with pytest.raises(pj.ProjectError, match="conversation.json in Song was changed by another app while Tandem saved it"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": newer})))
+    kept = [p.read_bytes() for p in folder.iterdir() if p.name == "conversation.json" or p.name.startswith("conversation-kept-")]
+    assert mine in kept
+
+
+def test_a_conversation_json_changed_before_its_removal_is_kept(tmp_path, monkeypatch):
+    # #214 review round 2: a save without a conversation removes Tandem's own conversation.json only while it is still
+    # the file checked; the person's file put there in between stays.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    mine = b'{"my_notes": "personal"}'
+    write, digest, written = pj._write_file, pj._conversation_digest, []
+
+    def writing(where, name, data):
+        write(where, name, data)
+        written.append(name)
+
+    def checked(where):
+        # The last check, once the project is written: the file changes right after it says Tandem's.
+        found = digest(where)
+        if found and "tandem.json" in written:
+            (folder / "conversation.json").write_bytes(mine)
+        return found
+
+    monkeypatch.setattr(pj, "_write_file", writing)
+    monkeypatch.setattr(pj, "_conversation_digest", checked)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    kept = [p.read_bytes() for p in folder.iterdir() if p.name == "conversation.json" or p.name.startswith("conversation-kept-")]
+    assert mine in kept
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
+
+
+def test_saving_a_changed_conversation_leaves_no_hidden_copies(tmp_path):
+    # Tandem's own old conversation.json, retired as it is replaced, does not pile up in the folder.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    for i in range(3):
+        talk = TALK.replace(b"Kept.", f"Kept {i}.".encode())
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": talk})))
+        assert (folder / "conversation.json").read_bytes() == talk
+    assert sorted(p.name for p in folder.iterdir()) == ["conversation.json", "original.wav", "project.json", "tandem.json"]
