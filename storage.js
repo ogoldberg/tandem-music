@@ -99,7 +99,7 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
       });
     },
     // Read some keys and write what fn makes of them in a single transaction (#214 review round 2): fn gets the values
-    // (undefined for none) and returns [entries to put, result]; when it throws, nothing is written.
+    // (undefined for none) and returns [entries to put (undefined removes the key), result]; when it throws, nothing is written.
     updateMany(keys, fn) {
       const tx = db.transaction(KV_STORE, "readwrite");
       const store = tx.objectStore(KV_STORE);
@@ -109,7 +109,8 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
         try {
           const [entries, out] = fn(values);
           result = out;
-          for (const [k, v] of entries) store.put(v, k);
+          // #214 review round 9: an entry of undefined removes the key.
+          for (const [k, v] of entries) { if (v === undefined) store.delete(k); else store.put(v, k); }
         } catch (err) {
           failure = err;
           // The transaction may be over already (aborted by the storage itself mid-write): then there is nothing to undo.

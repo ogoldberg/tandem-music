@@ -207,6 +207,9 @@ test("getMany reads and updateMany changes several keys in one transaction (#214
   assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11]);
   await assert.rejects(kv.updateMany(["a"], () => { throw Error("no"); }), /no/);
   assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11], "nothing is written when fn throws");
+  // #214 review round 9: an entry of undefined removes its key.
+  await kv.updateMany(["a"], () => [[["a", undefined], ["b", 4]], null]);
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [undefined, 4, 11]);
 });
 
 test("updateMany is one transaction: updates made at once each see the one before (#214 review round 6)", async () => {
@@ -221,6 +224,7 @@ test("updateMany is one transaction: updates made at once each see the one befor
 // transaction writes none of them). Requests succeed in order on later turns, as in a browser. Transactions run one at
 // a time, each starting once the one before it has completed or aborted (#214 review round 6): a browser never lets two
 // read-write transactions on one store overlap, so a read-modify-write split over two transactions can lose an update.
+const GONE = Symbol("deleted");
 function fakeIndexedDB() {
   const data = new Map();
   const queue = [];
@@ -235,7 +239,7 @@ function fakeIndexedDB() {
       const finish = () => { if (!done) { done = true; next(); } };
       const settle = () => setTimeout(() => {
         if (pending || aborted || done) return;
-        for (const [k, v] of puts) data.set(k, structuredClone(v));
+        for (const [k, v] of puts) { if (v === GONE) data.delete(k); else data.set(k, structuredClone(v)); }
         finish();
         tx.oncomplete?.();
       }, 0);
@@ -250,8 +254,9 @@ function fakeIndexedDB() {
         return req;
       };
       tx.objectStore = () => ({
-        get: key => request(() => structuredClone(puts.findLast(([k]) => k === key)?.[1] ?? data.get(key))),
+        get: key => request(() => { const p = puts.findLast(([k]) => k === key); return p ? (p[1] === GONE ? undefined : structuredClone(p[1])) : structuredClone(data.get(key)); }),
         put(value, key) { puts.push([key, value]); return request(() => key); },
+        delete(key) { puts.push([key, GONE]); return request(() => undefined); },
       });
       tx.abort = () => {
         aborted = true;

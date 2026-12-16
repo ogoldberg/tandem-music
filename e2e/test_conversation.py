@@ -18,6 +18,8 @@ NOTES = "The chorus stays on strings\nNo busy hi-hats\nThe lift is bars 9 to 12"
 # Start-up is over: the page leaves body inert until the draft and its conversation are read, and a test that typed before
 # then would race them (fill and change events reach an inert page).
 STARTED = "document.getElementById('notecount').textContent !== '' && !document.body.inert"
+# #214 review round 9: the draft song's conversation, as stored under that song's own key (conversation.js conversationKey).
+DRAFT_TALK = "(async () => { const get = (" + IDB_GET + "); return get('conversation:' + await get('draft-song')); })()"
 
 
 @pytest.fixture
@@ -67,7 +69,7 @@ def test_the_chat_and_its_notes_stay_with_the_song(studio, tmp_path):
     page.locator("#chatnotes").dispatch_event("change")
     expect(page.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
     expect(page.locator("#chatnotes")).to_have_value(NOTES)
-    assert page.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).notes") == NOTES.split("\n")
+    assert page.evaluate("async () => (await " + DRAFT_TALK + ").notes") == NOTES.split("\n")
 
     # A reload brings the conversation back with the song (the welcome is for a song with no turns).
     page.reload()
@@ -149,7 +151,7 @@ def test_a_new_song_in_a_stale_tab_can_bring_back_the_note_another_tab_kept(stud
     show_part(a, "song")
     keep_notes(a, "Only kept in tab A")
     for _ in range(200):
-        if a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 1:
+        if a.evaluate("async () => (await " + DRAFT_TALK + ")?.notes?.length") == 1:
             break
         a.wait_for_timeout(25)
     b.click("#newsong")
@@ -172,7 +174,7 @@ def test_a_new_song_in_a_stale_tab_sees_the_note_another_tab_cleared(studio):
     expect(b.locator("#chatnotes")).to_have_value("Cleared in tab A")
     keep_notes(a, "")
     for _ in range(200):
-        if a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0:
+        if a.evaluate("async () => (await " + DRAFT_TALK + ")?.notes?.length") == 0:
             break
         a.wait_for_timeout(25)
     b.click("#newsong")
@@ -180,7 +182,7 @@ def test_a_new_song_in_a_stale_tab_sees_the_note_another_tab_cleared(studio):
     shows_none(b)
     expect(b.locator("#undo")).to_be_disabled()
     b.wait_for_timeout(300)
-    assert b.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0
+    assert b.evaluate("async () => (await " + DRAFT_TALK + ")?.notes?.length") == 0
     assert not problems, "\n".join(problems)
 
 
@@ -204,14 +206,55 @@ def test_undo_back_to_a_song_another_tab_cleared_the_note_of_keeps_it_cleared(st
         b.wait_for_timeout(25)
     keep_notes(b, "")
     for _ in range(200):
-        if b.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0:
+        if b.evaluate("async () => (await " + DRAFT_TALK + ")?.notes?.length") == 0:
             break
         b.wait_for_timeout(25)
     show_part(a, "song")
     a.click("#undo")
     expect(a.locator("#chatnotes")).to_have_value("")
     a.wait_for_timeout(300)
-    assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ")?.notes?.length") == 0
+    assert not problems, "\n".join(problems)
+
+
+def test_undo_back_to_a_song_keeps_the_note_cleared_after_the_other_tab_moved_on_too(studio):
+    # #214 review round 9: as round 8's, but B then starts a new song of its own, so the draft is neither tab's first song
+    # when A's Undo brings it back: the song's conversation as B left it (cleared) is the one A takes and keeps.
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Cleared in tab B")
+    song = a.evaluate("async () => await (" + IDB_GET + ")('draft-song')")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Cleared in tab B")
+    a.click("#newsong")
+    expect(a.locator("#status")).to_contain_text("New song")
+    b.fill("#bpm", "123")
+    b.locator("#bpm").dispatch_event("change")
+    for _ in range(200):
+        if b.evaluate("async () => (await (" + IDB_GET + ")('draft'))?.bpm") == 123:
+            break
+        b.wait_for_timeout(25)
+    keep_notes(b, "")
+    for _ in range(200):
+        if b.evaluate("async () => (await (" + IDB_GET + ")('conversation:" + song + "'))?.notes?.length") == 0:
+            break
+        b.wait_for_timeout(25)
+    b.click("#newsong")
+    expect(b.locator("#status")).to_contain_text("New song")
+    for _ in range(200):
+        if b.evaluate("async () => await (" + IDB_GET + ")('draft-song')") not in (song, None):
+            break
+        b.wait_for_timeout(25)
+    show_part(a, "song")
+    a.click("#undo")
+    expect(a.locator("#chatnotes")).to_have_value("")
+    for _ in range(200):
+        if a.evaluate("async () => await (" + IDB_GET + ")('draft-song')") == song:
+            break
+        a.wait_for_timeout(25)
+    a.wait_for_timeout(300)
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ")?.notes") == []
+    expect(a.locator("#chatnotes")).to_have_value("")
     assert not problems, "\n".join(problems)
 
 
@@ -297,7 +340,7 @@ def test_a_reply_leaves_notes_being_typed_alone(studio):
     expect(page.locator("#chatnotes")).to_have_value("Keep my edit")
     page.locator("#chatnotes").dispatch_event("change")
     expect(page.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
-    assert page.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).notes") == ["Keep my edit"]
+    assert page.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["Keep my edit"]
 
 
 def test_a_second_tab_on_another_song_never_attaches_its_notes_to_this_draft(studio):
@@ -469,7 +512,7 @@ def test_notes_changed_in_a_stale_tab_keep_the_turns_another_tab_kept(studio):
     expect(b.locator("#chatnotes")).to_have_value("The old note")
     ask(a, server, json.dumps({"reply": "Darker.", "actions": []}), "darker")
     for _ in range(200):
-        if len(a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).turns")) == 2:
+        if len(a.evaluate("async () => (await " + DRAFT_TALK + ").turns")) == 2:
             break
         a.wait_for_timeout(25)
     keep_notes(b, "A note from tab B")
@@ -508,7 +551,7 @@ def test_a_late_reply_in_one_tab_keeps_a_note_another_tab_changed_meanwhile(stud
     route.fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Darker.", "actions": [], "notes": ["Model using the old note"]}), req))
     expect(a.locator("#chat .bubble")).to_have_text([WELCOME, "darker", "Darker."])
     expect(a.locator("#chatnotes")).to_have_value("Keep my newer edit")
-    stored = a.evaluate("async () => await (" + IDB_GET + ")('draft-conversation')")
+    stored = a.evaluate("async () => await " + DRAFT_TALK)
     assert stored["notes"] == ["Keep my newer edit"]
     assert stored["turns"] == [{"role": "user", "content": "darker"}, {"role": "assistant", "content": "Darker."}]
     b.reload()
@@ -528,7 +571,7 @@ def test_a_reply_brings_its_notes_when_they_are_still_those_sent(studio):
     ask(page, server, json.dumps({"reply": "Darker.", "actions": [], "notes": ["The old note", "Darker now"]}), "darker")
     expect(page.locator("#chatnotes")).to_have_value("The old note\nDarker now")
     for _ in range(200):
-        if page.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).notes") == ["The old note", "Darker now"]:
+        if page.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["The old note", "Darker now"]:
             break
         page.wait_for_timeout(25)
-    assert page.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).notes") == ["The old note", "Darker now"]
+    assert page.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["The old note", "Darker now"]

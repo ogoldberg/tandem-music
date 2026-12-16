@@ -1883,6 +1883,74 @@ def test_a_failed_project_write_leaves_a_sidecar_ignored_before_still_ignored(tm
         assert not (folder / "tandem.json").exists()
 
 
+@pytest.mark.parametrize("meta_before", [True, False])
+@pytest.mark.parametrize("full_from", ["conversation.json", "project.json"])
+def test_a_full_disk_from_the_conversation_or_the_project_leaves_an_ignored_sidecar_ignored(tmp_path, monkeypatch,
+                                                                                           full_from, meta_before):
+    # #214 review round 9: the disk fills up while conversation.json is staged, or while project.json is, and stays
+    # full: putting tandem.json back must write no new file data, so the stale sidecar the folder ignored stays ignored.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
+    if not meta_before:
+        (folder / "tandem.json").unlink()
+    meta = (folder / "tandem.json").read_bytes() if meta_before else None
+    (folder / "conversation.json").write_bytes(TALK)
+    assert "conversation.json" not in pj.read_folder(folder)
+    stage, full = pj._stage_file, []
+
+    def disk_full(where, name, data):
+        if name == full_from or full:
+            full.append(name)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", disk_full)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                            project={**PROJECT, "bpm": 130})))
+    assert error.value.errno == errno.ENOSPC
+    assert full, "the disk never filled up"
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 110
+    assert "conversation.json" not in got
+    assert (folder / "conversation.json").read_bytes() == TALK
+    if meta_before:
+        assert (folder / "tandem.json").read_bytes() == meta
+    else:
+        assert not (folder / "tandem.json").exists()
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".tandem.json")], "nothing held is left behind"
+    # The next save, with room, flags its conversation and reads it back.
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                        project={**PROJECT, "bpm": 130})))
+    assert pj.read_folder(folder)["conversation.json"] == NEWER_TALK
+
+
+def test_a_tandem_json_link_is_put_back_as_a_link_after_a_failed_save(tmp_path, monkeypatch):
+    # #214 review round 9: a tandem.json that is a link is held as it is (moved aside), and put back as the same link.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
+    (tmp_path / "elsewhere.json").write_bytes((folder / "tandem.json").read_bytes())
+    (folder / "tandem.json").unlink()
+    (folder / "tandem.json").symlink_to(tmp_path / "elsewhere.json")
+    stage = pj._stage_file
+
+    def disk_full(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", disk_full)
+    with pytest.raises(OSError):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                            project={**PROJECT, "bpm": 130})))
+    assert (folder / "tandem.json").is_symlink()
+    assert os.readlink(folder / "tandem.json") == str(tmp_path / "elsewhere.json")
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".tandem.json")]
+
+
 def test_a_tandem_file_with_an_unmarked_conversation_is_saved_without_it(tmp_path):
     # #214 review round 8: conversation.json is the song's only when it names its format, in a zip as in a folder; an
     # unmarked one (a legacy folder's own file zipped with it) is left out, never saved as the song's conversation.

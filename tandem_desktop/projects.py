@@ -754,7 +754,7 @@ def write_folder(folder, files):
     written = None
     talk_change = None
     flagged = False
-    old_meta = None
+    held_meta = None
     for name in order:
         if name == FILES["meta"]:
             # #198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings,
@@ -774,26 +774,35 @@ def write_folder(folder, files):
                 _swap_made(folder, current, None)
             _write_file(folder, name, _meta(files, folder.name, written, talk=talk is not None))
         elif name == CONVERSATION:
-            if talk is not None and not _saved_conversation(folder):
-                # #214 review round 7: the flag that makes conversation.json the song's is in tandem.json before the
-                # project and its conversation are committed, so a failed tandem.json write after them (a full disk)
-                # never leaves the new project whose conversation is not read back. Only set here, never cleared: a
-                # flag with no conversation.json beside it reads as none. The made.txt hash recorded stays as it is.
-                # #214 review round 8: the tandem.json it replaces is kept, and put back when project.json is not written,
-                # so a conversation.json the folder ignored before (its project saved without one) stays ignored.
-                old_meta = _old_meta(folder)
-                _write_file(folder, FILES["meta"], _meta(files, folder.name, _made_digest(folder), talk=True))
-                flagged = True
-            talk_change = _put_conversation(folder, talk)
+            try:
+                if talk is not None and not _saved_conversation(folder):
+                    # #214 review round 7: the flag that makes conversation.json the song's is in tandem.json before the
+                    # project and its conversation are committed, so a failed tandem.json write after them (a full disk)
+                    # never leaves the new project whose conversation is not read back. Only set here, never cleared: a
+                    # flag with no conversation.json beside it reads as none. The made.txt hash recorded stays as it is.
+                    # #214 review round 8: the tandem.json it replaces is kept, and put back when the conversation or
+                    # project.json is not written, so a conversation.json the folder ignored before stays ignored.
+                    # Round 9: kept as a second link to the file itself (`_hold_meta`), so putting it back is a rename
+                    # that writes no file data, and a full disk cannot stop it.
+                    held_meta = _hold_meta(folder)
+                    flagged = True
+                    _write_file(folder, FILES["meta"], _meta(files, folder.name, _made_digest(folder), talk=True))
+                talk_change = _put_conversation(folder, talk)
+            except BaseException:
+                if flagged:
+                    _undo_meta(folder, held_meta)
+                raise
         elif name == FILES["project"]:
             try:
                 _write_file(folder, name, files[name])
             except BaseException:
                 _undo_conversation(folder, talk_change)
                 if flagged:
-                    _undo_meta(folder, old_meta, files)
+                    _undo_meta(folder, held_meta)
                 raise
             _commit_conversation(folder, talk_change)
+            if flagged:
+                _release_meta(held_meta)
         else:
             _write_file(folder, name, files[name])
     for name in RECORDINGS:
@@ -830,29 +839,46 @@ def _read_plain(path, folder_name, limit):
     return data
 
 
-def _old_meta(folder):
-    """#214 review round 8: the folder's tandem.json as it is before a save flags its conversation: its bytes, None when
-    there is none, or False when something there could not be read as a plain file."""
+def _hold_meta(folder):
+    """#214 review round 9: the folder's tandem.json as it is before a save flags its conversation, held without writing
+    a byte: None when there is none, else a hidden second link to the file itself (`.tandem.json.<hex>.held`), which the
+    save's own tandem.json replaces under the name only. A tandem.json that is not a plain file (a link) is moved aside
+    as it is. Fails (and the save stops, before the flag) when it cannot be held."""
     path = folder / FILES["meta"]
     if not path.exists() and not path.is_symlink():
         return None
-    try:
-        return _read_plain(path, folder.name, MAX_MADE)
-    except ProjectError:
-        return False
+    if path.is_symlink() or not path.is_file():
+        return _move_new(path, _hidden(folder, "held", name=FILES["meta"]))
+    while True:
+        held = _hidden(folder, "held", name=FILES["meta"])()
+        try:
+            os.link(path, held, follow_symlinks=False)
+        except FileExistsError:
+            continue
+        return held
 
 
-def _undo_meta(folder, old, files):
-    """#214 review round 8: tandem.json put back as it was before the save flagged its conversation, after project.json
-    could not be written: its old bytes, removed when there was none, else the save's own description without the flag.
-    Best effort: the save's own error is the one raised."""
+def _undo_meta(folder, held):
+    """#214 review round 8: tandem.json put back as it was before the save flagged its conversation, after the
+    conversation or project.json could not be written. Round 9: the held link renamed back over the save's tandem.json,
+    or the save's removed when there was none: no file data is written. Best effort: the save's own error is raised."""
     try:
-        if old is None:
+        if held is None:
             (folder / FILES["meta"]).unlink(missing_ok=True)
         else:
-            _write_file(folder, FILES["meta"], old if old is not False else _meta(files, folder.name, _made_digest(folder)))
-    except (OSError, ProjectError):
+            os.replace(held, folder / FILES["meta"])
+    except OSError:
         pass
+
+
+def _release_meta(held):
+    """#214 review round 9: the project is written, so the held tandem.json link is dropped (best effort: the save is
+    done, and a hidden link left behind is never read)."""
+    if held is not None:
+        try:
+            held.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _saved_conversation(folder):

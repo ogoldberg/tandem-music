@@ -24,7 +24,7 @@ export function memoryKV(initial = {}) {
     async updateMany(keys, fn) {
       const [entries, result] = fn(keys.map(k => clone(data.get(k))));
       kv.check();
-      for (const [k, v] of entries) data.set(k, clone(v));
+      for (const [k, v] of entries) { if (v === undefined) data.delete(k); else data.set(k, clone(v)); }
       kv.writes++;
       return result;
     },

@@ -2,7 +2,7 @@
 // on disk (DESK.3), so a file shared from the phone opens in the studio, and the same folder unzipped
 // (or zipped again by Finder) opens too.
 //
-//   tandem.json   {"format":"tandem-bundle","version":1,"name","savedAt"}   (optional when reading)
+//   tandem.json   {"format":"tandem-bundle","version":1,"name","savedAt","conversation"?}   (optional when reading; "conversation": true when conversation.json is the song's, #214 review round 9)
 //   project.json  the portable project, exactly what Save project writes; never any audio
 //   original.wav  the recording; polished.wav and tuned.wav when the studio made them; vocal.wav and
 //                 accompaniment.wav when it was separated (SEP.1); band.wav when a band was generated (GEN.2);
@@ -288,16 +288,17 @@ export function ideaProject(idea = null) {
 const isProject = p => !!p && typeof p === "object" && !Array.isArray(p) && Array.isArray(p.notes) && Array.isArray(p.drums)
   && (p.format === undefined || p.format === "tandem-project");
 
-// JAM.1: `conversation` (conversation.js), when it holds turns or notes, is written as conversation.json.
+// JAM.1: `conversation` (conversation.js), when it holds turns or notes, is written as conversation.json, and #214 review
+// round 9: tandem.json then says so (`"conversation": true`), as the Mac app's project folder does.
 export function writeBundle({ name = "", savedAt = null, project, recordings = {}, made = null, conversation = null }, options) {
   if (!isProject(project)) throw Error("Not a Tandem project: it needs notes and drums.");
-  const meta = { format: "tandem-bundle", version: 1, name: String(name).trim().slice(0, MAX_NAME), savedAt: Number.isFinite(savedAt) ? savedAt : null };
+  const talk = conversationJson(conversation);
+  const meta = { format: "tandem-bundle", version: 1, name: String(name).trim().slice(0, MAX_NAME), savedAt: Number.isFinite(savedAt) ? savedAt : null, ...(talk != null ? { conversation: true } : {}) };
   const files = [
     { name: BUNDLE_FILES.meta, data: encoder.encode(JSON.stringify(meta, null, 2)) },
     { name: BUNDLE_FILES.project, data: encoder.encode(JSON.stringify({ format: "tandem-project", version: 1, ...project }, null, 2)) },
   ];
   if (made != null) files.push({ name: MADE_FILE, data: encoder.encode(made) });
-  const talk = conversationJson(conversation);
   if (talk != null) files.push({ name: CONVERSATION_FILE, data: encoder.encode(talk) });
   for (const slot of [...AUDIO_SLOTS, ...Object.keys(recordings).filter(isExtraKey)]) {
     if (!recordings[slot]) continue;
@@ -323,12 +324,13 @@ export async function readBundle(bytes, options) {
   const folder = projects[0].slice(0, -BUNDLE_FILES.project.length);
   const project = parse(files.get(projects[0]), BUNDLE_FILES.project);
   if (!isProject(project)) throw Error("project.json is not a Tandem project.");
-  let name = "", savedAt = null;
+  let name = "", savedAt = null, saidTalk = false;
   if (files.has(folder + BUNDLE_FILES.meta)) {
     const meta = parse(files.get(folder + BUNDLE_FILES.meta), BUNDLE_FILES.meta);
     if (meta && typeof meta === "object") {
       if (typeof meta.name === "string") name = meta.name.trim().slice(0, MAX_NAME);
       if (Number.isFinite(meta.savedAt)) savedAt = meta.savedAt;
+      saidTalk = meta.conversation === true;
     }
   }
   const recordings = {};
@@ -351,8 +353,11 @@ export async function readBundle(bytes, options) {
     recordings[layer ? layerKey(layer[1]) : takeKey(take[1])] = data;
   }
   // JAM.1: the song's conversation, or null when the file has none (#214 review round 8: or one not naming its format).
+  // #214 review round 9: only while tandem.json says the save wrote one (writeBundle and the Mac app's folder both say
+  // so), as the folder reader holds (projects.py _saved_conversation): a project folder saved without a conversation,
+  // zipped with the last song's conversation.json still beside it, opens without it.
   let conversation = null;
-  const talk = files.get(folder + CONVERSATION_FILE);
+  const talk = saidTalk ? files.get(folder + CONVERSATION_FILE) : null;
   if (talk) {
     if (talk.length > MAX_CONVERSATION_BYTES) throw Error(`${CONVERSATION_FILE} is too large.`);
     conversation = readConversation(new TextDecoder().decode(talk));
