@@ -1766,6 +1766,43 @@ def test_a_full_disk_at_the_project_puts_the_old_conversation_back_without_writi
     assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
 
 
+@pytest.mark.parametrize("before,after", [("none", "talk"), ("talk", "newer"), ("talk", "none")])
+@pytest.mark.parametrize("failing", ["every", "last"])
+def test_a_full_disk_at_tandem_json_never_leaves_the_project_without_its_conversation(tmp_path, monkeypatch, before, after,
+                                                                                         failing):
+    # #214 review round 7: tandem.json says whether a conversation.json is the song's, so the flag is written before the
+    # project and its conversation are committed: whichever tandem.json write fails (every one, or only the last, after
+    # the commit), the folder reopens as the old project with its own conversation or the new one with its own.
+    talks = {"talk": TALK, "newer": NEWER_TALK, "none": None}
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(),
+                                                         **({"conversation.json": talks[before]} if talks[before] else {})})))
+    old_project = (folder / "project.json").read_bytes()
+    write, metas = pj._write_file, []
+
+    def no_space_for_meta(where, name, data):
+        if name == "tandem.json":
+            metas.append(data)
+            if failing == "every" or (where / "project.json").read_bytes() != old_project:
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", no_space_for_meta)
+    new = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talks[after]} if talks[after] else {})},
+                                      project={**PROJECT, "bpm": 129}))
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, new)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    if got["project.json"] == old_project:
+        assert got.get("conversation.json") == talks[before]
+    else:
+        assert json.loads(got["project.json"])["bpm"] == 129
+        assert got.get("conversation.json") == talks[after]
+
+
 def test_a_conversation_still_in_icloud_is_asked_for_only_when_tandem_saved_one(tmp_path):
     # #214 review round 5: a folder whose conversation.json is still in iCloud opens without it unless its tandem.json
     # says Tandem saved one there (an older folder's placeholder may be the person's own file).

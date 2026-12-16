@@ -162,6 +162,28 @@ def test_a_new_song_in_a_stale_tab_can_bring_back_the_note_another_tab_kept(stud
     assert not problems, "\n".join(problems)
 
 
+def test_a_new_song_in_a_stale_tab_sees_the_note_another_tab_cleared(studio):
+    # #214 review round 7: tabs A and B both show the song's one note; A clears it. B's New song reads the stored
+    # conversation, now empty, so the blank song with nothing said is the same song: no edit, and the note never comes back.
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Cleared in tab A")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Cleared in tab A")
+    keep_notes(a, "")
+    for _ in range(200):
+        if a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0:
+            break
+        a.wait_for_timeout(25)
+    b.click("#newsong")
+    show_part(b, "song")
+    shows_none(b)
+    expect(b.locator("#undo")).to_be_disabled()
+    b.wait_for_timeout(300)
+    assert b.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation'))?.notes?.length") == 0
+    assert not problems, "\n".join(problems)
+
+
 def test_a_note_kept_while_a_reply_is_on_its_way_leaves_the_question_shown(studio):
     # #214 review round 6: the question stays on screen when a note kept meanwhile draws the chat again, and the reply
     # follows it.
@@ -188,6 +210,37 @@ def test_a_note_kept_while_a_reply_is_on_its_way_leaves_the_question_shown(studi
     show_part(page, "song")
     expect(page.locator("#chat .bubble")).to_have_text(["darker", "Darker."])
     expect(page.locator("#chatnotes")).to_have_value("A note while waiting")
+
+
+def test_a_question_dropped_by_a_new_song_stays_gone_after_undo(studio):
+    # #214 review round 7: New song drops the request on its way; Undo brings the song back, not the question, and the
+    # late reply leaves the chat as it is.
+    import tandem_backend as server
+    page = studio
+    show_part(page, "song")
+    keep_notes(page, "A note so New song is a new song")
+    held = []
+    page.route("**/api/chat", lambda route: held.append(route))
+    page.fill("#prompt", "darker")
+    page.click("#chatform button[type=submit]")
+    for _ in range(200):
+        if held:
+            break
+        page.wait_for_timeout(25)
+    assert held, "the chat request was not sent"
+    expect(page.locator("#chat .bubble")).to_have_text([WELCOME, "darker"])
+    page.click("#newsong")
+    expect(page.locator("#status")).to_contain_text("New song")
+    show_part(page, "song")
+    shows_none(page)
+    page.click("#undo")
+    expect(page.locator("#chatnotes")).to_have_value("A note so New song is a new song")
+    expect(page.locator("#chat .bubble")).to_have_text([WELCOME])
+    route = held[0]
+    req = server.ChatRequest.model_validate(json.loads(route.request.post_data))
+    route.fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Darker.", "actions": []}), req))
+    page.wait_for_timeout(500)
+    expect(page.locator("#chat .bubble")).to_have_text([WELCOME])
 
 
 def test_a_reply_leaves_notes_being_typed_alone(studio):

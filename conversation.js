@@ -61,8 +61,14 @@ export function cleanConversation(x) {
 export const storedConversation = (c, song) => ({ song, ...cleanConversation(c) });
 // The stored conversation when it belongs to this song, else an empty one.
 export function conversationOf(stored, song) {
+  return storedFor(stored, song) ?? emptyConversation();
+}
+
+// #214 review round 7: the stored conversation when it is this song's, even an empty one (another tab cleared it),
+// else null (none stored, or another song's).
+export function storedFor(stored, song) {
   const ours = !!stored && typeof stored === "object" && typeof song === "string" && song !== "" && stored.song === song;
-  return ours ? cleanConversation(stored) : emptyConversation();
+  return ours ? cleanConversation(stored) : null;
 }
 
 // #214 review round 2: the writes that keep a tab's conversation, given the draft's song id read in the same

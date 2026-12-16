@@ -762,6 +762,12 @@ def write_folder(folder, files):
                 _swap_made(folder, current, None)
             _write_file(folder, name, _meta(files, folder.name, written, talk=talk is not None))
         elif name == CONVERSATION:
+            if talk is not None and not _saved_conversation(folder):
+                # #214 review round 7: the flag that makes conversation.json the song's is in tandem.json before the
+                # project and its conversation are committed, so a failed tandem.json write after them (a full disk)
+                # never leaves the new project whose conversation is not read back. Only set here, never cleared: a
+                # flag with no conversation.json beside it reads as none. The made.txt hash recorded stays as it is.
+                _write_file(folder, FILES["meta"], _meta(files, folder.name, _made_digest(folder), talk=True))
             talk_change = _put_conversation(folder, talk)
         elif name == FILES["project"]:
             try:

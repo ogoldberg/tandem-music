@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
-  conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, DRAFT_SONG_KEY, CONVERSATION_KEY,
+  conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, CONVERSATION_KEY,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
@@ -168,6 +168,16 @@ test("a stored conversation is read back only for the song it was stored with", 
   assert.deepEqual(conversationOf({ ...c, song: "" }, ""), emptyConversation());
   assert.deepEqual(conversationOf(null, "song-a"), emptyConversation());
   assert.notEqual(DRAFT_SONG_KEY, CONVERSATION_KEY);
+});
+
+test("an empty stored conversation is still the song's, so a tab learns another tab cleared it", () => {
+  // #214 review round 7: storedFor tells this song's empty conversation from none stored or another song's.
+  const cleared = storedConversation(emptyConversation(), "song-a");
+  assert.deepEqual(storedFor(cleared, "song-a"), emptyConversation());
+  assert.equal(storedFor(cleared, "song-b"), null);
+  assert.equal(storedFor(undefined, "song-a"), null);
+  assert.equal(storedFor({ turns: [], notes: [] }, "song-a"), null);
+  assert.equal(storedFor(cleared, ""), null);
 });
 
 test("the conversation is kept only while its song is the draft; the draft brings its song's conversation (#214 review round 2)", () => {

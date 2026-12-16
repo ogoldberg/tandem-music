@@ -82,7 +82,7 @@ import {cleanLayers,addLayer,removeLayer,setInto,newLayerId,layerKey,isLayerKey,
 import {INSTRUMENTS,VOICES,playNote,synthDrum} from './voices.js';
 import {createSampleBank,playSample,playDrumSample,loadWithin} from './samples.js';
 import {applyActions,feelingActions,songSummary,chatBody,chatTooLong} from './actions.js';
-import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,notesFromText,NOTES_MAX,CONVERSATION_KEY,DRAFT_SONG_KEY,storedConversation,conversationOf,conversationWrites,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites} from './conversation.js';
+import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,notesFromText,NOTES_MAX,CONVERSATION_KEY,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,conversationWrites,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites} from './conversation.js';
 import {MODES,generateHarmony,detectKey,keyLabel as harmonyKeyName,harmonyLines,chordsForKey,CHORD_QUALITIES,chordName,readChords,changeChord} from './harmony.js';
 import {notesInBox,allIndices,toggleIndex,snapTime,moveNotes,resizeNote as resizeRollNote,lengthenNotes,drawNote,deleteNotes,shiftOctave,stepInKey,shiftSemitones,duplicateToVoice,VOICE_INTERVALS,MIN_PITCH,MAX_PITCH} from './noteedit.js';
 import {detectPhrases,movePhrase,transposePhrase,copyPhraseToEnd,phraseOf,MAX_MELODY_NOTES} from './phrases.js';
@@ -131,10 +131,12 @@ const CHAT_WELCOME=$('chat').textContent.trim();
 // another song never replaces the draft's conversation; start-up reads the three together.
 let notesTyped=false;const songIds=new Map();
 function songId(){let id=songIds.get(songSerial);if(!id){id=crypto.randomUUID();songIds.set(songSerial,id)}return id}
-// #214 review round 6: asking holds the questions sent and not answered yet ({serial, text}); their exchange is kept only
+// #214 review round 6: asking holds the questions sent and not answered yet ({epoch, text}); their exchange is kept only
 // with the reply, so renderChat shows the song's own after its turns and the question stays on screen while it waits.
+// Round 7: by the request's projectEpoch, not the song serial: a song opened (New song) drops the request, and Undo back
+// to the song brings the song back with a new epoch, not the dropped question.
 const asking=new Set();
-function renderChat(){$('chat').replaceChildren();const waiting=[...asking].filter(a=>a.serial===songSerial);if(!chatNow.turns.length)message(CHAT_WELCOME);for(const t of chatNow.turns)message(t.content,t.role);for(const a of waiting)message(a.text,'user');$('chatnotes').value=notesText(chatNow.notes);notesTyped=false}
+function renderChat(){$('chat').replaceChildren();const waiting=[...asking].filter(a=>a.epoch===projectEpoch);if(!chatNow.turns.length)message(CHAT_WELCOME);for(const t of chatNow.turns)message(t.content,t.role);for(const a of waiting)message(a.text,'user');$('chatnotes').value=notesText(chatNow.notes);notesTyped=false}
 function keepChat(){chats.set(songSerial,chatNow);const song=songId(),c=chatNow;if(kv)held(kv.updateMany([DRAFT_SONG_KEY],([draftSong])=>[conversationWrites(draftSong,song,c),null])).catch(e=>status('Could not keep the conversation on this device: '+(e?.message||'the write was cancelled')))}
 function setChat(c){chatNow=cleanConversation(c);keepChat();renderChat()}
 // #214 review round 3: a chat reply kept: added to this tab's conversation at once, then, in one transaction, to the
@@ -571,7 +573,7 @@ const EMPTY_SONG={bpm:100,instrument:'piano',notes:[],drums:[]},EXAMPLE_SONG={ma
 async function startSong(title,label,fields={}){if(startingSong)return null;if(takeRun||takeStarting)throw Error('Stop recording first: the take belongs to the song you are recording it into.');if(keyTake||keyStarting)throw Error('Stop recording from the keyboard first: the notes you play belong to the song you are playing them into.');if(practiceRun||practiceStarting)throw Error('Stop practising first: the pass you are singing belongs to the song you are practising.');const run=switchSong(title,label,fields);startingSong=run;try{return await run}finally{startingSong=null}}
 // #214 review round 6: the conversation stored for this tab's song, which another tab on the same song may have added to,
 // taken in before a song switch decides whether the song had a conversation, so the version kept and Undo carry it.
-async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored]=await kv.getMany([CONVERSATION_KEY]);if(serial!==songSerial)return;const theirs=conversationOf(stored,song);if(!hasConversation(theirs)||JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);renderChat()}
+async function storedChat(){if(!kv)return;const serial=songSerial,song=songId(),[stored]=await kv.getMany([CONVERSATION_KEY]);if(serial!==songSerial)return;const theirs=storedFor(stored,song);if(!theirs||JSON.stringify(theirs)===JSON.stringify(cleanConversation(chatNow)))return;chatNow=theirs;chats.set(serial,theirs);renderChat()}
 // Only another studio tab can add to this song's stored conversation, so the read waits only once one has said it is open
 // (each tab says hello on opening and every open tab answers); alone, a song switch starts at once, as before. Without
 // BroadcastChannel the read always happens.
@@ -1570,7 +1572,7 @@ $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim(
 // One request to the chat and its reply applied as one edit. MOOD.2: the feeling last made goes with it (`feel`), and a
 // set_feel in the reply is shown in Make it feel as well. Returns {answer, reports, changed}, or null when the chat could not be reached.
 async function askTandem(text,{feelOnly=false,stale=null}={}){
-  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const ask={serial:songSerial,text};asking.add(ask);const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
+  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const ask={epoch,text};asking.add(ask);const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
   try{
     const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});
     const answer=await response.json();
