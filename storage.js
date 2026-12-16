@@ -3,7 +3,10 @@
 // passed in. Values are stored as structured clones of plain JSON data.
 
 export const DB_NAME = "tandem";
-export const DB_VERSION = 1;
+// #214 review round 5 (JAM.1): 2 fences off a studio from before JAM.1: its open connection closes itself on the
+// upgrade (onversionchange) and one opened later fails, so it can no longer write a draft without the song id and
+// digest beside it that start-up reads (an identical-looking draft would otherwise bring back another song's chat).
+export const DB_VERSION = 2;
 export const KV_STORE = "kv";
 export const DRAFT_KEY = "draft";
 export const VERSIONS_KEY = "versions";

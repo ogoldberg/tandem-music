@@ -114,6 +114,15 @@ export function replyWrites(draftSong, stored, song, local, reply) {
   return [conversationWrites(draftSong, song, next), next];
 }
 
+// #214 review round 5: the writes that keep notes the person changed, given what replyWrites gets: the notes replace the
+// stored conversation's while it is this song's (turns another tab kept meanwhile stay), else `local`'s; written only
+// while the song is the draft's. Returns [writes, the conversation with the notes].
+export function notesWrites(draftSong, stored, song, local, notes) {
+  const ours = draftSong === song && !!stored && typeof stored === "object" && stored.song === song;
+  const next = { ...cleanConversation(ours ? conversationOf(stored, song) : local), notes: cleanNotes(notes) };
+  return [conversationWrites(draftSong, song, next), next];
+}
+
 export const hasConversation = c => !!c && (c.turns?.length > 0 || c.notes?.length > 0);
 
 // A new conversation with one exchange added (the oldest turns dropped past TURNS_KEPT).

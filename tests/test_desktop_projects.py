@@ -1632,7 +1632,8 @@ def test_tandems_conversation_json_changed_during_a_save_is_kept(tmp_path, monke
 
 def test_a_conversation_json_changed_before_its_removal_is_kept(tmp_path, monkeypatch):
     # #214 review round 2: a save without a conversation removes Tandem's own conversation.json only while it is still
-    # the file checked; the person's file put there in between stays.
+    # the file checked; the person's file put there in between stays. Round 5: and the save stops before project.json,
+    # so the new project is never paired with the file left there.
     folder = tmp_path / "Song"
     folder.mkdir()
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
@@ -1652,7 +1653,10 @@ def test_a_conversation_json_changed_before_its_removal_is_kept(tmp_path, monkey
 
     monkeypatch.setattr(pj, "_write_file", writing)
     monkeypatch.setattr(pj, "_conversation_bytes", checked)
-    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    before = (folder / "project.json").read_bytes()
+    with pytest.raises(pj.ProjectError):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 131})))
+    assert "project.json" not in written and (folder / "project.json").read_bytes() == before
     kept = [p.read_bytes() for p in folder.iterdir() if p.name == "conversation.json" or p.name.startswith("conversation-kept-")]
     assert mine in kept
     assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
@@ -1720,3 +1724,62 @@ def test_a_failed_project_write_puts_the_conversation_back(tmp_path, monkeypatch
     assert files["project.json"] == old_project
     assert files.get("conversation.json") == talks[before]
     assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
+
+
+@pytest.mark.parametrize("new_talk", [b"replace", None])
+def test_a_full_disk_at_the_project_puts_the_old_conversation_back_without_writing_it(tmp_path, monkeypatch, new_talk):
+    # #214 review round 5: Tandem's own conversation.json, moved aside for the new song's (or removed), is held until
+    # project.json is written; when that fails on a full disk it is moved back, writing no bytes, so the folder still
+    # pairs the old project with its own conversation.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    old_project = (folder / "project.json").read_bytes()
+    replacement = TALK.replace(b"strings", b"brass")
+    stage, full = pj._stage_file, [False]
+
+    def fail_when_full(where, name, data):
+        full[0] |= name == "project.json"
+        if full[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", fail_when_full)
+    write, staged = pj._write_file, []
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            full[0] = True
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    files = {"original.wav": wav_bytes()}
+    if new_talk:
+        files["conversation.json"] = replacement
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle(files, project={**PROJECT, "bpm": 131})))
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    assert (got["project.json"], got["conversation.json"]) == (old_project, TALK)
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
+
+
+def test_a_conversation_still_in_icloud_is_asked_for_only_when_tandem_saved_one(tmp_path):
+    # #214 review round 5: a folder whose conversation.json is still in iCloud opens without it unless its tandem.json
+    # says Tandem saved one there (an older folder's placeholder may be the person's own file).
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    (folder / "project.json").write_bytes(json.dumps(PROJECT).encode())
+    (folder / ".conversation.json.icloud").write_bytes(b"placeholder")
+    assert "conversation.json" not in pj.read_folder(folder)
+    saved = tmp_path / "Saved"
+    saved.mkdir()
+    pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert json.loads((saved / "tandem.json").read_bytes())["conversation"] is True
+    (saved / "conversation.json").rename(saved / ".conversation.json.icloud")
+    with pytest.raises(pj.ProjectError, match="still in iCloud"):
+        pj.read_folder(saved)
+    pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    assert "conversation" not in json.loads((saved / "tandem.json").read_bytes())

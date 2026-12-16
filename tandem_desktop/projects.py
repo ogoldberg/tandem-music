@@ -53,6 +53,9 @@ MADE_KEY = "made"
 # #198 review round 17: the hash of a made.txt Tandem is about to write, recorded before it is written, so a save
 # interrupted between made.txt and tandem.json can be retried.
 MADE_PENDING_KEY = "madePending"
+# #214 review round 5: a folder's tandem.json says Tandem saved a conversation.json beside the project, so a
+# conversation.json still in iCloud is asked for only then; a placeholder of the person's own file is left alone.
+CONVERSATION_KEY = "conversation"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -148,9 +151,10 @@ def files_from_bundle(data):
     return _check(files)
 
 
-def _meta(files, name, made=None):
+def _meta(files, name, made=None, talk=False):
     """tandem.json naming the project after its folder, keeping the time it was saved; in a folder, `made` is the
-    SHA-256 of the made.txt written beside it."""
+    SHA-256 of the made.txt written beside it, and `talk` (#214 review round 5) says Tandem wrote a conversation.json
+    beside it (`CONVERSATION_KEY`)."""
     saved_at = None
     if FILES["meta"] in files:
         old = _json(files[FILES["meta"]], "tandem.json")
@@ -159,6 +163,8 @@ def _meta(files, name, made=None):
     meta = {"format": "tandem-bundle", "version": 1, "name": name[:MAX_NAME], "savedAt": saved_at}
     if made:
         meta[MADE_KEY] = made
+    if talk:
+        meta[CONVERSATION_KEY] = True
     return json.dumps(meta, indent=2).encode()
 
 
@@ -572,14 +578,16 @@ def _retire_aside(folder, aside, ours, name=MADE):
         os.close(fd)
 
 
-def _swap_made(folder, expected, data, name=MADE):
+def _swap_made(folder, expected, data, name=MADE, hold=None):
     """Put data in place of made.txt (None removes it) only while made.txt is what Tandem checked: the bytes whose hash
     is `expected`, or no file when `expected` is None. #198 review round 19: the new file is staged first; then made.txt
     is moved aside in one step and the bytes moved are checked, and the new file is linked in, which never replaces a
     file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when that
     fails; round 20: Tandem's own moved-aside file is read once more as it is dropped (`_retire_aside`), and a failure
     part way puts it back. Round 21: no step replaces a file by name (`_link_or_move`). Whether the change was made.
-    #214 review round 2: conversation.json is put in place the same way (`name`)."""
+    #214 review round 2: conversation.json is put in place the same way (`name`). Round 5: with a `hold` list, Tandem's
+    own moved-aside file is appended to it instead of retired, so the caller can still put it back without writing a
+    byte (a full disk cannot strand the new file); the caller retires it (`_retire_aside`) once its save commits."""
     path = folder / name
     tmp = _stage_file(folder, name, data) if data is not None else None
     aside = None
@@ -609,7 +617,10 @@ def _swap_made(folder, expected, data, name=MADE):
                 foreign = not (_staged_is_ours(tmp, path) or _digest_of(path, folder, name) == _sha256(tmp.data))
         if aside is not None:
             moved, aside = aside, None
-            _retire_aside(folder, moved, expected, name)
+            if hold is not None and changed and not foreign:
+                hold.append(moved)
+            else:
+                _retire_aside(folder, moved, expected, name)
         if foreign:
             raise _changed_while_saved(folder, name)
         return changed
@@ -647,35 +658,54 @@ def _record_pending_made(folder, files, current, digest):
 def _put_conversation(folder, data):
     """#214 review round 2: conversation.json put in place only while it is what Tandem checks here, Tandem's own file
     (its SHA-256) or none, and never over a file put there or changed before the move (`_swap_made`): that file stays
-    and the save stops. Round 3: `data` None removes Tandem's own file (another file is left alone). Returns the bytes
-    Tandem's file held before, for `_undo_conversation`, or False when nothing changed."""
+    and the save stops. Round 3: `data` None removes Tandem's own file (another file is left alone). Round 5: a removal
+    that loses that race stops the save too, so the new project is never committed beside the last song's
+    conversation; and Tandem's own file moved aside is held, not retired, until the project is written
+    (`_commit_conversation`) or put back (`_undo_conversation`). Returns None when nothing changed, else
+    {"aside": the held file or None, "data": data} for those two."""
     present = _conversation_present(folder)
     before = _conversation_bytes(folder) if present else None
     current = None if before is None else _sha256(before)
-    if data is None:
-        if current is None:
-            return False
-        # Removed only while it is still the file checked; one put there or changed in between is put back (or kept as
-        # conversation-kept-<hex>.json), and the save goes on.
-        _swap_made(folder, current, None, CONVERSATION)
-        return before
-    if present and not current:
+    if data is None and current is None:
+        return None
+    if data is not None and present and not current:
         raise ProjectError(f"{CONVERSATION} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
-    if current == _sha256(data):
-        return False
-    if not _swap_made(folder, current, data, CONVERSATION):
+    if data is not None and current == _sha256(data):
+        return None
+    # A file put there or changed in between is put back (or kept as conversation-kept-<hex>.json), and the save stops.
+    held = []
+    if not _swap_made(folder, current, data, CONVERSATION, hold=held):
         raise _changed_while_saved(folder, CONVERSATION)
-    return before
+    return {"aside": held[0] if held else None, "before": current, "data": data}
 
 
-def _undo_conversation(folder, data, before):
+def _commit_conversation(folder, change):
+    """#214 review round 5: the project is written, so the conversation it replaced is retired (`_retire_aside`)."""
+    if change and change["aside"] is not None:
+        try:
+            _retire_aside(folder, change["aside"], change["before"], CONVERSATION)
+        except OSError:
+            pass  # the old conversation stays under its hidden name; the save itself is done
+
+
+def _undo_conversation(folder, change):
     """#214 review round 3: the conversation put back as it was when project.json could not be written, so the folder
-    never pairs the old project with the new song's conversation. Done through the same swap, so a file put there in
-    between stays; a failure here leaves the save's own error to be reported."""
+    never pairs the old project with the new song's conversation. Round 5: the new file is removed through the same
+    checked swap (no staging, so a full disk cannot stop it), and the held original is linked or moved back
+    (`_put_back`), which writes no bytes; a file put there in between stays. A failure here leaves the save's own error
+    to be reported."""
+    if not change:
+        return
     try:
-        _swap_made(folder, None if data is None else _sha256(data), before, CONVERSATION)
+        if change["data"] is not None:
+            _swap_made(folder, _sha256(change["data"]), None, CONVERSATION)
     except (OSError, ProjectError):
         pass
+    if change["aside"] is not None:
+        try:
+            _put_back(change["aside"], folder / CONVERSATION)
+        except OSError:
+            pass
 
 
 def write_folder(folder, files):
@@ -706,7 +736,7 @@ def write_folder(folder, files):
     if CONVERSATION in files and _conversation_present(folder) and not _is_tandem_conversation(folder):
         raise ProjectError(f"{CONVERSATION} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
     written = None
-    talk_before = False
+    talk_change = None
     for name in order:
         if name == FILES["meta"]:
             # #198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings,
@@ -724,16 +754,16 @@ def write_folder(folder, files):
                         written = digest
             elif made is None and current:
                 _swap_made(folder, current, None)
-            _write_file(folder, name, _meta(files, folder.name, written))
+            _write_file(folder, name, _meta(files, folder.name, written, talk=talk is not None))
         elif name == CONVERSATION:
-            talk_before = _put_conversation(folder, talk)
+            talk_change = _put_conversation(folder, talk)
         elif name == FILES["project"]:
             try:
                 _write_file(folder, name, files[name])
             except BaseException:
-                if talk_before is not False:
-                    _undo_conversation(folder, talk, talk_before)
+                _undo_conversation(folder, talk_change)
                 raise
+            _commit_conversation(folder, talk_change)
         else:
             _write_file(folder, name, files[name])
     for name in RECORDINGS:
@@ -770,6 +800,15 @@ def _read_plain(path, folder_name, limit):
     return data
 
 
+def _saved_conversation(folder):
+    """#214 review round 5: whether the folder's tandem.json says Tandem saved a conversation.json beside the project."""
+    try:
+        meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
+    except (ProjectError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get(CONVERSATION_KEY) is True
+
+
 def read_folder(folder):
     """A project folder's files, checked as a project, with tandem.json naming it after the folder."""
     folder = Path(folder)
@@ -789,8 +828,10 @@ def read_folder(folder):
         if path.is_symlink():
             raise ProjectError(f"{name} in {folder.name} is a link, not a file; put the file itself in the folder.")
         if not path.exists():
-            # An iCloud Drive file not downloaded to this Mac is a placeholder named .<name>.icloud.
-            if (folder / f".{name}.icloud").exists():
+            # An iCloud Drive file not downloaded to this Mac is a placeholder named .<name>.icloud. #214 review round 5:
+            # for conversation.json only when tandem.json says Tandem saved one here; else it may be the person's own
+            # file, and the folder opens without it, as it did before JAM.1.
+            if (folder / f".{name}.icloud").exists() and (name != CONVERSATION or _saved_conversation(folder)):
                 raise ProjectError(f"{name} is still in iCloud and not on this Mac yet; download the folder in Finder, then open it again.")
             continue
         data = _read_plain(path, folder.name, MAX_BYTES - total)

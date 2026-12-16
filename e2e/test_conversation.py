@@ -255,40 +255,94 @@ def second_tab(a):
     return b, problems
 
 
-# An older Tandem's draft write: the draft alone, as storage.js openKV's set did before JAM.1.
-OLD_DRAFT_WRITE = """draft => new Promise((resolve, reject) => {
-  const open = indexedDB.open('tandem');
-  open.onerror = () => reject(open.error);
-  open.onsuccess = () => {
-    const db = open.result, tx = db.transaction('kv', 'readwrite');
+# An older Tandem's database, as storage.js openKV opened it before JAM.1: version 1, closing itself on versionchange.
+OLD_OPEN = """() => new Promise((resolve, reject) => {
+  const open = indexedDB.open('tandem', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('kv');
+  open.onerror = () => resolve(open.error.name);
+  open.onsuccess = () => { window.oldDb = open.result; window.oldDb.onversionchange = () => window.oldDb.close(); resolve('open'); };
+})"""
+# That older Tandem's draft write: the draft alone, without the song id beside it.
+OLD_DRAFT_WRITE = """draft => new Promise(resolve => {
+  try {
+    const tx = window.oldDb.transaction('kv', 'readwrite');
     tx.objectStore('kv').put(draft, 'draft');
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => reject(tx.error);
-  };
+    tx.oncomplete = () => resolve('written');
+    tx.onerror = () => resolve(tx.error.name);
+  } catch (e) { resolve(e.name); }
 })"""
 
 
-def test_a_draft_written_by_an_older_tandem_still_open_starts_with_no_conversation(studio):
-    # #214 review round 3: a tab still on the release before JAM.1 writes the draft without the song id beside it. That
-    # draft is another song: a reload shows it with no conversation, never the notes of the song it replaced.
-    page = studio
-    page.click("#demo")
-    show_part(page, "song")
-    keep_notes(page, "Only in the demo")
+def test_a_tandem_from_before_the_conversation_can_no_longer_write_the_draft(studio):
+    # #214 review round 5: a tab still on the release before JAM.1 writes the draft without the song id beside it, so a
+    # draft it wrote with the same contents would look like this song and bring back its notes. The database version
+    # fences it off: its open connection is closed by the upgrade, and one opened later is refused.
+    a = studio
+    old = a.context.new_page()
+    old.goto(a.url.split("?")[0].rstrip("/") + "/manifest.webmanifest")
+    # The older Tandem had the database before this one: it is made again at version 1 and held open.
+    assert old.evaluate("() => new Promise(r => { const d = indexedDB.deleteDatabase('tandem'); d.onsuccess = d.onerror = () => r(true); })")
+    assert old.evaluate(OLD_OPEN) == "open"
+    a.reload()
+    a.wait_for_function(STARTED)
+    a.click("#demo")
+    show_part(a, "song")
+    keep_notes(a, "Only in the demo")
     blank = {"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
              "notes": [], "drums": []}
-    page.evaluate(OLD_DRAFT_WRITE, blank)
-    page.reload()
-    page.wait_for_function(STARTED)
-    show_part(page, "song")
-    shows_none(page)
-    expect(page.locator("#notecount")).to_have_text("0 notes")
-    # The new id is the draft's from now on: a note kept now comes back after a reload.
-    keep_notes(page, "Only in the blank song")
-    page.reload()
-    page.wait_for_function(STARTED)
-    show_part(page, "song")
-    expect(page.locator("#chatnotes")).to_have_value("Only in the blank song")
+    assert old.evaluate(OLD_DRAFT_WRITE, blank) == "InvalidStateError"
+    assert old.evaluate(OLD_OPEN) == "VersionError"
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#chatnotes")).to_have_value("Only in the demo")
+    assert a.locator("#notecount").text_content() != "0 notes"
+
+
+def test_a_reply_with_no_changes_leaves_another_tabs_draft_alone(studio):
+    # #214 review round 5: tab A is on the example; tab B starts a new song and keeps a note. A reply in A that changes
+    # nothing makes no edit, so B's song stays the draft: B's reload shows B's song and note.
+    import tandem_backend as server
+    a = studio
+    a.click("#demo")
+    show_part(a, "song")
+    b, problems = second_tab(a)
+    b.click("#newsong")
+    expect(b.locator("#status")).to_contain_text("New song")
+    show_part(b, "song")
+    keep_notes(b, "Only in song B")
+    ask(a, server, json.dumps({"reply": "Sounds good as it is.", "actions": []}), "how is it")
+    expect(a.locator("#status")).to_contain_text("did not change the project")
+    b.reload()
+    b.wait_for_function(STARTED)
+    show_part(b, "song")
+    expect(b.locator("#chatnotes")).to_have_value("Only in song B")
+    expect(b.locator("#notecount")).to_have_text("0 notes")
+    assert not problems, "\n".join(problems)
+
+
+def test_notes_changed_in_a_stale_tab_keep_the_turns_another_tab_kept(studio):
+    # #214 review round 5: tabs A and B are on one song; A completes an exchange, then B, which has not seen it, changes
+    # only the notes. The notes replace the stored conversation's, and A's exchange stays.
+    import tandem_backend as server
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "The old note")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("The old note")
+    ask(a, server, json.dumps({"reply": "Darker.", "actions": []}), "darker")
+    for _ in range(200):
+        if len(a.evaluate("async () => (await (" + IDB_GET + ")('draft-conversation')).turns")) == 2:
+            break
+        a.wait_for_timeout(25)
+    keep_notes(b, "A note from tab B")
+    expect(b.locator("#chat .bubble")).to_have_text(["darker", "Darker."])
+    b.reload()
+    b.wait_for_function(STARTED)
+    show_part(b, "song")
+    expect(b.locator("#chatnotes")).to_have_value("A note from tab B")
+    expect(b.locator("#chat .bubble")).to_have_text(["darker", "Darker."])
+    assert not problems, "\n".join(problems)
 
 
 def test_a_late_reply_in_one_tab_keeps_a_note_another_tab_changed_meanwhile(studio):

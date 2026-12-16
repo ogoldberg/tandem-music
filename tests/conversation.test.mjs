@@ -5,7 +5,7 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, DRAFT_SONG_KEY, CONVERSATION_KEY,
-  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites,
+  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { chatBody, chatTooLong, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
@@ -222,4 +222,16 @@ test("a reply is added to the conversation as stored, and its notes kept only wh
   const mine = { turns, notes: ["Model using the old note"] };
   assert.deepEqual(replyWrites("song-a", storedConversation(local, "song-b"), "song-a", local, reply), [[[CONVERSATION_KEY, storedConversation(mine, "song-a")]], mine]);
   assert.deepEqual(replyWrites("song-b", stored, "song-a", local, reply), [[], mine]);
+});
+
+test("#214 review round 5: notes changed in a tab replace the stored conversation's, keeping turns another tab kept", () => {
+  const earlier = [{ role: "user", content: "darker" }, { role: "assistant", content: "Darker." }];
+  const stored = storedConversation({ turns: earlier, notes: ["The old note"] }, "song-a");
+  const local = { turns: [], notes: ["The old note"] };
+  const next = { turns: earlier, notes: ["A note from tab B"] };
+  assert.deepEqual(notesWrites("song-a", stored, "song-a", local, ["A note from tab B"]), [[[CONVERSATION_KEY, storedConversation(next, "song-a")]], next]);
+  // Stored for another song (or none): the tab's own turns; written only while the song is the draft's.
+  const mine = { turns: [], notes: ["A note from tab B"] };
+  assert.deepEqual(notesWrites("song-a", storedConversation(local, "song-b"), "song-a", local, ["A note from tab B"]), [[[CONVERSATION_KEY, storedConversation(mine, "song-a")]], mine]);
+  assert.deepEqual(notesWrites("song-b", stored, "song-a", local, ["A note from tab B"]), [[], mine]);
 });
