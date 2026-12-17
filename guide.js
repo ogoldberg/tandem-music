@@ -368,7 +368,7 @@ const PLACE_IDS = {
   "view:voice": "gpitch gvibrato gfix gmore-voice polishstyle polish polished downloadvocal tunestrength=#gpitch vibrato=#gvibrato tune=#gfix",
   "view:voice:more": "original playtuned downloadtuned tunekey tunescale detectvocal snapvocal resetvocal separate playvocal playband downloadband usefull",
   "view:notes": "gmoretools melodyheard melodydraw melodyline linekeep linecancel melodyall melodydelete melodysemidown melodysemiup",
-  "view:notes:more": "melodyoctdown melodyoctup melodykeydown melodykeyup melodyfit ganalyze addnote clearnotes phraseearlier phraselater " +
+  "view:notes:more": "melodyoctdown melodyoctup melodykeydown melodykeyup melodyfit melodyhook ganalyze addnote clearnotes phraseearlier phraselater " +
     "phrasedown phraseup phraseoctdown phraseoctup midiconnect midiinput midirecord analyze=#ganalyze",
   "view:timing": "gbpm gfindspeed gmore-timing bpm=#gbpm detecttempo=#gfindspeed",
   "view:timing:more": "grid swing qstrength quantize",
