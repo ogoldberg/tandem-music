@@ -762,3 +762,23 @@ test("#214 round 27: a second failed draft write from an older Tandem keeps the 
   assert.equal(wasToKeep("middle", undefined, undefined), "middle");
   assert.equal(wasToKeep(null, record, undefined), null);
 });
+
+test("Bring it back shows the recovered conversation without writing it again over a note another tab kept", async () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const source = html.match(/^function (?:keepChat|setChat|takeBack)\(.*$/gm).join("\n");
+  const run = new Function("cleanConversation", "conversationKeys", "keepWrites", source + "\n" + `
+    let chatNow, saved = {song: "previous", turns: [], notes: ["earlier"]}, took = false, shown = null;
+    const songSerial = 1, songIds = new Map([[1, "current"]]), chats = new Map(), talkBad = new Set();
+    const wasRefresh = () => {}, renderChat = () => { shown = chatNow; }, status = () => {}, rescueRefresh = () => {}, held = x => x;
+    const songId = () => songIds.get(1), takeBackKeys = () => ["recovery"], takeBackWrites = () => [[], saved];
+    let wasOffer = {serial: 1, song: "current", was: "previous"};
+    const kv = {async updateMany(keys, fn) {
+      if (keys[0] === "recovery") { const [, back] = fn([]); saved = {...saved, notes: ["peer edit"]}; took = true; return back; }
+      const [writes, out] = fn([saved, undefined]);
+      for (const [key, value] of writes) if (key === "conversation:previous") saved = value;
+      return out;
+    }};
+    takeBack();
+    return async () => { await new Promise(setImmediate); return [took, saved.notes, shown?.notes, songIds.get(1), chats.get(1)?.notes]; };`);
+  assert.deepEqual(await run(cleanConversation, conversationKeys, keepWrites)(), [true, ["peer edit"], ["earlier"], "previous", ["earlier"]]);
+});
