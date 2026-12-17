@@ -392,7 +392,7 @@ const PLACE_IDS = {
   "view:sections:more": "loop clearloop evolution sectionname marksection sectionunmark",
   "view:takes": "grecordlayer comptake compfrom compto compin comploop",
   "view:practise": "practice warmup addwarmup practiceforget practicestop practicekeep practiceask",
-  "view:ask": "melodylock whatsent chatform prompt chatnotes",
+  "view:ask": "melodylock whatsent chatform prompt chatnotes chatwasgo",
   settings: "ghelpersback gcleanup gpitchname gtuneengine gtranscriber gbeatstyle gshowall greset transcriber=#gtranscriber tuneengine=#gtuneengine",
   "settings:ai": "aiprovider aimodel aibaseurl aikey aisave aiforget connection api token connect",
   share: "gshareplay gsharestop gsongname gsharevoice gsharesong gsavebundle gsavefolder gversionname gsaveversion gmoreapps gshareall gsongsheet songname=#gsongname songsheet=#gsongsheet " +

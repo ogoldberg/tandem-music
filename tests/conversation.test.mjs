@@ -8,6 +8,7 @@ import {
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, withPending, restoreWrites, latestFor, mergeNotes, noteLines,
   mergeNoteLines, createPendingEdits, draftWritesWith, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, draftKeys, claimKeys,
+  DRAFT_WAS_KEY, draftWasOf, wasOffered, takeBackKeys, takeBackWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -486,7 +487,7 @@ function studioTalk(stored) {
   const make = new Function("env", "withReply", "replyWrites", "notesWrites", "mergeNotes", "mergeNoteLines", "withPending",
     "latestFor", "NOTES_MAX", "conversationKeys", "notesText", "restoreWrites", "cleanConversation", `
     let {chatNow, songSerial, notesTyped, notesBase, chats, talkEdits, kv} = env;
-    const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {};
+    const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {}, wasRefresh = () => {};
     const $ = () => ({ value: "" });
     ${body}
     return { keepReply, keepNotes, keepRestored, storedChat, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
@@ -681,4 +682,51 @@ test("#214 review round 19: a draft written while a later reply's own write wait
   assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content),
     ["First question", "First answer.", "Second question", "Second answer."]);
   assert.equal(t.talkUnsaved(), false);
+});
+
+test("#214 round 25: a draft whose time an older Tandem moved keeps the earlier song's conversation to bring back", () => {
+  const draft = { notes: [{ m: 60, t: 0, d: 1 }], drums: [] };
+  const rows = new Map(draftWrites(null, null, "song", draft, { turns: [], notes: ["bridge"] }, null, 100));
+  // The older tab's time landed and its draft write did not (or it wrote this same draft): which, nobody can tell.
+  rows.set(DRAFT_TIME_KEY, 101);
+  const keys = [DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_STAMP_KEY, DRAFT_TIME_KEY];
+  const read = keys.map(k => rows.get(k));
+  assert.equal(draftSongOf(...read), null, "the draft is another song");
+  assert.equal(draftWasOf(...read), "song", "and the earlier song is kept to bring back");
+  // A draft that is not the one the id was written with has no earlier song; nor has one this release stamped.
+  assert.equal(draftWasOf({ notes: [], drums: [] }, ...read.slice(1)), null);
+  rows.set(DRAFT_TIME_KEY, rows.get(DRAFT_STAMP_KEY));
+  assert.equal(draftWasOf(...keys.map(k => rows.get(k))), null);
+  // The claim writes the record beside the new id, only when there is an earlier song.
+  const claim = new Map(claimWrites(draft, "song", draft, "song", "new", 101, "song"));
+  assert.equal(claim.get(DRAFT_SONG_KEY), "new");
+  assert.deepEqual(claim.get(DRAFT_WAS_KEY), { song: "new", was: "song" });
+  assert.ok(!new Map(claimWrites(draft, "song", draft, "song", "new", 101)).has(DRAFT_WAS_KEY));
+  assert.deepEqual(claimWrites(draft, "song", draft, "other", "new", 101, "song"), [], "another tab took the draft meanwhile");
+  // It is offered for that song only, never for itself.
+  assert.equal(wasOffered({ song: "new", was: "song" }, "new"), "song");
+  assert.equal(wasOffered({ song: "new", was: "song" }, "later"), null);
+  assert.equal(wasOffered({ song: "new", was: "new" }, "new"), null);
+  assert.equal(wasOffered(undefined, "new"), null);
+});
+
+test("#214 round 25: bringing the earlier conversation back makes the draft that song again, only while nothing changed", () => {
+  const earlier = storedConversation({ turns: [], notes: ["bridge"] }, "song");
+  const list = { songs: [{ song: "song" }], draft: "song", gone: [] };
+  assert.deepEqual(takeBackKeys("new", "song"), [DRAFT_SONG_KEY, DRAFT_WAS_KEY, conversationKey("song"), conversationKey("new"), CONVERSATIONS_KEY]);
+  const [writes, back] = takeBackWrites(["new", { song: "new", was: "song" }, earlier, undefined, list], "new");
+  assert.deepEqual(back, { turns: [], notes: ["bridge"] });
+  const w = new Map(writes);
+  assert.equal(w.get(DRAFT_SONG_KEY), "song");
+  assert.equal(w.get(DRAFT_WAS_KEY), undefined);
+  assert.ok(w.has(DRAFT_WAS_KEY), "the record is removed");
+  assert.equal(w.get(CONVERSATIONS_KEY).draft, "song", "the earlier song is the draft's again, so it is never removed");
+  // Another tab took the draft, the new song has a conversation of its own, or the earlier one is gone: nothing is written.
+  assert.deepEqual(takeBackWrites(["other", { song: "new", was: "song" }, earlier, undefined, list], "new"), [[], null]);
+  const own = storedConversation({ turns: [], notes: ["mine"] }, "new");
+  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, earlier, own, list], "new"), [[], null]);
+  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, undefined, undefined, list], "new"), [[], null]);
+  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, storedConversation({}, "song"), undefined, list], "new"), [[], null]);
+  // An empty conversation stored for the new song is none of its own.
+  assert.equal(takeBackWrites(["new", { song: "new", was: "song" }, earlier, storedConversation({}, "new"), list], "new")[1].notes[0], "bridge");
 });

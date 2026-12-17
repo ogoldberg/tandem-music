@@ -519,12 +519,17 @@ def test_a_tandem_from_before_the_conversation_keeps_saving_and_its_draft_is_ano
     show_part(a, "song")
     expect(a.locator("#notecount")).to_have_text(notes)
     expect(a.locator("#chatnotes")).to_have_value("")
+    # Round 25: it may also be this song whose draft write failed after its time landed, so the earlier conversation is
+    # offered, and left once this song has one of its own.
+    expect(a.locator("#chatwas")).to_be_visible()
     # The draft is now this tab's own song again: a note kept on it comes back after a reload.
     keep_notes(a, "Mine now")
+    expect(a.locator("#chatwas")).to_be_hidden()
     a.reload()
     a.wait_for_function(STARTED)
     show_part(a, "song")
     expect(a.locator("#chatnotes")).to_have_value("Mine now")
+    expect(a.locator("#chatwas")).to_be_hidden()
     # Round 23: the same draft written by the older tab in the very millisecond of this tab's stamp is another song too.
     stamp = a.evaluate("async () => (await (" + IDB_GET + ")('draft-song-stamp'))")
     assert isinstance(stamp, float) and stamp % 1 == 0.5, stamp
@@ -546,6 +551,57 @@ def test_a_tandem_from_before_the_conversation_keeps_saving_and_its_draft_is_ano
     show_part(a, "song")
     expect(a.locator("#notecount")).to_have_text("0 notes")
     expect(a.locator("#chatnotes")).to_have_value("")
+
+
+# #214 review round 25: the older Tandem's draft write whose time lands and whose draft does not.
+OLD_TIME_ONLY = """() => new Promise(resolve => {
+  const tx = window.oldDb.transaction('kv', 'readwrite');
+  tx.objectStore('kv').put(Date.now(), 'draft-changed');
+  tx.oncomplete = () => resolve('written');
+  tx.onerror = () => resolve(tx.error.name);
+})"""
+
+
+def test_an_older_tandems_failed_draft_write_leaves_the_conversation_to_bring_back(studio):
+    # #214 review round 25: an older tab writes the draft's time, then its draft write fails. The draft is this song's,
+    # but it looks the same as a draft that older tab wrote the same, which is another song. So the draft opens as
+    # another song, and this song's conversation is offered to bring back; brought back, it stays the draft's.
+    a = studio
+    old = a.context.new_page()
+    old.goto(a.url.split("?")[0].rstrip("/") + "/manifest.webmanifest")
+    assert old.evaluate("() => new Promise(r => { const d = indexedDB.deleteDatabase('tandem'); d.onsuccess = d.onerror = () => r(true); })")
+    assert old.evaluate(OLD_OPEN) == "open"
+    a.reload()
+    a.wait_for_function(STARTED)
+    a.click("#demo")
+    show_part(a, "song")
+    keep_notes(a, "Only in the demo")
+    expect(a.locator("#chatwas")).to_be_hidden()
+    notes = a.locator("#notecount").text_content()
+    draft = a.evaluate("async () => JSON.stringify(await (" + IDB_GET + ")('draft'))")
+    assert old.evaluate(OLD_TIME_ONLY) == "written"
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text(notes)
+    expect(a.locator("#chatnotes")).to_have_value("")
+    expect(a.locator("#chatwas")).to_be_visible()
+    # Still offered after another reload, before it is taken.
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#chatwas")).to_be_visible()
+    a.click("#chatwasgo")
+    expect(a.locator("#chatnotes")).to_have_value("Only in the demo")
+    expect(a.locator("#chatwas")).to_be_hidden()
+    expect(a.locator("#status")).to_contain_text("The conversation from before is back.")
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#chatnotes")).to_have_value("Only in the demo")
+    expect(a.locator("#chatwas")).to_be_hidden()
+    assert a.evaluate("async () => JSON.stringify(await (" + IDB_GET + ")('draft'))") == draft
+    assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-song-was'))") is None
 
 
 @pytest.mark.parametrize("same_tempo", [False, True])

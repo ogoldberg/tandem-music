@@ -27,6 +27,10 @@ export const DRAFT_TIME_KEY = "draft-changed";
 // this, so start-up sees its draft as another song even when it looks the same as this song's.
 export const DRAFT_STAMP_KEY = "draft-song-stamp";
 export const draftStamp = time => time ?? null;
+// #214 review round 25: {song, was}: the draft was given the song id `song` at start-up because its time had moved since
+// `was` was stamped beside it, so a studio from before JAM.1 wrote the time, and then either its draft write failed or it
+// wrote a draft that looks the same. Nobody can tell which, so `was`'s conversation is kept to be brought back.
+export const DRAFT_WAS_KEY = "draft-song-was";
 // #214 review round 23: the time a studio of this release writes as DRAFT_TIME_KEY and stamps beside the song id: never a
 // whole number of milliseconds, so it can never equal a time a studio from before JAM.1 writes (always Date.now(), whole),
 // even in the same millisecond. `changed` is when the draft changed in this write, else the time read stays (half a

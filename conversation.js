@@ -1,4 +1,4 @@
-import { DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_TIME_KEY, DRAFT_STAMP_KEY, draftStamp, stampWrites, draftDigest } from "./storage.js";
+import { DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_TIME_KEY, DRAFT_STAMP_KEY, DRAFT_WAS_KEY, draftStamp, stampWrites, draftDigest } from "./storage.js";
 
 // JAM.1: the conversation belongs to the song. The chat's turns and the session notes are kept with the
 // song (on the device beside the draft, with each version, conversation.json in the Tandem file and the
@@ -29,7 +29,7 @@ export const conversationKey = song => CONVERSATION_PREFIX + song;
 export const conversationKeys = song => [conversationKey(song), CONVERSATIONS_KEY];
 // #214 review round 1: the draft's song, an id written beside the draft with every draft write; start-up reads the draft
 // song's conversation.
-export { DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_TIME_KEY, DRAFT_STAMP_KEY, draftDigest };
+export { DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_TIME_KEY, DRAFT_STAMP_KEY, DRAFT_WAS_KEY, draftDigest };
 // #214 review round 22: the keys a draft write reads, in one transaction with its writes: conversationKeys and the
 // draft's time, which draftWrites stamps beside the song id.
 export const draftKeys = song => [...conversationKeys(song), DRAFT_TIME_KEY];
@@ -184,10 +184,41 @@ export function draftSongOf(draft, draftSong, digest, stamp, time) {
 // #214 review round 3: the writes start-up makes to give the draft it read (`draft`, with `draftSong` beside it) the
 // tab's song id, only while neither the draft nor the id beside it changed since (another tab saved in between).
 // Round 21: stamped with the draft's time read in the same transaction (`nowTime`, start-up reads claimKeys).
+// Round 25: `was`, the earlier song draftWasOf gives, is written beside the new id (DRAFT_WAS_KEY) to be brought back.
 export const claimKeys = [DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_TIME_KEY];
-export function claimWrites(draft, draftSong, nowDraft, nowSong, song, nowTime = null) {
+export function claimWrites(draft, draftSong, nowDraft, nowSong, song, nowTime = null, was = null) {
   const digest = draftDigest(draft);
-  return nowSong === draftSong && draftDigest(nowDraft) === digest ? [[DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest], ...stampWrites(nowTime)] : [];
+  if (nowSong !== draftSong || draftDigest(nowDraft) !== digest) return [];
+  return [[DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest], ...stampWrites(nowTime), ...(was ? [[DRAFT_WAS_KEY, { song, was }]] : [])];
+}
+
+// #214 review round 25: the song whose id is stored beside a draft that is still the one it was written with, when the
+// draft is another song only because its time moved since (draftSongOf gives none): a studio from before JAM.1 wrote the
+// time, then either its draft write failed (the draft is still that song's) or it wrote this same draft (another song).
+// They look the same, so the draft is another song and that song's conversation is offered to bring back; else null.
+export function draftWasOf(draft, draftSong, digest, stamp, time) {
+  return typeof draftSong === "string" && draftSong !== "" && digest === draftDigest(draft) &&
+    draftSongOf(draft, draftSong, digest, stamp, time) === null ? draftSong : null;
+}
+
+// The earlier song the record stored under DRAFT_WAS_KEY offers for `song`, the draft's: its `was` while it was written
+// for this song, else null.
+export function wasOffered(record, song) {
+  const ok = !!record && typeof record === "object" && record.song === song && typeof record.was === "string" && record.was !== "" && record.was !== song;
+  return ok ? record.was : null;
+}
+
+// The keys bringing the earlier conversation back reads and writes in one transaction, and its writes given what they
+// read: the draft is that song again (its id beside the draft, the list naming it as the draft's) and the record goes,
+// only while the draft is still `song`'s with the record offering `was`, `was`'s conversation is stored with something
+// in it, and `song` has nothing of its own. Returns [writes, the conversation brought back], or [[], null].
+export const takeBackKeys = (song, was) => [DRAFT_SONG_KEY, DRAFT_WAS_KEY, conversationKey(was), conversationKey(song), CONVERSATIONS_KEY];
+export function takeBackWrites([draftSong, record, earlier, own, list], song) {
+  const was = wasOffered(record, song);
+  const back = was && draftSong === song ? storedFor(earlier, was) : null;
+  const mine = storedFor(own, song);
+  if (!back || !hasConversation(back) || (mine && hasConversation(mine))) return [[], null];
+  return [[[DRAFT_SONG_KEY, was], [DRAFT_WAS_KEY, undefined], [CONVERSATIONS_KEY, { ...readSongs(list), draft: was }]], back];
 }
 
 const sameNotes = (a, b) => JSON.stringify(cleanNotes(a)) === JSON.stringify(cleanNotes(b));
