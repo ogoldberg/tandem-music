@@ -7,7 +7,7 @@ import {
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, withPending, restoreWrites, latestFor, mergeNotes, noteLines,
-  mergeNoteLines, createPendingEdits,
+  mergeNoteLines, createPendingEdits, draftWritesWith,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -452,16 +452,18 @@ function studioTalk(stored) {
     if (ok) { store.value = storedConversation(next, "song"); resolve(next); } else reject(new Error("write aborted"));
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
-  const body = [line("function talkWrite("), line("function keepReply("), line("function keepNotes(")].join("\n");
+  const body = [line("function talkWrite("), line("const talkBad="), line("function talkUnsaved("), line("function talkOpen("),
+    line("function talkRescue("), line("function keepReply("), line("function keepNotes("), line("function keepRestored(")].join("\n");
   const make = new Function("env", "withReply", "replyWrites", "notesWrites", "mergeNotes", "mergeNoteLines", "withPending",
-    "latestFor", "NOTES_MAX", "conversationKeys", "notesText", `
+    "latestFor", "NOTES_MAX", "conversationKeys", "notesText", "restoreWrites", "cleanConversation", `
     let {chatNow, songSerial, notesTyped, notesBase, chats, talkEdits, kv} = env;
-    const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {};
+    const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {};
     const $ = () => ({ value: "" });
     ${body}
-    return { keepReply, keepNotes, now: () => chatNow };`);
+    return { keepReply, keepNotes, keepRestored, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
+      setKv: v => { kv = v; }, setNow: c => { chatNow = c; } };`);
   return Object.assign(env, make(env, withReply, replyWrites, notesWrites, mergeNotes, mergeNoteLines, withPending, latestFor,
-    NOTES_MAX, conversationKeys, notesText));
+    NOTES_MAX, conversationKeys, notesText, restoreWrites, cleanConversation));
 }
 
 for (const first of ["kept", "aborted", "in flight"]) {
@@ -509,4 +511,104 @@ test("#214 review round 18: an aborted notes edit and an aborted reply are both 
   const c = cleanConversation(t.store.value);
   assert.deepEqual(c.turns.map(x => x.content), ["Q", "A."]);
   assert.deepEqual(c.notes, ["From the reply", "Third"]);
+});
+
+test("#214 review round 19: a draft written while an earlier reply waits keeps that reply once", async () => {
+  // The first reply's write aborts; a draft write (the next reply's tempo change) lands before that reply's own write,
+  // with nothing stored for the song: the draft writes the reply waiting, so the next write does not add it again.
+  const t = studioTalk(undefined);
+  t.keepReply({ user: "First question", assistant: "First answer.", sent: ["Base"], notes: null });
+  await t.run(false);
+  const [writes, keeps] = draftWritesWith(undefined, undefined, "song", { bpm: 120 }, t.now(), t.talkEdits.of(1));
+  const written = writes.find(([k]) => k === conversationKey("song"));
+  assert.ok(written);
+  t.store.value = written[1];
+  t.talkEdits.kept(1, keeps);
+  t.keepReply({ user: "Second question", assistant: "Second answer.", sent: ["Base"], notes: null });
+  await t.run();
+  assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content),
+    ["First question", "First answer.", "Second question", "Second answer."]);
+  // Without the pending edits handed over (the old draft write), the tab's conversation would be written as it shows.
+  const stale = draftWritesWith(undefined, undefined, "song", { bpm: 120 }, t.now(), []);
+  assert.deepEqual(stale[1], []);
+});
+
+test("#214 review round 19: a draft write over a stored conversation keeps no pending edit", () => {
+  const stored = storedConversation({ turns: [], notes: ["Base"] }, "song");
+  const edit = { local: { turns: [], notes: ["Base"] }, base: ["Base"], mine: ["Base", "New"] };
+  const [writes, keeps] = draftWritesWith(stored, undefined, "song", { bpm: 120 }, { turns: [], notes: ["Base", "New"] }, [edit]);
+  assert.ok(!writes.some(([k]) => k === conversationKey("song")));
+  assert.deepEqual(keeps, []);
+});
+
+test("#214 review round 19: recovery closes once a lost edit is kept by a later write", async () => {
+  const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+  t.keepNotes(["Base", "Mine"], ["Base"]);
+  await t.run(false);
+  assert.equal(t.talkUnsaved(), true);
+  t.keepNotes([...t.now().notes, "More"], t.now().notes);
+  assert.equal(t.talkOpen(1), true);
+  await t.run();
+  assert.equal(t.talkUnsaved(), false);
+  assert.equal(t.talkOpen(1), false);
+  assert.deepEqual(cleanConversation(t.store.value).notes, ["Base", "Mine", "More"]);
+});
+
+test("#214 review round 19: an edit still on its way is not a lost one", async () => {
+  const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+  t.keepNotes(["Base", "Mine"], ["Base"]);
+  assert.equal(t.talkUnsaved(), false);
+  assert.equal(t.talkOpen(1), true);
+  await t.run();
+  assert.equal(t.talkOpen(1), false);
+});
+
+test("#214 review round 19: Undo back to a song keeps a note whose write failed", async () => {
+  const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+  t.keepNotes(["Base", "Edited"], ["Base"]);
+  await t.run(false);
+  // Back on the song (restore), the tab shows its own copy with the edit; the stored one lacks it.
+  t.keepRestored();
+  await t.run();
+  assert.deepEqual(t.now().notes, ["Base", "Edited"]);
+  assert.deepEqual(cleanConversation(t.store.value).notes, ["Base", "Edited"]);
+  assert.equal(t.talkUnsaved(), false);
+});
+
+test("#214 review round 19: with no storage on this device, a notes edit says it was not kept and recovery opens", () => {
+  const t = studioTalk(undefined);
+  t.setKv(null);
+  const told = [];
+  t.keepNotes(["Base", "Mine"], ["Base"], (over, unsaved) => told.push(unsaved));
+  assert.deepEqual(told, [true]);
+  assert.equal(t.talkUnsaved(), true);
+  t.talkRescue(1);
+  assert.equal(t.talkUnsaved(), false);
+  t.keepReply({ user: "Q", assistant: "A.", sent: ["Base", "Mine"], notes: null });
+  assert.equal(t.talkUnsaved(), true);
+});
+
+test("#214 review round 19: restoreWrites carries pending edits over a stored or missing conversation", () => {
+  const edit = { local: { turns: [], notes: ["Base"] }, base: ["Base"], mine: ["Base", "Edited"] };
+  const stored = storedConversation({ turns: [], notes: ["Base"] }, "song");
+  assert.deepEqual(restoreWrites(stored, undefined, "song", { turns: [], notes: ["Base", "Edited"] }, [edit])[1].notes, ["Base", "Edited"]);
+  assert.deepEqual(restoreWrites(undefined, undefined, "song", { turns: [], notes: ["Base", "Edited"] }, [edit])[1].notes, ["Base", "Edited"]);
+  assert.deepEqual(restoreWrites(stored, undefined, "song", { turns: [], notes: ["Base", "Edited"] })[0], []);
+});
+
+test("#214 review round 19: a draft written while a later reply's own write waits leaves that reply to it", async () => {
+  // The reviewer's order: the first reply's write aborts; the second reply's action writes the draft before the second
+  // reply's own write runs. The draft keeps the first (lost) reply only; the second reply's write adds the second once.
+  const t = studioTalk(undefined);
+  t.keepReply({ user: "First question", assistant: "First answer.", sent: ["Base"], notes: null });
+  await t.run(false);
+  t.keepReply({ user: "Second question", assistant: "Second answer.", sent: ["Base"], notes: null });
+  const [writes, keeps] = draftWritesWith(undefined, undefined, "song", { bpm: 119 }, t.now(), t.talkEdits.of(1));
+  t.store.value = writes.find(([k]) => k === conversationKey("song"))[1];
+  assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content), ["First question", "First answer."]);
+  t.talkEdits.kept(1, keeps);
+  await t.run();
+  assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content),
+    ["First question", "First answer.", "Second question", "Second answer."]);
+  assert.equal(t.talkUnsaved(), false);
 });

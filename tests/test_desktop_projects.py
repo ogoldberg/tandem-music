@@ -2254,6 +2254,76 @@ def test_a_failed_first_save_leaves_a_file_it_did_not_write(tmp_path, monkeypatc
     assert (folder / "original.wav").read_bytes() == b"arrived from sync"
 
 
+def test_a_file_that_replaces_ours_while_a_failed_first_save_takes_it_back_stays(tmp_path, monkeypatch):
+    # #214 review round 19: the rollback moves Tandem's name to a private one before it checks the file, so a sync
+    # that puts a new original.wav in place at that moment keeps it; only the file this save wrote is removed.
+    write, rename = pj._write_file, os.rename
+    state = {"rolling": False, "fired": False}
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            state["rolling"] = True
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    def sync_after_move(src, dst, *args, **kwargs):
+        rename(src, dst, *args, **kwargs)
+        if state["rolling"] and not state["fired"] and Path(src).name == "original.wav":
+            state["fired"] = True
+            Path(src).write_bytes(b"replacement")
+
+    def sync_after_move_noreplace(src, dst):
+        sync_after_move(src, dst)
+
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    monkeypatch.setattr(os, "rename", sync_after_move)
+    monkeypatch.setattr(pj, "_rename_noreplace", sync_after_move_noreplace)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    assert state["fired"]
+    assert (folder / "original.wav").read_bytes() == b"replacement"
+    assert sorted(p.name for p in folder.iterdir()) == ["original.wav"]
+
+
+def test_a_failed_first_save_is_taken_back_where_rename_cannot_refuse_to_replace(tmp_path, monkeypatch):
+    # #214 review round 19: a file system without a rename that refuses to replace still has the first save's files
+    # moved to a fresh private name and removed.
+    write = pj._write_file
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    def unsupported(src, dst):
+        raise OSError(errno.ENOTSUP, "no rename without replace")
+
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    with pytest.raises(OSError):
+        pj.write_folder(folder, {**_blank_song("first"), "original.wav": wav_bytes(0.2)})
+    assert [p.name for p in folder.iterdir()] == []
+
+
+def test_a_first_save_with_no_spare_descriptor_leaves_nothing_behind(tmp_path, monkeypatch):
+    # #214 review round 19: the descriptor the rollback needs is taken before the recording is put in place, so a save
+    # that cannot take it stops with nothing published and the folder is still empty for the next Save.
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(os, "dup", lambda fd: (_ for _ in ()).throw(OSError(errno.EMFILE, "Too many open files")))
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.EMFILE
+    monkeypatch.undo()
+    assert [p.name for p in folder.iterdir()] == []
+    pj.write_folder(pj.prepare_save_folder(folder), song)
+    assert pj.read_folder(folder)["original.wav"] == song["original.wav"]
+
+
 def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():
     # #214 review round 15: a folder whose save stopped after the new conversation replaced the visible one, over a song
     # with the same project bytes, zipped as it shows: the committed conversation was moved aside and is not in the file,

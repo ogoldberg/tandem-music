@@ -431,20 +431,26 @@ def _write_file(folder, name, data):
     """Write one file beside its final name and move it into place. #198 review round 29: only while the staging name
     still holds the file Tandem wrote; a file put there meanwhile stops the save and is left as it is."""
     tmp = _stage_file(folder, name, data)
+    held = None
     try:
+        published = _PUBLISHED.get()
+        if published is not None:
+            # #214 review round 19: the descriptor the rollback needs is taken before the file is put in place, so a
+            # save that cannot take one (no spare descriptor) stops with nothing published.
+            held = os.dup(tmp.fd)
         if not _same_file(tmp.fd, tmp):
             raise _changed_while_saved(folder, name)
         os.replace(tmp, folder / name)
-        if not _same_file(tmp.fd, folder / name):
-            raise _changed_while_saved(folder, name)
-        published = _PUBLISHED.get()
         if published is not None:
-            held = os.dup(tmp.fd)
             old = published.pop(name, None)
-            published[name] = held
+            published[name], held = held, None
             if old is not None:
                 os.close(old)
+        if not _same_file(tmp.fd, folder / name):
+            raise _changed_while_saved(folder, name)
     finally:
+        if held is not None:
+            os.close(held)
         _drop_staged(tmp)
 
 
@@ -833,12 +839,29 @@ def _undo_first_save(folder, published):
     at one of Tandem's names meanwhile, from a sync or another app, stays."""
     for name, held in published.items():
         path = folder / name
+        # #214 review round 19: the name is first moved to a private one, without replacing anything, and only then
+        # checked, so a file a sync puts at Tandem's name meanwhile is never the one removed; a file there that is not
+        # this save's goes back where it was (or is kept beside it), never deleted.
+        aside = folder / f".{name}.{secrets.token_hex(4)}.undo"
         try:
-            info = os.lstat(path)
-            if stat.S_ISREG(info.st_mode) and os.path.samestat(os.fstat(held), info):
-                path.unlink()
+            try:
+                _rename_noreplace(path, aside)
+            except OSError as error:
+                if error.errno != errno.ENOTSUP:
+                    raise
+                # No rename without replace here: the private name is a fresh random one, so a plain move is safe.
+                os.rename(path, aside)
         except OSError:
-            pass
+            continue
+        try:
+            info = os.lstat(aside)
+            ours = stat.S_ISREG(info.st_mode) and os.path.samestat(os.fstat(held), info)
+        except OSError:
+            ours = False
+        if ours:
+            aside.unlink(missing_ok=True)
+        else:
+            _put_back(aside, path)
 
 
 def _write_in_order(folder, files, order, made, talk, bound, talk_sha):

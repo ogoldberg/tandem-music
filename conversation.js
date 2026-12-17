@@ -151,6 +151,21 @@ export function draftWrites(stored, list, song, project, c) {
   return [...writes, ...conversationWrites(list, song, c, song)];
 }
 
+// #214 review round 19: draftWrites with the song's pending edits (createPendingEdits): with none stored for the song,
+// the conversation written is the tab's from before the oldest of them (never `local`, which already shows them, so the
+// next conversation write, which carries them, would add them twice), with the leading ones whose writes failed (`lost`)
+// applied; an edit whose own write is still on its way is left to that write. Returns [writes, the pending edits these
+// writes keep]: those lost ones, when the conversation is written, else none.
+export function draftWritesWith(stored, list, song, project, local, pending = null) {
+  const edits = pending == null ? [] : [].concat(pending);
+  const flush = edits.length > 0 && !storedFor(stored, song);
+  const lost = [];
+  for (const e of edits) { if (!e.lost) break; lost.push(e); }
+  const c = flush ? withPending(latestFor(stored, list, song, edits[0].local), lost) : local;
+  const writes = draftWrites(stored, list, song, project, c);
+  return [writes, flush && writes.some(([k]) => k === conversationKey(song)) ? lost : []];
+}
+
 // #214 review round 3: the draft's song id as start-up reads it: the id stored beside the draft while the digest stored
 // with it is the draft's, else none (the draft was written by a Tandem from before JAM.1, so it is another song).
 export function draftSongOf(draft, draftSong, digest) {
@@ -223,6 +238,10 @@ export function createPendingEdits() {
     of(serial) {
       return [...(lists.get(serial) ?? [])];
     },
+    // #214 review round 19: every song's edits, for the recovery state (an edit whose write failed is marked `lost`).
+    all() {
+      return [...lists.values()].flat();
+    },
   };
 }
 
@@ -271,10 +290,18 @@ export function notesWrites(stored, list, song, local, notes, base = cleanConver
 // `local`, the tab's own, written. Returns [writes, the song's conversation].
 // Round 10: a song whose conversation was removed past SONGS_KEPT comes back with `local` only when that is the one it
 // had (mayKeep), else with none.
-export function restoreWrites(stored, list, song, local) {
+// #214 review round 19: `pending`, the song's edits whose writes are not known to have succeeded (withPending), are
+// carried as replyWrites carries them: applied to the stored conversation (or, with none stored, to the tab's from before
+// the oldest of them), so Undo back to a song never drops a note or reply whose write failed.
+export function restoreWrites(stored, list, song, local, pending = null) {
+  const edits = pending == null ? [] : [].concat(pending);
   const theirs = storedFor(stored, song);
-  if (theirs) return [[], theirs];
-  const c = latestFor(stored, list, song, local);
+  if (theirs) {
+    if (!edits.length) return [[], theirs];
+    const next = withPending(theirs, edits);
+    return [conversationWrites(list, song, next), next];
+  }
+  const c = edits.length ? withPending(latestFor(stored, list, song, edits[0].local), edits) : latestFor(stored, list, song, local);
   return [keepWrites(stored, list, song, c), c];
 }
 
