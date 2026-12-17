@@ -8,7 +8,7 @@ import {
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, withPending, restoreWrites, latestFor, mergeNotes, noteLines,
   mergeNoteLines, createPendingEdits, draftWritesWith, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, draftKeys, claimKeys,
-  DRAFT_WAS_KEY, draftWasOf, wasOffered, takeBackKeys, takeBackWrites,
+  DRAFT_WAS_KEY, draftWasOf, wasOffered, wasToKeep, takeBackKeys, takeBackWrites,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -713,8 +713,13 @@ test("#214 round 25: a draft whose time an older Tandem moved keeps the earlier 
 test("#214 round 25: bringing the earlier conversation back makes the draft that song again, only while nothing changed", () => {
   const earlier = storedConversation({ turns: [], notes: ["bridge"] }, "song");
   const list = { songs: [{ song: "song" }], draft: "song", gone: [] };
-  assert.deepEqual(takeBackKeys("new", "song"), [DRAFT_SONG_KEY, DRAFT_WAS_KEY, conversationKey("song"), conversationKey("new"), CONVERSATIONS_KEY]);
-  const [writes, back] = takeBackWrites(["new", { song: "new", was: "song" }, earlier, undefined, list], "new");
+  // Round 27: the draft as the claim left it, the new song's: its digest, and its stamp beside its time.
+  const draft = { notes: [{ m: 60, t: 0, d: 1 }], drums: [] };
+  const claimed = new Map(claimWrites(draft, "song", draft, "song", "new", 101, "song"));
+  const mine = [draft, claimed.get(DRAFT_DIGEST_KEY), claimed.get(DRAFT_STAMP_KEY), claimed.get(DRAFT_TIME_KEY) ?? 101];
+  assert.deepEqual(takeBackKeys("new", "song"), [DRAFT_SONG_KEY, DRAFT_WAS_KEY, conversationKey("song"), conversationKey("new"), CONVERSATIONS_KEY,
+    DRAFT_KEY, DRAFT_DIGEST_KEY, DRAFT_STAMP_KEY, DRAFT_TIME_KEY]);
+  const [writes, back] = takeBackWrites(["new", { song: "new", was: "song" }, earlier, undefined, list, ...mine], "new");
   assert.deepEqual(back, { turns: [], notes: ["bridge"] });
   const w = new Map(writes);
   assert.equal(w.get(DRAFT_SONG_KEY), "song");
@@ -722,11 +727,38 @@ test("#214 round 25: bringing the earlier conversation back makes the draft that
   assert.ok(w.has(DRAFT_WAS_KEY), "the record is removed");
   assert.equal(w.get(CONVERSATIONS_KEY).draft, "song", "the earlier song is the draft's again, so it is never removed");
   // Another tab took the draft, the new song has a conversation of its own, or the earlier one is gone: nothing is written.
-  assert.deepEqual(takeBackWrites(["other", { song: "new", was: "song" }, earlier, undefined, list], "new"), [[], null]);
+  assert.deepEqual(takeBackWrites(["other", { song: "new", was: "song" }, earlier, undefined, list, ...mine], "new"), [[], null]);
   const own = storedConversation({ turns: [], notes: ["mine"] }, "new");
-  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, earlier, own, list], "new"), [[], null]);
-  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, undefined, undefined, list], "new"), [[], null]);
-  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, storedConversation({}, "song"), undefined, list], "new"), [[], null]);
+  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, earlier, own, list, ...mine], "new"), [[], null]);
+  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, undefined, undefined, list, ...mine], "new"), [[], null]);
+  assert.deepEqual(takeBackWrites(["new", { song: "new", was: "song" }, storedConversation({}, "song"), undefined, list, ...mine], "new"), [[], null]);
   // An empty conversation stored for the new song is none of its own.
-  assert.equal(takeBackWrites(["new", { song: "new", was: "song" }, earlier, storedConversation({}, "new"), list], "new")[1].notes[0], "bridge");
+  assert.equal(takeBackWrites(["new", { song: "new", was: "song" }, earlier, storedConversation({}, "new"), list, ...mine], "new")[1].notes[0], "bridge");
+});
+
+test("#214 round 27: a draft an older Tandem saved after the offer is never given the earlier song back", () => {
+  const draft = { notes: [{ m: 60, t: 0, d: 1 }], drums: [] };
+  const db = new Map(draftWrites(null, null, "previous", draft, { turns: [], notes: ["bridge"] }, null, 100));
+  for (const [k, v] of claimWrites(draft, "previous", draft, "previous", "current", 101, "previous")) db.set(k, v);
+  const rows = () => takeBackKeys("current", "previous").map(k => db.get(k));
+  assert.ok(takeBackWrites(rows(), "current")[1], "offered while the draft is still the current song's");
+  // The older tab saves another draft: its time, then the draft; the id and the record stay as they were.
+  db.set(DRAFT_KEY, { notes: [], drums: [] });
+  db.set(DRAFT_TIME_KEY, 102);
+  assert.deepEqual(takeBackWrites(rows(), "current"), [[], null]);
+  // Its time alone moving is enough: the draft is then another song too.
+  db.set(DRAFT_KEY, draft);
+  assert.deepEqual(takeBackWrites(rows(), "current"), [[], null]);
+});
+
+test("#214 round 27: a second failed draft write from an older Tandem keeps the first one's earlier song", () => {
+  const record = { song: "middle", was: "first" };
+  // The song the first such write made has nothing of its own: the earlier song is carried forward.
+  assert.equal(wasToKeep("middle", record, undefined), "first");
+  assert.equal(wasToKeep("middle", record, storedConversation({}, "middle")), "first");
+  // A conversation of its own makes it the song to bring back; a record for another song, or none, changes nothing.
+  assert.equal(wasToKeep("middle", record, storedConversation({ turns: [], notes: ["its own"] }, "middle")), "middle");
+  assert.equal(wasToKeep("middle", { song: "other", was: "first" }, undefined), "middle");
+  assert.equal(wasToKeep("middle", undefined, undefined), "middle");
+  assert.equal(wasToKeep(null, record, undefined), null);
 });

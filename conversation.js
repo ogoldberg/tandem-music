@@ -201,6 +201,16 @@ export function draftWasOf(draft, draftSong, digest, stamp, time) {
     draftSongOf(draft, draftSong, digest, stamp, time) === null ? draftSong : null;
 }
 
+// #214 review round 27: the earlier song start-up keeps when the draft is another song only because its time moved
+// (`moved`, draftWasOf): `moved` itself, unless the record offers an earlier song for `moved` and `moved` has no
+// conversation of its own stored (`stored`, read under conversationKey(moved)): then `moved` is only the song a first
+// such write made, and the earlier song is carried forward, so a second such write never drops the offer.
+export function wasToKeep(moved, record, stored) {
+  const prior = moved ? wasOffered(record, moved) : null;
+  const own = prior ? storedFor(stored, moved) : null;
+  return prior && !(own && hasConversation(own)) ? prior : moved;
+}
+
 // The earlier song the record stored under DRAFT_WAS_KEY offers for `song`, the draft's: its `was` while it was written
 // for this song, else null.
 export function wasOffered(record, song) {
@@ -212,10 +222,14 @@ export function wasOffered(record, song) {
 // read: the draft is that song again (its id beside the draft, the list naming it as the draft's) and the record goes,
 // only while the draft is still `song`'s with the record offering `was`, `was`'s conversation is stored with something
 // in it, and `song` has nothing of its own. Returns [writes, the conversation brought back], or [[], null].
-export const takeBackKeys = (song, was) => [DRAFT_SONG_KEY, DRAFT_WAS_KEY, conversationKey(was), conversationKey(song), CONVERSATIONS_KEY];
-export function takeBackWrites([draftSong, record, earlier, own, list], song) {
+// Round 27: "still `song`'s" is draftSongOf's reading of the draft, its digest, stamp and time in the same transaction,
+// so a draft a studio from before JAM.1 saved after the offer (which leaves the id and the record as they were) is
+// never given the earlier song's id; the offer then stays.
+export const takeBackKeys = (song, was) => [DRAFT_SONG_KEY, DRAFT_WAS_KEY, conversationKey(was), conversationKey(song), CONVERSATIONS_KEY,
+  DRAFT_KEY, DRAFT_DIGEST_KEY, DRAFT_STAMP_KEY, DRAFT_TIME_KEY];
+export function takeBackWrites([draftSong, record, earlier, own, list, draft, digest, stamp, time], song) {
   const was = wasOffered(record, song);
-  const back = was && draftSong === song ? storedFor(earlier, was) : null;
+  const back = was && draftSongOf(draft, draftSong, digest, stamp, time) === song ? storedFor(earlier, was) : null;
   const mine = storedFor(own, song);
   if (!back || !hasConversation(back) || (mine && hasConversation(mine))) return [[], null];
   return [[[DRAFT_SONG_KEY, was], [DRAFT_WAS_KEY, undefined], [CONVERSATIONS_KEY, { ...readSongs(list), draft: was }]], back];

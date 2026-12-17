@@ -18,11 +18,12 @@ TABLE = """async () => { const g = await import('/guide.js');
 # Shown only in a state the example song is not in: the Mac app's controls, the MIDI ports (after Connect MIDI), the harmony
 # line trial (after Create harmony), a drawn line's Keep and Cancel, the comp controls (two takes), a chosen section's tools,
 # the practice bar and range, the version limit's question, the sung harmony's
-# own controls (once it is sung), the Mac app's folder buttons and RESUME.1's Welcome back card (only on reopening).
+# own controls (once it is sung), the Mac app's folder buttons, RESUME.1's Welcome back card (only on reopening) and JAM.1's
+# Bring it back (only after an older Tandem's draft write failed).
 STATE = set(MAC_APP + MIDI_PORTS + LINE_TRIAL + DRAWN_LINE + SHAPE_TRIAL + TAKES + SECTION_TOOLS + PRACTICE_BAR + RANGE_BOX + VERSION_FULL
             + ["gvoice2next", "gvoice2keep", "gvoice2cancel", "gopenfolder", "gsavefolder",
                "playvoice2sung", "voice2sungmute", "removevoice2sung", "gsharevoice", "gideafit",
-               "gresumekeep", "gresumenew", "melodyheard"])
+               "gresumekeep", "gresumenew", "melodyheard", "chatwasgo"])
 
 CHECK = """([ids, controls, holder]) => ids.map(id => {
   const { via } = controls[id], el = via ? document.querySelector(via) : document.getElementById(id);

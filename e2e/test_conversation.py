@@ -562,11 +562,9 @@ OLD_TIME_ONLY = """() => new Promise(resolve => {
 })"""
 
 
-def test_an_older_tandems_failed_draft_write_leaves_the_conversation_to_bring_back(studio):
-    # #214 review round 25: an older tab writes the draft's time, then its draft write fails. The draft is this song's,
-    # but it looks the same as a draft that older tab wrote the same, which is another song. So the draft opens as
-    # another song, and this song's conversation is offered to bring back; brought back, it stays the draft's.
-    a = studio
+def offered_after_a_failed_old_write(a):
+    # The example with a note only in its conversation, then an older tab's draft write whose time lands and whose draft
+    # does not; reloaded, the conversation is offered to bring back. Returns the older tab, the note count and the draft.
     old = a.context.new_page()
     old.goto(a.url.split("?")[0].rstrip("/") + "/manifest.webmanifest")
     assert old.evaluate("() => new Promise(r => { const d = indexedDB.deleteDatabase('tandem'); d.onsuccess = d.onerror = () => r(true); })")
@@ -586,6 +584,23 @@ def test_an_older_tandems_failed_draft_write_leaves_the_conversation_to_bring_ba
     expect(a.locator("#notecount")).to_have_text(notes)
     expect(a.locator("#chatnotes")).to_have_value("")
     expect(a.locator("#chatwas")).to_be_visible()
+    return old, notes, draft
+
+
+def test_an_older_tandems_failed_draft_write_leaves_the_conversation_to_bring_back(studio):
+    # #214 review round 25: an older tab writes the draft's time, then its draft write fails. The draft is this song's,
+    # but it looks the same as a draft that older tab wrote the same, which is another song. So the draft opens as
+    # another song, and this song's conversation is offered to bring back; brought back, it stays the draft's.
+    a = studio
+    old, notes, draft = offered_after_a_failed_old_write(a)
+    # Round 27: a second such write, after start-up gave the draft an id of its own, still offers the same conversation.
+    assert old.evaluate(OLD_OPEN) == "open"
+    assert old.evaluate(OLD_TIME_ONLY) == "written"
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text(notes)
+    expect(a.locator("#chatwas")).to_be_visible()
     # Still offered after another reload, before it is taken.
     a.reload()
     a.wait_for_function(STARTED)
@@ -602,6 +617,26 @@ def test_an_older_tandems_failed_draft_write_leaves_the_conversation_to_bring_ba
     expect(a.locator("#chatwas")).to_be_hidden()
     assert a.evaluate("async () => JSON.stringify(await (" + IDB_GET + ")('draft'))") == draft
     assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-song-was'))") is None
+
+
+def test_a_draft_an_older_tandem_saves_after_the_offer_never_takes_the_conversation_back(studio):
+    # #214 review round 27: after the offer, the older tab saves another draft (its time, then the draft), leaving the
+    # song id and the offer beside it as they were. Bring it back reads the draft in the same transaction: it is another
+    # song now, so nothing is written, the offer stays stored, and the older tab's draft opens as a song of its own.
+    a = studio
+    old, notes, draft = offered_after_a_failed_old_write(a)
+    blank = {"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
+             "notes": [], "drums": []}
+    assert old.evaluate(OLD_OPEN) == "open"
+    assert old.evaluate(OLD_DRAFT_WRITE, blank) == "written"
+    a.click("#chatwasgo")
+    expect(a.locator("#status")).to_contain_text("could not be brought back")
+    assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-song-was'))") is not None
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text("0 notes")
+    expect(a.locator("#chatnotes")).to_have_value("")
 
 
 @pytest.mark.parametrize("same_tempo", [False, True])
