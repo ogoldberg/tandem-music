@@ -453,6 +453,39 @@ def test_studio_update_waits_for_a_draft_the_device_did_not_keep_to_be_downloade
         assert page.evaluate("window.fix6Version") == "deploy 2"
 
 
+# #214 review round 16: a write of the song's conversation is aborted while fix8FailTalk is set.
+FAIL_TALK = """() => { window.fix8FailTalk = true; const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) { const req = put.call(this, value, key);
+    if (window.fix8FailTalk && String(key).startsWith('conversation:')) this.transaction.abort(); return req; }; }"""
+
+
+def test_studio_update_waits_for_a_conversation_the_device_did_not_keep_to_be_downloaded(browser, app_copy, copy_server,
+                                                                                         tmp_path):
+    from conftest import show_part
+    with studio_on(browser, copy_server) as page:
+        deploy(app_copy)
+        assert update_settled(page)["waiting"]
+        show_part(page, "song")
+        page.evaluate(FAIL_TALK)
+        page.fill("#chatnotes", "Keep the bridge quiet")
+        page.dispatch_event("#chatnotes", "change")
+        expect(page.locator("#status")).to_contain_text("Could not keep the conversation on this device")
+        expect(page.locator("#chatnotes")).to_have_value("Keep the bridge quiet")
+        expect(page.locator("#audiorescue")).to_be_visible()
+        update_is_refused(page, DRAFT_UNKEPT)
+        with page.expect_download() as got:
+            page.click("#audiorescue")
+        saved = tmp_path / got.value.suggested_filename
+        got.value.save_as(saved)
+        with zipfile.ZipFile(saved) as z:
+            assert json.loads(z.read("conversation.json"))["notes"] == ["Keep the bridge quiet"]
+        expect(page.locator("#audiorescue")).to_be_hidden()
+        with page.expect_navigation():
+            page.click("#swupdate")
+        page.wait_for_function(STARTED)
+        assert page.evaluate("window.fix6Version") == "deploy 2"
+
+
 def test_studio_update_goes_once_a_later_draft_write_is_kept(browser, app_copy, copy_server):
     with studio_on(browser, copy_server) as page:
         deploy(app_copy)

@@ -811,43 +811,22 @@ def _undo_conversation(folder, change):
             pass
 
 
-def write_folder(folder, files):
-    """Write a project's files into its folder. Each file is written beside its final name and moved
-    into place, recordings first and the project last; Tandem's files the project no longer has (a
-    tuned take that was dropped) are removed, and every other file in the folder is left alone."""
-    folder = Path(folder)
-    files = dict(files)
-    made = files.pop(MADE, None)
-    # #214 review round 3: the conversation is put in place (or Tandem's own removed) just before the project, and put
-    # back if the project is not written, so the folder never pairs one song's project with another's conversation.
-    order = _recordings(files) + [CONVERSATION, FILES["project"], FILES["meta"]]
-    talk = files.get(CONVERSATION)
-    # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
-    # first file is written, so the folder never holds the new recordings beside the old project.json. #214 review
-    # round 3: conversation.json only when the save writes one; a folder of the person's at that name is otherwise left
-    # alone, as before JAM.1.
-    for name in dict.fromkeys([*_recordings(files), *([CONVERSATION] if talk is not None else []), FILES["project"],
-                               FILES["meta"], *RECORDINGS, MADE]):
-        if (folder / name).is_dir() and not (folder / name).is_symlink():
-            raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
-    # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
-    # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
-    if made is not None and _made_present(folder) and not _is_tandem_made(folder):
-        raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
-    # #214 review round 1: a conversation.json Tandem did not write stops a save that has a conversation before anything
-    # is written, and a save without one leaves it alone.
-    if CONVERSATION in files and _conversation_present(folder) and not _is_tandem_conversation(folder):
-        raise ProjectError(f"{CONVERSATION} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
-    # #214 review round 6: a conversation.json still in iCloud (only its placeholder here) stops the save before anything
-    # is written when it is Tandem's (tandem.json says a save wrote one) or when this save writes one: once downloaded
-    # it would come back beside the new project, as the last song's conversation or over this one's.
-    if not _conversation_present(folder) and (folder / f".{CONVERSATION}.icloud").exists() and (
-            talk is not None or _saved_conversation(folder)):
-        raise ProjectError(f"{CONVERSATION} is still in iCloud and not on this Mac yet; download the folder in Finder, then save again.")
+def _undo_first_save(folder, files):
+    """#214 review round 16: the files a first save made in its folder before it stopped (recordings, tandem.json) are
+    removed; only plain files at Tandem's names, so the folder is empty again as `prepare_save_folder` found it."""
+    for name in [*_recordings(files), FILES["meta"]]:
+        path = folder / name
+        try:
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+        except OSError:
+            pass
+
+
+def _write_in_order(folder, files, order, made, talk, bound, talk_sha):
+    """The files of `write_folder` written in `order`, the project last but tandem.json."""
     written = None
     talk_change = None
-    bound = _sha256(files[FILES["project"]])
-    talk_sha = _sha256(talk) if talk is not None else None
     for name in order:
         if name == FILES["meta"]:
             # #198 review round 17: made.txt is checked again where it is replaced or removed, after the recordings,
@@ -882,6 +861,52 @@ def write_folder(folder, files):
             _commit_conversation(folder, talk_change)
         else:
             _write_file(folder, name, files[name])
+
+
+def write_folder(folder, files):
+    """Write a project's files into its folder. Each file is written beside its final name and moved
+    into place, recordings first and the project last; Tandem's files the project no longer has (a
+    tuned take that was dropped) are removed, and every other file in the folder is left alone."""
+    folder = Path(folder)
+    files = dict(files)
+    made = files.pop(MADE, None)
+    # #214 review round 3: the conversation is put in place (or Tandem's own removed) just before the project, and put
+    # back if the project is not written, so the folder never pairs one song's project with another's conversation.
+    order = _recordings(files) + [CONVERSATION, FILES["project"], FILES["meta"]]
+    talk = files.get(CONVERSATION)
+    # #198 review round 8: a folder where one of Tandem's files goes (written or removed) stops the save before the
+    # first file is written, so the folder never holds the new recordings beside the old project.json. #214 review
+    # round 3: conversation.json only when the save writes one; a folder of the person's at that name is otherwise left
+    # alone, as before JAM.1.
+    for name in dict.fromkeys([*_recordings(files), *([CONVERSATION] if talk is not None else []), FILES["project"],
+                               FILES["meta"], *RECORDINGS, MADE]):
+        if (folder / name).is_dir() and not (folder / name).is_symlink():
+            raise ProjectError(f"{name} in {folder.name} is a folder, not a file; move it out of the project folder and save again.")
+    # A made.txt Tandem did not write (a folder saved before PROV.1 with the person's own notes under that name) stops
+    # the save before anything is written, so it is never replaced; a save without made.txt leaves it alone.
+    if made is not None and _made_present(folder) and not _is_tandem_made(folder):
+        raise ProjectError(f"{MADE} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
+    # #214 review round 1: a conversation.json Tandem did not write stops a save that has a conversation before anything
+    # is written, and a save without one leaves it alone.
+    if CONVERSATION in files and _conversation_present(folder) and not _is_tandem_conversation(folder):
+        raise ProjectError(f"{CONVERSATION} in {folder.name} was not written by Tandem; move it out of the project folder and save again.")
+    # #214 review round 6: a conversation.json still in iCloud (only its placeholder here) stops the save before anything
+    # is written when it is Tandem's (tandem.json says a save wrote one) or when this save writes one: once downloaded
+    # it would come back beside the new project, as the last song's conversation or over this one's.
+    if not _conversation_present(folder) and (folder / f".{CONVERSATION}.icloud").exists() and (
+            talk is not None or _saved_conversation(folder)):
+        raise ProjectError(f"{CONVERSATION} is still in iCloud and not on this Mac yet; download the folder in Finder, then save again.")
+    bound = _sha256(files[FILES["project"]])
+    talk_sha = _sha256(talk) if talk is not None else None
+    # #214 review round 16: a first save (no project.json in the folder yet, so `prepare_save_folder` found it empty)
+    # that stops before its project is written takes back the files it made, so Save works again in the same folder.
+    first = not os.path.lexists(folder / FILES["project"])
+    try:
+        _write_in_order(folder, files, order, made, talk, bound, talk_sha)
+    except BaseException:
+        if first and not os.path.lexists(folder / FILES["project"]):
+            _undo_first_save(folder, files)
+        raise
     for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)

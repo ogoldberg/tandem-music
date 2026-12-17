@@ -613,6 +613,20 @@ def test_a_reply_brings_its_notes_when_they_are_still_those_sent(studio):
     assert page.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["The old note", "Darker now"]
 
 
+def test_a_reply_brings_its_notes_after_typing_in_the_box_was_taken_back(studio):
+    # #214 review round 16: a letter typed and deleted again leaves the box as it was, and leaving it sends no change event
+    # (Chromium), so the box is not being changed: the next reply's notes are kept.
+    import tandem_backend as server
+    page = studio
+    show_part(page, "song")
+    page.locator("#chatnotes").focus()
+    page.keyboard.type("x")
+    page.keyboard.press("Backspace")
+    page.keyboard.press("Tab")
+    ask(page, server, json.dumps({"reply": "Darker.", "actions": [], "notes": ["Darker now"]}), "darker")
+    expect(page.locator("#chatnotes")).to_have_value("Darker now")
+
+
 def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
     # #214 review round 10: tabs A and B are on one song with a note; A clears it, and B's next request, which B has not
     # seen the clear for, sends the notes as stored: none. Notes being typed in B stay as typed.

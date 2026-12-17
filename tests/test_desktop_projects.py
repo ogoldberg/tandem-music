@@ -2206,6 +2206,30 @@ def test_a_first_save_into_an_empty_folder_stopped_at_its_last_tandem_json_keeps
     assert (got["project.json"], got.get("conversation.json")) == (song["project.json"], song["conversation.json"])
 
 
+@pytest.mark.parametrize("recordings", [{}, {"original.wav": wav_bytes(0.2)}], ids=["notes", "recording"])
+def test_a_first_save_that_could_not_write_its_project_can_be_saved_again_in_the_same_folder(tmp_path, monkeypatch, recordings):
+    # #214 review round 16: out of disk at the first project.json written into a new folder, the save takes back the
+    # files it made there (tandem.json, recordings), so the same folder is still empty and Save works once there is room.
+    write = pj._write_file
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    song = {**_blank_song("first"), **recordings}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert [p.name for p in folder.iterdir()] == []
+    pj.write_folder(pj.prepare_save_folder(folder), song)
+    got = pj.read_folder(folder)
+    assert {name: got.get(name) for name in song} == song
+
+
 def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():
     # #214 review round 15: a folder whose save stopped after the new conversation replaced the visible one, over a song
     # with the same project bytes, zipped as it shows: the committed conversation was moved aside and is not in the file,
