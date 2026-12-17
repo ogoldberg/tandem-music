@@ -453,14 +453,14 @@ function studioTalk(stored) {
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
   const body = [line("function talkWrite("), line("const talkBad="), line("function talkUnsaved("), line("function talkOpen("),
-    line("function talkRescue("), line("function keepReply("), line("function keepNotes("), line("function keepRestored(")].join("\n");
+    line("function talkRescue("), line("function keepReply("), line("function keepNotes("), line("function keepRestored("), line("async function storedChat(")].join("\n");
   const make = new Function("env", "withReply", "replyWrites", "notesWrites", "mergeNotes", "mergeNoteLines", "withPending",
     "latestFor", "NOTES_MAX", "conversationKeys", "notesText", "restoreWrites", "cleanConversation", `
     let {chatNow, songSerial, notesTyped, notesBase, chats, talkEdits, kv} = env;
     const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {};
     const $ = () => ({ value: "" });
     ${body}
-    return { keepReply, keepNotes, keepRestored, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
+    return { keepReply, keepNotes, keepRestored, storedChat, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
       setSerial: s => { songSerial = s; }, setKv: v => { kv = v; }, setNow: c => { chatNow = c; } };`);
   return Object.assign(env, make(env, withReply, replyWrites, notesWrites, mergeNotes, mergeNoteLines, withPending, latestFor,
     NOTES_MAX, conversationKeys, notesText, restoreWrites, cleanConversation));
@@ -584,6 +584,36 @@ test("#214 review round 19: Undo back to a song keeps a note whose write failed"
   assert.deepEqual(t.now().notes, ["Base", "Edited"]);
   assert.deepEqual(cleanConversation(t.store.value).notes, ["Base", "Edited"]);
   assert.equal(t.talkUnsaved(), false);
+});
+
+test("JAM.1a: a reply that arrives after Undo queued the restore is kept once", async () => {
+  const had = withReply(emptyConversation(), { user: "Q1", assistant: "A1.", sent: [], notes: null });
+  const t = studioTalk(storedConversation(had, "song"));
+  t.setNow(had);
+  // Undo back to the song queues the restore; the reply comes before the restore's transaction reads.
+  t.keepRestored();
+  t.keepReply({ user: "Q2", assistant: "A2.", sent: [], notes: null });
+  await t.run();
+  await t.run();
+  assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content), ["Q1", "A1.", "Q2", "A2."]);
+  assert.deepEqual(t.now().turns.map(x => x.content), ["Q1", "A1.", "Q2", "A2."]);
+  assert.equal(t.talkUnsaved(), false);
+});
+
+test("JAM.1a: a note kept while a refresh reads the stored conversation is not replaced by the older row", async () => {
+  const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+  t.setNow({ turns: [], notes: ["Base"] });
+  let read;
+  t.setKv({ ...t.kv, getMany: () => new Promise(resolve => { read = resolve; }) });
+  const refresh = t.storedChat();
+  // While the read is in flight the person keeps a note; the read then resolves with the row from before it.
+  t.keepNotes(["Base", "Mine"], ["Base"]);
+  read([storedConversation({ turns: [], notes: ["Base"] }, "song"), undefined]);
+  await refresh;
+  assert.deepEqual(t.now().notes, ["Base", "Mine"]);
+  await t.run();
+  assert.deepEqual(cleanConversation(t.store.value).notes, ["Base", "Mine"]);
+  assert.deepEqual(t.now().notes, ["Base", "Mine"]);
 });
 
 test("#214 review round 19: with no storage on this device, a notes edit says it was not kept and recovery opens", () => {

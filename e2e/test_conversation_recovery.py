@@ -37,10 +37,13 @@ def test_undo_back_to_a_song_keeps_a_note_whose_write_failed(studio):
     studio.dispatch_event("#chatnotes", "change")
     expect(studio.locator("#status")).to_contain_text("Could not keep the conversation on this device")
     studio.evaluate("window.fix17FailTalk = false")
-    studio.click("#newsong")
+    # JAM.1a: New song and Undo are pressed without moving focus out of the notes box, so no blur retries the failed
+    # write: the edit is still pending when Undo brings the song back, and only the restore's write can keep it.
+    studio.evaluate("document.getElementById('newsong').click()")
     expect(studio.locator("#status")).to_contain_text("New song")
-    show_part(studio, "song")
-    studio.click("#undo")
+    expect(studio.locator("#chatnotes")).to_be_focused()
+    expect(studio.locator("#audiorescue")).to_be_visible()
+    studio.evaluate("document.getElementById('undo').click()")
     expect(studio.locator("#chatnotes")).to_have_value("Baseline\nQuiet bridge")
     assert stored_notes(studio, ["Baseline", "Quiet bridge"]) == ["Baseline", "Quiet bridge"]
 

@@ -842,15 +842,10 @@ def _undo_first_save(folder, published):
         # #214 review round 19: the name is first moved to a private one, without replacing anything, and only then
         # checked, so a file a sync puts at Tandem's name meanwhile is never the one removed; a file there that is not
         # this save's goes back where it was (or is kept beside it), never deleted.
-        aside = folder / f".{name}.{secrets.token_hex(4)}.undo"
+        # JAM.1a: through `_move_new`, so where rename cannot refuse to replace, the private name is reserved first and a
+        # file already there (an interrupted rollback, a sync) is never replaced; a taken name is skipped for another.
         try:
-            try:
-                _rename_noreplace(path, aside)
-            except OSError as error:
-                if error.errno != errno.ENOTSUP:
-                    raise
-                # No rename without replace here: the private name is a fresh random one, so a plain move is safe.
-                os.rename(path, aside)
+            aside = _move_new(path, _hidden(folder, "undo", name=name))
         except OSError:
             continue
         try:

@@ -2309,6 +2309,41 @@ def test_a_failed_first_save_is_taken_back_where_rename_cannot_refuse_to_replace
     assert [p.name for p in folder.iterdir()] == []
 
 
+def test_a_failed_first_save_never_replaces_a_file_at_its_private_name_where_rename_cannot_refuse(tmp_path, monkeypatch):
+    # JAM.1a: with no rename that refuses to replace, the rollback's private `.undo` name may already hold a file (an
+    # interrupted rollback, a sync); it is reserved first as _move_new does, so that file is never replaced or removed.
+    write, token = pj._write_file, pj.secrets.token_hex
+    state = {"rolling": False}
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            state["rolling"] = True
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    def unsupported(src, dst):
+        raise OSError(errno.ENOTSUP, "no rename without replace")
+
+    picks = iter(["0badf00d"] * 4)
+
+    def token_hex(size):
+        return (next(picks, None) or token(size)) if state["rolling"] else token(size)
+
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    taken = {folder / f".{name}.0badf00d.undo": f"an earlier rollback's {name}".encode() for name in ["original.wav", "tandem.json"]}
+    for path, data in taken.items():
+        path.write_bytes(data)
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    monkeypatch.setattr(pj.secrets, "token_hex", token_hex)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, {**_blank_song("first"), "original.wav": wav_bytes(0.2)})
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert {path: path.read_bytes() for path in taken} == taken
+    assert sorted(p.name for p in folder.iterdir()) == sorted(path.name for path in taken)
+
+
 def test_a_first_save_with_no_spare_descriptor_leaves_nothing_behind(tmp_path, monkeypatch):
     # #214 review round 19: the descriptor the rollback needs is taken before the recording is put in place, so a save
     # that cannot take it stops with nothing published and the folder is still empty for the next Save.
