@@ -324,13 +324,12 @@ export async function readBundle(bytes, options) {
   const folder = projects[0].slice(0, -BUNDLE_FILES.project.length);
   const project = parse(files.get(projects[0]), BUNDLE_FILES.project);
   if (!isProject(project)) throw Error("project.json is not a Tandem project.");
-  let name = "", savedAt = null, saidTalk = false;
+  let name = "", savedAt = null, meta = null;
   if (files.has(folder + BUNDLE_FILES.meta)) {
-    const meta = parse(files.get(folder + BUNDLE_FILES.meta), BUNDLE_FILES.meta);
+    meta = parse(files.get(folder + BUNDLE_FILES.meta), BUNDLE_FILES.meta);
     if (meta && typeof meta === "object") {
       if (typeof meta.name === "string") name = meta.name.trim().slice(0, MAX_NAME);
       if (Number.isFinite(meta.savedAt)) savedAt = meta.savedAt;
-      saidTalk = meta.conversation === true;
     }
   }
   const recordings = {};
@@ -356,13 +355,33 @@ export async function readBundle(bytes, options) {
   // #214 review round 9: only while tandem.json says the save wrote one (writeBundle and the Mac app's folder both say
   // so), as the folder reader holds (projects.py _saved_conversation): a project folder saved without a conversation,
   // zipped with the last song's conversation.json still beside it, opens without it.
+  // #214 review round 14: and only the one tandem.json binds to this project.json (boundConversation), so the Mac app's
+  // project folder zipped mid-save opens as its project with that project's conversation, or with none.
   let conversation = null;
-  const talk = saidTalk ? files.get(folder + CONVERSATION_FILE) : null;
+  const talk = meta?.conversation === true || meta?.conversation_pending ? files.get(folder + CONVERSATION_FILE) : null;
   if (talk) {
     if (talk.length > MAX_CONVERSATION_BYTES) throw Error(`${CONVERSATION_FILE} is too large.`);
     conversation = readConversation(new TextDecoder().decode(talk));
+    if (conversation && !await boundConversation(meta, files.get(projects[0]), talk)) conversation = null;
   }
   return { name, savedAt, project, conversation, recordings };
+}
+
+const sha256 = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+
+// #214 review round 14: whether tandem.json binds conversation.json's bytes `talk` to the project.json bytes `project`,
+// the rule of the Mac app's folder reader (projects.py _bound_conversation) with no copies moved aside: "conversation":
+// true without "conversation_project" (writeBundle) is unbound; else the committed binding for this project (by the
+// conversation's SHA-256, none when it has none), then the pending one ("conversation_pending").
+async function boundConversation(meta, project, talk) {
+  if (typeof meta?.conversation_project !== "string") return meta?.conversation === true;
+  const [mine, sha] = await Promise.all([sha256(project), sha256(talk)]);
+  if (meta.conversation_project === mine) {
+    if (meta.conversation !== true) return false;
+    if (meta.conversation_sha === sha) return true;
+  }
+  const pending = meta.conversation_pending;
+  return !!pending && typeof pending === "object" && pending.project === mine && typeof pending.sha === "string" && pending.sha === sha;
 }
 
 // A name with the characters some file systems refuse replaced, at most 60 characters ("" when nothing is left).

@@ -44,8 +44,12 @@ export function cleanNote(s) {
 
 // The notes as kept: strings only, empty ones dropped, at most NOTES_MAX. Anything but a list is none.
 export function cleanNotes(list) {
-  if (!Array.isArray(list)) return [];
-  return list.map(cleanNote).filter(Boolean).slice(0, NOTES_MAX);
+  return noteList(list).slice(0, NOTES_MAX);
+}
+
+// #214 review round 14: the notes cleaned as cleanNotes does, but all of them, so an edit is merged (mergeNotes) before the cap.
+function noteList(list) {
+  return Array.isArray(list) ? list.map(cleanNote).filter(Boolean) : [];
 }
 
 // The turns as kept: {role: "user" | "assistant", content} with content cut to TURN_CHARS, the last
@@ -183,12 +187,18 @@ export function replyWrites(stored, list, song, local, reply) {
 // #214 review round 13: the notes `mine` the person made from the list `base` the box showed, applied to `theirs`, the
 // notes as they are now (another tab may have changed them since): a line of base stays only while theirs still has it,
 // a line the person added stays, and the lines theirs gained over base follow. Lines are counted, so a repeated line is
-// matched once per time it appears. With theirs as base, the result is mine.
+// matched once per time it appears. With theirs as base, the result is mine. Round 14: `mine` may hold more than NOTES_MAX
+// lines (noteLines); the cap applies to the merged list (mergeNotes), so a line another tab removed meanwhile makes room.
 export function mergeNotes(base, mine, theirs) {
+  return cleanNotes(mergeNoteLines(base, mine, theirs));
+}
+
+// The merged notes before the cap: more than NOTES_MAX of them means some are left out.
+export function mergeNoteLines(base, mine, theirs) {
   const count = list => list.reduce((m, n) => m.set(n, (m.get(n) ?? 0) + 1), new Map());
-  const [was, now] = [cleanNotes(base), cleanNotes(theirs)];
+  const [was, now] = [noteList(base), noteList(theirs)];
   const shown = count(was), left = count(now), out = [];
-  for (const n of cleanNotes(mine)) {
+  for (const n of noteList(mine)) {
     if (shown.get(n) > 0) {
       shown.set(n, shown.get(n) - 1);
       if (!(left.get(n) > 0)) continue;
@@ -199,7 +209,7 @@ export function mergeNotes(base, mine, theirs) {
   const gained = count(now);
   for (const n of was) if (gained.get(n) > 0) gained.set(n, gained.get(n) - 1);
   for (const n of now) if (gained.get(n) > 0 && left.get(n) > 0) { gained.set(n, gained.get(n) - 1); left.set(n, left.get(n) - 1); out.push(n); }
-  return cleanNotes(out);
+  return out;
 }
 
 // #214 review round 5: the writes that keep notes the person changed, given what replyWrites gets: the notes replace the
@@ -274,4 +284,7 @@ export function readConversation(text) {
 
 // The notes as the person edits them: one a line.
 export const notesText = notes => cleanNotes(notes).join("\n");
-export const notesFromText = text => cleanNotes(String(text ?? "").split(/\r?\n/));
+export const notesFromText = text => cleanNotes(noteLines(text));
+// #214 review round 14: every line the person typed, cleaned, none left out yet: the notes box merges these (notesWrites)
+// and the cap applies after.
+export const noteLines = text => noteList(String(text ?? "").split(/\r?\n/));

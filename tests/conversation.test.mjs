@@ -5,7 +5,7 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
-  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites, latestFor,
+  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites, latestFor, mergeNotes, noteLines,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -399,4 +399,12 @@ test("#214 review round 13: an edit in a stale notes box is applied to the notes
   // Nothing changed elsewhere: the edit is kept as made, in its order, repeated lines included.
   const same = storedConversation(shown, "s");
   assert.deepEqual(notesWrites(same, null, "s", shown, ["Keep this", "Twice", "Twice"])[1].notes, ["Keep this", "Twice", "Twice"]);
+});
+
+test("#214 round 14: the note cap applies after a stale edit is merged", () => {
+  const before = Array.from({ length: 12 }, (_, i) => String(i)), kept = before.slice(1);
+  assert.deepEqual(mergeNotes(before, [...before, "New idea"], kept), [...kept, "New idea"]);
+  assert.deepEqual(noteLines("a\n\n b \n" + before.join("\n")), ["a", "b", ...before]);
+  // Over the cap after the merge, the first NOTES_MAX are kept.
+  assert.deepEqual(mergeNotes(kept, [...kept, "x", "y"], kept), [...kept, "x"]);
 });

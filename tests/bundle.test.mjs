@@ -261,3 +261,25 @@ test("REC.3: an idea recorded over a starter beat opens at the beat's tempo with
   assert.deepEqual(ideaProject({ duration: 5 }), ideaProject());
   assert.deepEqual(ideaProject({ duration: 5, beat: { id: "polka", bpm: 120 } }), ideaProject());
 });
+
+test("#214 round 14: a conversation bound to another project is not read from a Tandem file", async () => {
+  const { createHash } = await import("node:crypto");
+  const sha = s => createHash("sha256").update(s).digest("hex");
+  const project = bpm => JSON.stringify({ notes: [], drums: [], bpm });
+  const talk = JSON.stringify({ format: "tandem-conversation", notes: ["Other song"] });
+  const open = meta => readBundle(zipFiles([["project.json", project(90)], ["tandem.json", JSON.stringify(meta)], ["conversation.json", talk]]
+    .map(([name, value]) => ({ name, data: text(value) }))));
+  // Bound to the 120 BPM song's project: the 90 BPM project opens without it.
+  assert.equal((await open({ conversation: true, conversation_project: sha(project(120)), conversation_sha: sha(talk) })).conversation, null);
+  // Bound to this project but with other bytes: not read either.
+  assert.equal((await open({ conversation: true, conversation_project: sha(project(90)), conversation_sha: sha("x") })).conversation, null);
+  // Bound to this project and these bytes, or pending for them, or marked without a binding (writeBundle): read.
+  assert.deepEqual((await open({ conversation: true, conversation_project: sha(project(90)), conversation_sha: sha(talk) })).conversation.notes, ["Other song"]);
+  assert.deepEqual((await open({ conversation: true, conversation_project: sha(project(120)), conversation_sha: sha("x"),
+    conversation_pending: { project: sha(project(90)), sha: sha(talk) } })).conversation.notes, ["Other song"]);
+  assert.equal((await open({ conversation: false, conversation_project: sha(project(120)),
+    conversation_pending: { project: sha(project(90)), sha: null } })).conversation, null);
+  assert.deepEqual((await open({ conversation: true })).conversation.notes, ["Other song"]);
+  assert.deepEqual((await open({ conversation_project: sha(project(120)), conversation_pending: { project: sha(project(90)), sha: sha(talk) } }))
+    .conversation.notes, ["Other song"]);
+});
