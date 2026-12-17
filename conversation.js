@@ -179,17 +179,51 @@ export function withReply(base, { user, assistant, sent, notes }) {
 // #214 review round 3: the writes that keep a reply, given what conversationKeys reads in the same transaction: the reply
 // is added to the song's stored conversation (another tab may have added turns or changed the notes since), else to
 // `local`, the tab's own. Returns [writes, the conversation with the reply].
-// #214 review round 17: `pending`, a notes edit whose write failed ({base, mine}: the notes the box showed and the
-// person's), is carried by this write: it is applied first (withPending), so the reply never drops it.
+// #214 review round 17: `pending`, the edits of this song whose writes are not known to have succeeded (withPending),
+// is carried by this write: they are applied first, so the reply never drops them.
 export function replyWrites(stored, list, song, local, reply, pending = null) {
   const next = withReply(withPending(latestFor(stored, list, song, local), pending), reply);
   return [conversationWrites(list, song, next), next];
 }
 
-// #214 review round 17: conversation `c` with the notes edit `pending` ({base, mine}, or null for none) applied to its
-// notes as mergeNotes does, so an edit whose write failed is kept by the next write that succeeds.
+// #214 review round 17: conversation `c` with the edits `pending` applied in order, so an edit whose write failed is kept
+// by the next write that succeeds. Round 18: `pending` is an edit, a list of them or null for none; an edit is a notes
+// edit ({base, mine}: the notes the box showed and the person's, applied as mergeNotes does) or a reply's exchange
+// ({reply}, applied as withReply does).
 export function withPending(c, pending) {
-  return pending ? { ...c, notes: mergeNotes(pending.base, pending.mine, c.notes) } : c;
+  const edits = pending == null ? [] : Array.isArray(pending) ? pending : [pending];
+  return edits.reduce((was, e) => e.reply ? withReply(was, e.reply) : { ...was, notes: mergeNotes(e.base, e.mine, was.notes) }, c);
+}
+
+// #214 review round 18: the edits of each song (by the tab's song serial) whose conversation writes are not known to have
+// succeeded yet, in the order they were made. A write carries the edits made before its own that are still here when its
+// transaction reads (before), applied in order to the stored conversation; when it succeeds it and every edit it carried
+// are kept (kept); when it fails it stays, for the next write. IndexedDB runs the song's writes one at a time in order,
+// and a write's outcome is known before the next one reads, so an edit already kept is never applied again and a write
+// never builds on a base an earlier edit replaced. Each edit holds `local`, the tab's conversation before it: a write
+// whose song has nothing stored builds on the oldest carried edit's, so a carried reply is never added twice.
+export function createPendingEdits() {
+  const lists = new Map();
+  return {
+    add(serial, edit) {
+      if (!lists.has(serial)) lists.set(serial, []);
+      lists.get(serial).push(edit);
+      return edit;
+    },
+    before(serial, edit) {
+      const list = lists.get(serial) ?? [];
+      const at = list.indexOf(edit);
+      return list.slice(0, at < 0 ? list.length : at);
+    },
+    kept(serial, edits) {
+      const left = (lists.get(serial) ?? []).filter(e => !edits.includes(e));
+      if (left.length) lists.set(serial, left);
+      else lists.delete(serial);
+    },
+    of(serial) {
+      return [...(lists.get(serial) ?? [])];
+    },
+  };
 }
 
 // #214 review round 13: the notes `mine` the person made from the list `base` the box showed, applied to `theirs`, the
@@ -224,8 +258,9 @@ export function mergeNoteLines(base, mine, theirs) {
 // song's stored conversation's (turns another tab kept meanwhile stay), else `local`'s. Returns [writes, the conversation].
 // Round 13: the change is the one from `base`, the notes the box showed (`local`'s unless given), merged into the notes as
 // they are now (mergeNotes), so a note another tab cleared or added meanwhile stays so.
-export function notesWrites(stored, list, song, local, notes, base = cleanConversation(local).notes) {
-  const was = latestFor(stored, list, song, local);
+// Round 18: `pending`, as replyWrites takes it, is applied before the change.
+export function notesWrites(stored, list, song, local, notes, base = cleanConversation(local).notes, pending = null) {
+  const was = withPending(latestFor(stored, list, song, local), pending);
   const next = { ...was, notes: mergeNotes(base, notes, was.notes) };
   return [conversationWrites(list, song, next), next];
 }

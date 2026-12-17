@@ -420,8 +420,10 @@ def _changed_while_saved(folder, name):
     return ProjectError(f"{name} in {folder.name} was changed by another app while Tandem saved it; save again.")
 
 
-# #214 review round 17: the files a `write_folder` call put in place, by name, as (device, inode), so a failed first
-# save takes back only those (`_undo_first_save`), never a file that arrived at one of Tandem's names meanwhile.
+# #214 review round 17: the files a `write_folder` call put in place, by name, so a failed first save takes back only
+# those (`_undo_first_save`), never a file that arrived at one of Tandem's names meanwhile. Round 18: each as an open
+# descriptor of the file, held until the save ends, so its inode cannot be given to a file put there meanwhile (Linux
+# reuses a freed inode at once); `write_folder` closes them.
 _PUBLISHED = contextvars.ContextVar("tandem_published", default=None)
 
 
@@ -437,8 +439,11 @@ def _write_file(folder, name, data):
             raise _changed_while_saved(folder, name)
         published = _PUBLISHED.get()
         if published is not None:
-            info = os.fstat(tmp.fd)
-            published[name] = (info.st_dev, info.st_ino)
+            held = os.dup(tmp.fd)
+            old = published.pop(name, None)
+            published[name] = held
+            if old is not None:
+                os.close(old)
     finally:
         _drop_staged(tmp)
 
@@ -824,13 +829,13 @@ def _undo_conversation(folder, change):
 def _undo_first_save(folder, published):
     """#214 review round 16: the files a first save made in its folder before it stopped (recordings, tandem.json) are
     removed, so the folder is empty again as `prepare_save_folder` found it. Round 17: only the files this save put in
-    place (`published`) that are still those files (same device and inode); a file that arrived at one of Tandem's
-    names meanwhile, from a sync or another app, stays."""
-    for name, made in published.items():
+    place (`published`, each an open descriptor of the file it wrote) that are still those files; a file that arrived
+    at one of Tandem's names meanwhile, from a sync or another app, stays."""
+    for name, held in published.items():
         path = folder / name
         try:
             info = os.lstat(path)
-            if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == made:
+            if stat.S_ISREG(info.st_mode) and os.path.samestat(os.fstat(held), info):
                 path.unlink()
         except OSError:
             pass
@@ -925,6 +930,8 @@ def write_folder(folder, files):
         raise
     finally:
         _PUBLISHED.reset(token)
+        for held in published.values():
+            os.close(held)
     for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)

@@ -82,7 +82,7 @@ import {cleanLayers,addLayer,removeLayer,setInto,newLayerId,layerKey,isLayerKey,
 import {INSTRUMENTS,VOICES,playNote,synthDrum} from './voices.js';
 import {createSampleBank,playSample,playDrumSample,loadWithin} from './samples.js';
 import {applyActions,feelingActions,songSummary,chatBody,chatTooLong} from './actions.js';
-import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,noteLines,mergeNotes,mergeNoteLines,NOTES_MAX,conversationKey,conversationKeys,keepWrites,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites,restoreWrites,latestFor} from './conversation.js';
+import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,noteLines,mergeNotes,mergeNoteLines,NOTES_MAX,conversationKey,conversationKeys,keepWrites,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,draftWrites,DRAFT_DIGEST_KEY,draftSongOf,claimWrites,withReply,replyWrites,notesWrites,restoreWrites,latestFor,withPending,createPendingEdits} from './conversation.js';
 import {MODES,generateHarmony,detectKey,keyLabel as harmonyKeyName,harmonyLines,chordsForKey,CHORD_QUALITIES,chordName,readChords,changeChord} from './harmony.js';
 import {notesInBox,allIndices,toggleIndex,snapTime,moveNotes,resizeNote as resizeRollNote,lengthenNotes,drawNote,deleteNotes,shiftOctave,stepInKey,shiftSemitones,duplicateToVoice,VOICE_INTERVALS,MIN_PITCH,MAX_PITCH} from './noteedit.js';
 import {detectPhrases,movePhrase,transposePhrase,copyPhraseToEnd,phraseOf,MAX_MELODY_NOTES} from './phrases.js';
@@ -130,9 +130,12 @@ const CHAT_WELCOME=$('chat').textContent.trim();
 // conversation under that song's own key with every change (conversationWrites), so a tab on another song never replaces
 // the draft's conversation, and a song brought back takes its latest one; start-up reads the draft song's.
 // Round 13: notesBase is the notes list the box was last filled from, the base of the person's edit there (notesWrites).
-// #214 review round 17: notesPending is the song's notes edit whose write did not succeed ({serial, base, mine}): the next
-// notes edit is made from its base, and the next reply carries it (withPending), until a write with it succeeds.
-let notesTyped=false,notesBase=[],notesPending=null;const songIds=new Map();
+// #214 review round 18: talkEdits holds each song's notes edits and reply exchanges whose writes are not known to have
+// succeeded (createPendingEdits): every write carries the ones made before it, in order, until a write with them succeeds.
+let notesTyped=false,notesBase=[];const songIds=new Map(),talkEdits=createPendingEdits();
+// A conversation write of `edit` (holding `local`, the tab's conversation before it): build gets the rows read, the edits it
+// carries and the conversation to build on when the song has nothing stored, the tab's before the oldest edit it carries.
+function talkWrite(serial,song,edit,build,done){talkEdits.add(serial,edit);let carried=[];held(kv.updateMany(conversationKeys(song),rows=>{carried=talkEdits.before(serial,edit);return build(rows,carried,carried[0]?.local??edit.local)})).then(next=>{talkEdits.kept(serial,[...carried,edit]);done(next)},talkLost)}
 function songId(){let id=songIds.get(songSerial);if(!id){id=crypto.randomUUID();songIds.set(songSerial,id)}return id}
 // #214 review round 6: asking holds the questions sent and not answered yet ({epoch, text}); their exchange is kept only
 // with the reply, so renderChat shows the song's own after its turns and the question stays on screen while it waits.
@@ -144,10 +147,10 @@ function keepChat(){chats.set(songSerial,chatNow);const song=songId(),c=chatNow;
 function setChat(c){chatNow=cleanConversation(c);keepChat();renderChat()}
 // #214 review round 3: a chat reply kept: added to this tab's conversation at once, then, in one transaction, to the
 // conversation as stored (replyWrites); what that gives becomes this tab's unless the conversation changed here meanwhile.
-function keepReply(r){const local=chatNow,serial=songSerial,song=songId(),pending=notesPending?.serial===serial?notesPending:null;chatNow=withReply(local,r);chats.set(serial,chatNow);const shown=chatNow;if(!notesTyped){$('chatnotes').value=notesText(chatNow.notes);notesBase=chatNow.notes}if(!kv)return;held(kv.updateMany(conversationKeys(song),([stored,songs])=>replyWrites(stored,songs,song,local,r,pending))).then(next=>{if(pending&&notesPending===pending)notesPending=null;if(serial!==songSerial||chatNow!==shown)return;chatNow=next;chats.set(serial,next);if(!notesTyped){$('chatnotes').value=notesText(next.notes);notesBase=next.notes}},talkLost)}
+function keepReply(r){const local=chatNow,serial=songSerial,song=songId();chatNow=withReply(local,r);chats.set(serial,chatNow);const shown=chatNow;if(!notesTyped){$('chatnotes').value=notesText(chatNow.notes);notesBase=chatNow.notes}if(!kv)return;talkWrite(serial,song,{local,reply:r},([stored,songs],carried,from)=>replyWrites(stored,songs,song,from,r,carried),next=>{if(serial!==songSerial||chatNow!==shown)return;chatNow=next;chats.set(serial,next);if(!notesTyped){$('chatnotes').value=notesText(next.notes);notesBase=next.notes}})}
 // #214 review round 5: notes the person changed, kept the same way: in this tab at once, then in one transaction in place
 // of the stored conversation's notes (notesWrites), so turns another tab kept for this song meanwhile stay.
-function keepNotes(notes,base,told=()=>{}){const local=chatNow,serial=songSerial,song=songId();if(notesPending?.serial===serial)base=notesPending.base;chatNow={...local,notes:mergeNotes(base,notes,local.notes)};chats.set(serial,chatNow);const shown=chatNow;let over=mergeNoteLines(base,notes,local.notes).length>NOTES_MAX;if(!kv)return told(over);const pending={serial,base,mine:notes};notesPending=pending;held(kv.updateMany(conversationKeys(song),([stored,songs])=>{over=mergeNoteLines(base,notes,latestFor(stored,songs,song,local).notes).length>NOTES_MAX;return notesWrites(stored,songs,song,local,notes,base)})).then(next=>{if(notesPending===pending)notesPending=null;told(over);if(serial!==songSerial||chatNow!==shown)return;chatNow=next;chats.set(serial,next);const typing=notesTyped,typed=$('chatnotes').value,base=notesBase;renderChat();if(typing){$('chatnotes').value=typed;notesBase=base;notesTyped=true}},talkLost)}
+function keepNotes(notes,base,told=()=>{}){const local=chatNow,serial=songSerial,song=songId();chatNow={...local,notes:mergeNotes(base,notes,local.notes)};chats.set(serial,chatNow);const shown=chatNow;let over=mergeNoteLines(base,notes,local.notes).length>NOTES_MAX;if(!kv)return told(over);talkWrite(serial,song,{local,base,mine:notes},([stored,songs],carried,from)=>{over=mergeNoteLines(base,notes,withPending(latestFor(stored,songs,song,from),carried).notes).length>NOTES_MAX;return notesWrites(stored,songs,song,from,notes,base,carried)},next=>{told(over);if(serial!==songSerial||chatNow!==shown)return;chatNow=next;chats.set(serial,next);const typing=notesTyped,typed=$('chatnotes').value,base=notesBase;renderChat();if(typing){$('chatnotes').value=typed;notesBase=base;notesTyped=true}})}
 // #214 review round 8: the conversation of a song Undo or Redo brought back: this tab's at once, then, in one transaction,
 // the stored one when it is the song's, even an empty one (another tab changed it while this tab was on another song),
 // else this tab's written (restoreWrites); notes being typed meanwhile are left as typed.

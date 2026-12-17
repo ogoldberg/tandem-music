@@ -1,11 +1,13 @@
 // JAM.1: the conversation belongs to the song (conversation.js), and its request stays under the server's body cap.
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, withPending, restoreWrites, latestFor, mergeNotes, noteLines,
+  mergeNoteLines, createPendingEdits,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -429,4 +431,82 @@ test("#214 round 14: the note cap applies after a stale edit is merged", () => {
   assert.deepEqual(noteLines("a\n\n b \n" + before.join("\n")), ["a", "b", ...before]);
   // Over the cap after the merge, the first NOTES_MAX are kept.
   assert.deepEqual(mergeNotes(kept, [...kept, "x", "y"], kept), [...kept, "x"]);
+});
+
+// #214 review round 18: the studio's own talkWrite, keepNotes and keepReply (index.html lines), with a store that runs
+// the song's writes one at a time in order, as IndexedDB does: each reads what the writes before it left.
+function studioTalk(stored) {
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8").split("\n");
+  const line = start => { const l = page.find(x => x.startsWith(start)); assert.ok(l, `index.html has ${start}`); return l; };
+  const queued = [];
+  const store = { value: stored };
+  const env = {
+    chatNow: { turns: [], notes: ["Base"] }, songSerial: 1, notesTyped: true, notesBase: [], chats: new Map(), lost: [],
+    talkEdits: createPendingEdits(), queued, store,
+    kv: { updateMany: (_, fn) => new Promise((resolve, reject) => queued.push({ fn, resolve, reject })) },
+  };
+  // Runs the next queued write against the store: `ok` false aborts it, so the store keeps what it had.
+  env.run = async (ok = true) => {
+    const { fn, resolve, reject } = queued.shift();
+    const [, next] = fn([store.value, undefined]);
+    if (ok) { store.value = storedConversation(next, "song"); resolve(next); } else reject(new Error("write aborted"));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  const body = [line("function talkWrite("), line("function keepReply("), line("function keepNotes(")].join("\n");
+  const make = new Function("env", "withReply", "replyWrites", "notesWrites", "mergeNotes", "mergeNoteLines", "withPending",
+    "latestFor", "NOTES_MAX", "conversationKeys", "notesText", `
+    let {chatNow, songSerial, notesTyped, notesBase, chats, talkEdits, kv} = env;
+    const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {};
+    const $ = () => ({ value: "" });
+    ${body}
+    return { keepReply, keepNotes, now: () => chatNow };`);
+  return Object.assign(env, make(env, withReply, replyWrites, notesWrites, mergeNotes, mergeNoteLines, withPending, latestFor,
+    NOTES_MAX, conversationKeys, notesText));
+}
+
+for (const first of ["kept", "aborted", "in flight"]) {
+  test(`#214 review round 18: a note added then removed at once is removed, the first write ${first}`, async () => {
+    const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+    t.keepNotes(["Base", "Remove this"], ["Base"]);
+    if (first !== "in flight") await t.run(first === "kept");
+    t.keepNotes(["Base"], t.now().notes);
+    if (first === "in flight") {
+      // The second write reads before the first one's outcome reaches the tab (the reviewer's repro): both read in order.
+      for (const { fn } of t.queued.splice(0)) t.store.value = storedConversation(fn([t.store.value, undefined])[1], "song");
+      assert.deepEqual(cleanConversation(t.store.value).notes, ["Base"]);
+      return;
+    }
+    await t.run();
+    assert.deepEqual(cleanConversation(t.store.value).notes, ["Base"]);
+  });
+}
+
+test("#214 review round 18: a reply whose write aborted is kept by the next reply's write, once", async () => {
+  for (const stored of [storedConversation({ turns: [], notes: ["Base"] }, "song"), undefined]) {
+    const t = studioTalk(stored);
+    t.keepReply({ user: "First question", assistant: "First answer.", sent: ["Base"], notes: null });
+    await t.run(false);
+    assert.equal(t.lost.length, 1);
+    t.keepReply({ user: "Second question", assistant: "Second answer.", sent: ["Base"], notes: null });
+    await t.run();
+    const want = ["First question", "First answer.", "Second question", "Second answer."];
+    assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content), want);
+    // Both are kept now: a third reply adds only itself.
+    t.keepReply({ user: "Third", assistant: "Third answer.", sent: ["Base"], notes: null });
+    await t.run();
+    assert.deepEqual(cleanConversation(t.store.value).turns.map(x => x.content), [...want, "Third", "Third answer."]);
+  }
+});
+
+test("#214 review round 18: an aborted notes edit and an aborted reply are both carried, in order, by the next write", async () => {
+  const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+  t.keepNotes(["Base", "Kept later"], ["Base"]);
+  await t.run(false);
+  t.keepReply({ user: "Q", assistant: "A.", sent: ["Base", "Kept later"], notes: ["From the reply"] });
+  await t.run(false);
+  t.keepNotes([...t.now().notes, "Third"], t.now().notes);
+  await t.run();
+  const c = cleanConversation(t.store.value);
+  assert.deepEqual(c.turns.map(x => x.content), ["Q", "A."]);
+  assert.deepEqual(c.notes, ["From the reply", "Third"]);
 });
