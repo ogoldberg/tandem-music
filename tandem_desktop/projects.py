@@ -56,6 +56,13 @@ MADE_PENDING_KEY = "madePending"
 # #214 review round 5: a folder's tandem.json says Tandem saved a conversation.json beside the project, so a
 # conversation.json still in iCloud is asked for only then; a placeholder of the person's own file is left alone.
 CONVERSATION_KEY = "conversation"
+# #214 review round 13: with it, the SHA-256 of the project.json the conversation was saved with. A folder opens with its
+# conversation.json only beside that project, so a save stopped (the process killed) between the conversation and the
+# project never opens the old project with the new song's conversation.
+CONVERSATION_PROJECT_KEY = "conversation_project"
+# and the SHA-256 of the conversation.json itself, so a save stopped that way can still open the old project with its own
+# conversation, found by that hash where the save held it (`_recover_conversation`).
+CONVERSATION_SHA_KEY = "conversation_sha"
 NAMES = frozenset(FILES.values())
 # TRACK.1: each recorded layer's recording, layer-<id>.wav (layers.js layerFile), at most MAX_LAYERS of them.
 LAYER_FILE = re.compile(r"^layer-[a-z0-9]{1,24}\.wav$")
@@ -176,10 +183,10 @@ def files_from_bundle(data):
     return _check(files)
 
 
-def _meta(files, name, made=None, talk=False):
+def _meta(files, name, made=None, talk=False, project=None, talk_sha=None):
     """tandem.json naming the project after its folder, keeping the time it was saved; in a folder, `made` is the
     SHA-256 of the made.txt written beside it, and `talk` (#214 review round 5) says Tandem wrote a conversation.json
-    beside it (`CONVERSATION_KEY`)."""
+    beside it (`CONVERSATION_KEY`), for the project.json whose SHA-256 is `project`, its own SHA-256 `talk_sha` (round 13)."""
     saved_at = None
     if FILES["meta"] in files:
         old = _json(files[FILES["meta"]], "tandem.json")
@@ -190,6 +197,10 @@ def _meta(files, name, made=None, talk=False):
         meta[MADE_KEY] = made
     if talk:
         meta[CONVERSATION_KEY] = True
+        if project:
+            meta[CONVERSATION_PROJECT_KEY] = project
+        if talk_sha:
+            meta[CONVERSATION_SHA_KEY] = talk_sha
     return json.dumps(meta, indent=2).encode()
 
 
@@ -769,6 +780,8 @@ def write_folder(folder, files):
     written = None
     talk_change = None
     flagged = False
+    bound = _sha256(files[FILES["project"]]) if talk is not None else None
+    talk_sha = _sha256(talk) if talk is not None else None
     held_meta = None
     for name in order:
         if name == FILES["meta"]:
@@ -787,10 +800,10 @@ def write_folder(folder, files):
                         written = digest
             elif made is None and current:
                 _swap_made(folder, current, None)
-            _write_file(folder, name, _meta(files, folder.name, written, talk=talk is not None))
+            _write_file(folder, name, _meta(files, folder.name, written, talk=talk is not None, project=bound, talk_sha=talk_sha))
         elif name == CONVERSATION:
             try:
-                if talk is not None and not _saved_conversation(folder):
+                if talk is not None and _conversation_project(folder) != bound:
                     # #214 review round 7: the flag that makes conversation.json the song's is in tandem.json before the
                     # project and its conversation are committed, so a failed tandem.json write after them (a full disk)
                     # never leaves the new project whose conversation is not read back. Only set here, never cleared: a
@@ -799,9 +812,13 @@ def write_folder(folder, files):
                     # project.json is not written, so a conversation.json the folder ignored before stays ignored.
                     # Round 9: kept as a second link to the file itself (`_hold_meta`), so putting it back is a rename
                     # that writes no file data, and a full disk cannot stop it.
+                    # Round 13: written whenever the project it binds the conversation to changes (`bound`), so a save
+                    # killed before project.json is written leaves a tandem.json naming the new project, and the old
+                    # project opens without the new song's conversation (read_folder).
                     held_meta = _hold_meta(folder)
                     flagged = True
-                    _write_file(folder, FILES["meta"], _meta(files, folder.name, _made_digest(folder), talk=True))
+                    _write_file(folder, FILES["meta"], _meta(files, folder.name, _made_digest(folder), talk=True, project=bound,
+                                                                  talk_sha=talk_sha))
                 talk_change = _put_conversation(folder, talk)
             except BaseException:
                 if flagged:
@@ -907,13 +924,52 @@ def _release_meta(held):
             pass
 
 
-def _saved_conversation(folder):
-    """#214 review round 5: whether the folder's tandem.json says Tandem saved a conversation.json beside the project."""
+def _folder_meta(folder):
     try:
         meta = json.loads(_read_plain(folder / FILES["meta"], folder.name, MAX_MADE))
     except (ProjectError, ValueError):
-        return False
-    return isinstance(meta, dict) and meta.get(CONVERSATION_KEY) is True
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _saved_conversation(folder):
+    """#214 review round 5: whether the folder's tandem.json says Tandem saved a conversation.json beside the project."""
+    meta = _folder_meta(folder)
+    return meta is not None and meta.get(CONVERSATION_KEY) is True
+
+
+def _conversation_project(folder):
+    """#214 review round 13: the SHA-256 of the project.json the folder's conversation.json was saved with, as tandem.json
+    records it, when tandem.json says Tandem saved one; else None."""
+    meta = _folder_meta(folder)
+    if meta is None or meta.get(CONVERSATION_KEY) is not True:
+        return None
+    project = meta.get(CONVERSATION_PROJECT_KEY)
+    return project if isinstance(project, str) else None
+
+
+def _recover_conversation(folder, project):
+    """#214 review round 13: the conversation saved with the project.json whose SHA-256 is `project`, when a save stopped
+    before writing its own project left a tandem.json bound to the new one: the tandem.json the save held
+    (`.tandem.json.<hex>.held`, `_hold_meta`) binds that project to a conversation's SHA-256, and the plain file with
+    those bytes is conversation.json, not moved yet, or the copy the save moved aside (`.conversation.json.<hex>.aside`).
+    None when there is none. Only read: nothing in the folder changes."""
+    for held in sorted(folder.glob(f".{FILES['meta']}.*.held")):
+        try:
+            meta = json.loads(_read_plain(held, folder.name, MAX_MADE))
+        except (ProjectError, ValueError):
+            continue
+        if not (isinstance(meta, dict) and meta.get(CONVERSATION_KEY) is True and meta.get(CONVERSATION_PROJECT_KEY) == project
+                and isinstance(meta.get(CONVERSATION_SHA_KEY), str)):
+            continue
+        for path in [folder / CONVERSATION, *sorted(folder.glob(f".{CONVERSATION}.*.aside"))]:
+            try:
+                data = _read_plain(path, folder.name, MAX_CONVERSATION)
+            except ProjectError:
+                continue
+            if _sha256(data) == meta[CONVERSATION_SHA_KEY] and _tandem_conversation(data):
+                return data
+    return None
 
 
 def read_folder(folder):
@@ -951,6 +1007,15 @@ def read_folder(folder):
         total += len(data)
     if FILES["project"] not in files:
         raise ProjectError(f"{folder.name} has no project.json, so it is not a Tandem project folder.")
+    # #214 review round 13: the conversation is the song's only beside the project.json it was saved with; a save
+    # stopped before its project was written (or a project.json changed by hand) opens without it.
+    # Its own conversation, held by that save, is found by the held tandem.json (`_recover_conversation`).
+    project = _sha256(files[FILES["project"]])
+    if _saved_conversation(folder) and _conversation_project(folder) != project:
+        total -= len(files.pop(CONVERSATION, b""))
+        talk = _recover_conversation(folder, project)
+        if talk is not None and total + len(talk) <= MAX_BYTES:
+            files[CONVERSATION] = talk
     _check(files)
     # #214 review round 11: the Tandem file says it holds the conversation read here, so the studio keeps it.
     files[FILES["meta"]] = _meta(files, folder.name, talk=CONVERSATION in files)

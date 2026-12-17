@@ -180,10 +180,35 @@ export function replyWrites(stored, list, song, local, reply) {
   return [conversationWrites(list, song, next), next];
 }
 
+// #214 review round 13: the notes `mine` the person made from the list `base` the box showed, applied to `theirs`, the
+// notes as they are now (another tab may have changed them since): a line of base stays only while theirs still has it,
+// a line the person added stays, and the lines theirs gained over base follow. Lines are counted, so a repeated line is
+// matched once per time it appears. With theirs as base, the result is mine.
+export function mergeNotes(base, mine, theirs) {
+  const count = list => list.reduce((m, n) => m.set(n, (m.get(n) ?? 0) + 1), new Map());
+  const [was, now] = [cleanNotes(base), cleanNotes(theirs)];
+  const shown = count(was), left = count(now), out = [];
+  for (const n of cleanNotes(mine)) {
+    if (shown.get(n) > 0) {
+      shown.set(n, shown.get(n) - 1);
+      if (!(left.get(n) > 0)) continue;
+    }
+    if (left.get(n) > 0) left.set(n, left.get(n) - 1);
+    out.push(n);
+  }
+  const gained = count(now);
+  for (const n of was) if (gained.get(n) > 0) gained.set(n, gained.get(n) - 1);
+  for (const n of now) if (gained.get(n) > 0 && left.get(n) > 0) { gained.set(n, gained.get(n) - 1); left.set(n, left.get(n) - 1); out.push(n); }
+  return cleanNotes(out);
+}
+
 // #214 review round 5: the writes that keep notes the person changed, given what replyWrites gets: the notes replace the
 // song's stored conversation's (turns another tab kept meanwhile stay), else `local`'s. Returns [writes, the conversation].
-export function notesWrites(stored, list, song, local, notes) {
-  const next = { ...latestFor(stored, list, song, local), notes: cleanNotes(notes) };
+// Round 13: the change is the one from `base`, the notes the box showed (`local`'s unless given), merged into the notes as
+// they are now (mergeNotes), so a note another tab cleared or added meanwhile stays so.
+export function notesWrites(stored, list, song, local, notes, base = cleanConversation(local).notes) {
+  const was = latestFor(stored, list, song, local);
+  const next = { ...was, notes: mergeNotes(base, notes, was.notes) };
   return [conversationWrites(list, song, next), next];
 }
 

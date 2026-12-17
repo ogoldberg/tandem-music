@@ -2012,3 +2012,82 @@ def test_a_tandem_file_with_an_unmarked_conversation_is_saved_without_it(tmp_pat
     folder.mkdir()
     pj.write_folder(folder, files)
     assert not (folder / "conversation.json").exists()
+
+
+def _song(bpm, note):
+    return {"project.json": json.dumps({"notes": [], "drums": [], "bpm": bpm}).encode(),
+            "conversation.json": json.dumps({"format": "tandem-conversation", "version": 1, "turns": [], "notes": [note]}).encode()}
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("stop_at", ["project.json", "tandem.json"])
+def test_a_save_killed_before_its_project_is_written_never_opens_the_old_project_with_the_new_conversation(tmp_path, stop_at):
+    # #214 review round 13: a save killed (no exception handler runs) after the new song's conversation.json is in place
+    # but before project.json is written leaves the old project; tandem.json binds the conversation to the project it was
+    # saved with (the SHA-256 of its project.json), so the folder never opens the old project with the new song's
+    # conversation: it opens with its own, found where the save held it. Killed after project.json, before the last
+    # tandem.json write, it opens as the new song with its own.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, _song(90, "First song"))
+    pid = os.fork()
+    if pid == 0:
+        real = pj._write_file
+        stopped = {"meta": 0}
+
+        def write(where, name, data):
+            if name == stop_at == "project.json":
+                os._exit(79)
+            if name == stop_at == "tandem.json":
+                stopped["meta"] += 1
+                if stopped["meta"] == 2:  # the first is the binding the conversation step writes
+                    os._exit(79)
+            real(where, name, data)
+
+        pj._write_file = write
+        try:
+            pj.write_folder(folder, _song(120, "Second song"))
+        finally:
+            os._exit(80)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 79
+    opened = pj.read_folder(folder)
+    bpm = json.loads(opened["project.json"])["bpm"]
+    notes = json.loads(opened["conversation.json"])["notes"] if "conversation.json" in opened else None
+    if stop_at == "project.json":
+        assert (bpm, notes) == (90, ["First song"])
+    else:
+        assert (bpm, notes) == (120, ["Second song"])
+    # A save that completes afterwards pairs them again.
+    pj.write_folder(folder, _song(140, "Third song"))
+    opened = pj.read_folder(folder)
+    assert json.loads(opened["project.json"])["bpm"] == 140 and json.loads(opened["conversation.json"])["notes"] == ["Third song"]
+
+
+def test_a_conversation_json_bound_to_another_project_is_not_read(tmp_path):
+    # #214 review round 13: tandem.json names the project.json the conversation was saved with; a project.json changed
+    # since (by hand, or a save that stopped) opens without it.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, _song(90, "First song"))
+    meta = json.loads((folder / "tandem.json").read_bytes())
+    assert meta["conversation_project"] == hashlib.sha256((folder / "project.json").read_bytes()).hexdigest()
+    assert "conversation.json" in pj.read_folder(folder)
+    (folder / "project.json").write_bytes(json.dumps({"notes": [], "drums": [], "bpm": 100}).encode())
+    assert "conversation.json" not in pj.read_folder(folder)
+
+
+def test_a_save_stopped_before_the_project_that_had_no_conversation_opens_without_one(tmp_path):
+    # #214 review round 13: the old song had no conversation; a save of a song with one stopped before its project.json
+    # leaves the old project, which opens with none, not the new song's.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = _song(90, "unused")
+    del old["conversation.json"]
+    pj.write_folder(folder, old)
+    new = _song(120, "Second song")
+    pj._put_conversation(folder, new["conversation.json"])
+    meta = json.loads((folder / "tandem.json").read_bytes())
+    meta.update(conversation=True, conversation_project=hashlib.sha256(new["project.json"]).hexdigest())
+    (folder / "tandem.json").write_text(json.dumps(meta))
+    opened = pj.read_folder(folder)
+    assert json.loads(opened["project.json"])["bpm"] == 90 and "conversation.json" not in opened

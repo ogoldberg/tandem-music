@@ -623,6 +623,36 @@ def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
     assert not problems, "\n".join(problems)
 
 
+def test_an_edit_in_a_stale_notes_box_never_brings_back_a_note_another_tab_cleared(studio):
+    # #214 review round 13: tabs A and B show two notes; A removes the first, and B, which has not seen that, adds a third
+    # line to its box and leaves it. B's edit is applied to the notes as stored, so the removed note stays gone, in B's
+    # box, as stored and in B's next request.
+    import tandem_backend as server
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Remove this\nKeep this")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Remove this\nKeep this")
+    keep_notes(a, "Keep this")
+    for _ in range(200):
+        if a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["Keep this"]:
+            break
+        a.wait_for_timeout(25)
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["Keep this"]
+    expect(b.locator("#chatnotes")).to_have_value("Remove this\nKeep this")
+    b.locator("#chatnotes").focus()
+    b.locator("#chatnotes").press("End")
+    b.keyboard.press("Control+End")
+    b.locator("#chatnotes").press_sequentially("\nNew idea")
+    b.locator("#chatnotes").press("Tab")
+    expect(b.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
+    expect(b.locator("#chatnotes")).to_have_value("Keep this\nNew idea")
+    assert b.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["Keep this", "New idea"]
+    req, prompt = ask(b, server, json.dumps({"reply": "Darker.", "actions": []}), "darker")
+    assert req.notes == ["Keep this", "New idea"] and "Remove this" not in prompt
+    assert not problems, "\n".join(problems)
+
+
 # #214 review round 12: the song's conversation removed past SONGS_KEPT after another tab cleared its note, as the list of
 # songs kept records it: no stored conversation, and the one it had (empty) in `gone`.
 EVICT = """async () => {

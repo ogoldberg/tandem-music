@@ -381,3 +381,22 @@ test("a song removed past SONGS_KEPT sends, keeps a reply and keeps notes withou
   const [, noted] = notesWrites(undefined, gone, "old", stale, ["New"]);
   assert.deepEqual(noted, { turns: [], notes: ["New"] });
 });
+
+test("#214 review round 13: an edit in a stale notes box is applied to the notes as they are now, so another tab's clear stays", () => {
+  // Tab A removed the first of two notes; tab B, still showing both, added a third line and left the box.
+  const shown = { turns: [], notes: ["Remove this", "Keep this"] };
+  const stored = storedConversation({ turns: [], notes: ["Keep this"] }, "s");
+  const [, saved] = notesWrites(stored, null, "s", shown, [...shown.notes, "New idea"]);
+  assert.deepEqual(saved.notes, ["Keep this", "New idea"]);
+  // A note the other tab added meanwhile stays, after this tab's.
+  const added = storedConversation({ turns: [], notes: ["Remove this", "Keep this", "From tab A"] }, "s");
+  assert.deepEqual(notesWrites(added, null, "s", shown, ["Keep this", "New idea"])[1].notes, ["Keep this", "New idea", "From tab A"]);
+  // A note this tab removed stays removed, and one both tabs removed is not brought back.
+  assert.deepEqual(notesWrites(stored, null, "s", shown, ["New idea"])[1].notes, ["New idea"]);
+  // The box may have been shown from an earlier list than the tab's conversation now holds (`base`).
+  const now = { turns: [], notes: ["Keep this"] };
+  assert.deepEqual(notesWrites(stored, null, "s", now, ["Remove this", "Keep this", "New idea"], shown.notes)[1].notes, ["Keep this", "New idea"]);
+  // Nothing changed elsewhere: the edit is kept as made, in its order, repeated lines included.
+  const same = storedConversation(shown, "s");
+  assert.deepEqual(notesWrites(same, null, "s", shown, ["Keep this", "Twice", "Twice"])[1].notes, ["Keep this", "Twice", "Twice"]);
+});
