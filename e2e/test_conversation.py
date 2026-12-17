@@ -242,11 +242,13 @@ def test_undo_back_to_a_song_keeps_the_note_cleared_after_the_other_tab_moved_on
             break
         b.wait_for_timeout(25)
     b.click("#newsong")
-    expect(b.locator("#status")).to_contain_text("New song")
+    # #214 review round 21: wait for the new song's draft identity, not the status, which is shown only for a moment.
     for _ in range(200):
         if b.evaluate("async () => await (" + IDB_GET + ")('draft-song')") not in (song, None):
             break
         b.wait_for_timeout(25)
+    else:
+        raise AssertionError("tab B's New song never stored a new draft identity")
     show_part(a, "song")
     a.click("#undo")
     expect(a.locator("#chatnotes")).to_have_value("")

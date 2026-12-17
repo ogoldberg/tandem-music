@@ -461,10 +461,21 @@ function studioTalk(stored) {
     const $ = () => ({ value: "" });
     ${body}
     return { keepReply, keepNotes, keepRestored, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
-      setKv: v => { kv = v; }, setNow: c => { chatNow = c; } };`);
+      setSerial: s => { songSerial = s; }, setKv: v => { kv = v; }, setNow: c => { chatNow = c; } };`);
   return Object.assign(env, make(env, withReply, replyWrites, notesWrites, mergeNotes, mergeNoteLines, withPending, latestFor,
     NOTES_MAX, conversationKeys, notesText, restoreWrites, cleanConversation));
 }
+
+test("an old song's notes save does not say anything once another song is open", async () => {
+  const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
+  let status = "";
+  t.keepNotes([], ["Base"], () => { status = "Old notes saved"; });
+  t.setSerial(2);
+  status = "New song";
+  await t.run();
+  assert.deepEqual(t.store.value.notes, []);
+  assert.equal(status, "New song");
+});
 
 for (const first of ["kept", "aborted", "in flight"]) {
   test(`#214 review round 18: a note added then removed at once is removed, the first write ${first}`, async () => {
