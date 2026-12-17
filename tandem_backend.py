@@ -336,6 +336,10 @@ def conversation_js():
 def heard_js():
     return FileResponse(Path(__file__).resolve().parent / "heard.js", media_type="text/javascript")
 
+@app.get("/hook.js", include_in_schema=False)
+def hook_js():
+    return FileResponse(Path(__file__).resolve().parent / "hook.js", media_type="text/javascript")
+
 @app.get("/drawline.js", include_in_schema=False)
 def drawline_js():
     return FileResponse(Path(__file__).resolve().parent / "drawline.js", media_type="text/javascript")
