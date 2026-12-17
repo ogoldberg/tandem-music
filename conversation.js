@@ -1,4 +1,4 @@
-import { DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_TIME_KEY, DRAFT_STAMP_KEY, draftStamp, draftDigest } from "./storage.js";
+import { DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, DRAFT_TIME_KEY, DRAFT_STAMP_KEY, draftStamp, stampWrites, draftDigest } from "./storage.js";
 
 // JAM.1: the conversation belongs to the song. The chat's turns and the session notes are kept with the
 // song (on the device beside the draft, with each version, conversation.json in the Tandem file and the
@@ -145,9 +145,11 @@ export function latestFor(stored, list, song, local) {
 // #214 review round 2: the writes that keep the draft, in one transaction: the project and its song id, and, round 9, the
 // tab's conversation of the song only when none is stored for it (the stored one is the latest: every tab writes it).
 // Round 10: the list names the song as the draft's, so it is never removed. Round 21: `time`, the draft's time read in the
-// same transaction (draftKeys), is stamped beside the song id (DRAFT_STAMP_KEY).
-export function draftWrites(stored, list, song, project, c, time = null) {
-  const writes = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, draftDigest(project)], [DRAFT_STAMP_KEY, draftStamp(time)]];
+// same transaction (draftKeys), is stamped beside the song id (DRAFT_STAMP_KEY). Round 23: `changed`, when the draft
+// changed, is written as the draft's time in this same transaction (stampWrites), so a draft write that fails leaves the
+// time as it was, and a stamp never equals a time a studio from before JAM.1 writes.
+export function draftWrites(stored, list, song, project, c, time = null, changed = null) {
+  const writes = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, draftDigest(project)], ...stampWrites(time, changed)];
   const was = readSongs(list);
   if (storedFor(stored, song) || !mayKeep(list, song, c) || !hasConversation(cleanConversation(c))) {
     return was.draft === song ? writes : [...writes, [CONVERSATIONS_KEY, { ...was, draft: song }]];
@@ -160,13 +162,13 @@ export function draftWrites(stored, list, song, project, c, time = null) {
 // next conversation write, which carries them, would add them twice), with the leading ones whose writes failed (`lost`)
 // applied; an edit whose own write is still on its way is left to that write. Returns [writes, the pending edits these
 // writes keep]: those lost ones, when the conversation is written, else none.
-export function draftWritesWith(stored, list, song, project, local, pending = null, time = null) {
+export function draftWritesWith(stored, list, song, project, local, pending = null, time = null, changed = null) {
   const edits = pending == null ? [] : [].concat(pending);
   const flush = edits.length > 0 && !storedFor(stored, song);
   const lost = [];
   for (const e of edits) { if (!e.lost) break; lost.push(e); }
   const c = flush ? withPending(latestFor(stored, list, song, edits[0].local), lost) : local;
-  const writes = draftWrites(stored, list, song, project, c, time);
+  const writes = draftWrites(stored, list, song, project, c, time, changed);
   return [writes, flush && writes.some(([k]) => k === conversationKey(song)) ? lost : []];
 }
 
@@ -185,7 +187,7 @@ export function draftSongOf(draft, draftSong, digest, stamp, time) {
 export const claimKeys = [DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_TIME_KEY];
 export function claimWrites(draft, draftSong, nowDraft, nowSong, song, nowTime = null) {
   const digest = draftDigest(draft);
-  return nowSong === draftSong && draftDigest(nowDraft) === digest ? [[DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest], [DRAFT_STAMP_KEY, draftStamp(nowTime)]] : [];
+  return nowSong === draftSong && draftDigest(nowDraft) === digest ? [[DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest], ...stampWrites(nowTime)] : [];
 }
 
 const sameNotes = (a, b) => JSON.stringify(cleanNotes(a)) === JSON.stringify(cleanNotes(b));

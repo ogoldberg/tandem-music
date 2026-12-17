@@ -424,6 +424,31 @@ def test_a_draft_brought_in_from_an_older_tandem_starts_with_no_conversation(stu
     assert page.evaluate("async () => (await (" + IDB_GET + ")('draft')).notes") == legacy["notes"]
 
 
+def test_a_draft_write_that_fails_leaves_the_song_and_its_notes_as_they_were(studio):
+    # #214 review round 23: the draft's time is written in the draft's own transaction. Written on its own before it, a
+    # draft write that then failed left the new time with the old draft, and start-up took that draft for another song.
+    page = studio
+    show_part(page, "song")
+    keep_notes(page, "Kept before the failed write")
+    before = page.evaluate("async () => (await (" + IDB_GET + ")('draft'))?.bpm")
+    page.evaluate("""() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (key === 'draft') { IDBObjectStore.prototype.put = put; throw new DOMException('refused once', 'DataError'); }
+        return put.call(this, value, key);
+      };
+    }""")
+    page.fill("#bpm", str(before + 7))
+    page.locator("#bpm").dispatch_event("change")
+    expect(page.locator("#status")).to_contain_text("Could not save the draft on this device")
+    assert page.evaluate("async () => (await (" + IDB_GET + ")('draft'))?.bpm") == before
+    page.reload()
+    page.wait_for_function(STARTED)
+    show_part(page, "song")
+    expect(page.locator("#chatnotes")).to_have_value("Kept before the failed write")
+    assert int(page.locator("#bpm").input_value()) == before
+
+
 def second_tab(a):
     b = a.context.new_page()
     problems = []
@@ -456,6 +481,10 @@ OLD_DRAFT_WRITE = """draft => new Promise(resolve => {
     put('draft', draft).then(() => time).then(() => resolve('written'), e => resolve(e.name));
   } catch (e) { resolve(e.name); }
 })"""
+# #214 review round 23: the same, with the older tab's clock at the millisecond of this release's stamp.
+OLD_DRAFT_WRITE_AT_STAMP = OLD_DRAFT_WRITE.replace(
+    "draft => new Promise(resolve => {",
+    "([draft, at]) => new Promise(resolve => {").replace("put('draft-changed', Date.now())", "put('draft-changed', at)")
 OLD_DRAFT_READ = """() => new Promise(resolve => {
   const req = window.oldDb.transaction('kv').objectStore('kv').get('draft');
   req.onsuccess = () => resolve(req.result);
@@ -496,6 +525,17 @@ def test_a_tandem_from_before_the_conversation_keeps_saving_and_its_draft_is_ano
     a.wait_for_function(STARTED)
     show_part(a, "song")
     expect(a.locator("#chatnotes")).to_have_value("Mine now")
+    # Round 23: the same draft written by the older tab in the very millisecond of this tab's stamp is another song too.
+    stamp = a.evaluate("async () => (await (" + IDB_GET + ")('draft-song-stamp'))")
+    assert isinstance(stamp, float) and stamp % 1 == 0.5, stamp
+    same = old.evaluate(OLD_DRAFT_READ)
+    assert old.evaluate(OLD_DRAFT_WRITE_AT_STAMP, [same, int(stamp)]) == "written"
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text(notes)
+    expect(a.locator("#chatnotes")).to_have_value("")
+    keep_notes(a, "Mine now")
     # A blank draft from the older tab is another song too, and still lands after this tab opened the database again.
     blank = {"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
              "notes": [], "drums": []}

@@ -247,9 +247,18 @@ test("each song's conversation is kept under a key of its own, the songs listed 
   assert.deepEqual(draftWrites(storedConversation(emptyConversation(), "song-a"), { songs: [{ song: "song-a" }], draft: "song-a", gone: [] }, "song-a", project, c), draft);
   assert.deepEqual(draftWrites(undefined, [], "song-a", project, c), [...draft, ...own("song-a", c, [], "song-a")]);
   assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation()), [...draft, named()]);
-  // Round 21: with the draft's time read in the same transaction stamped beside the song id.
-  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation(), 1765000000000).slice(0, 4),
-    [...draft.slice(0, 3), [DRAFT_STAMP_KEY, 1765000000000]]);
+  // Round 21: with the draft's time read in the same transaction stamped beside the song id. Round 23: a time a studio
+  // from before JAM.1 wrote (a whole millisecond) becomes this release's half millisecond after it, written as the time too.
+  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation(), 1765000000000).slice(0, 5),
+    [...draft.slice(0, 3), [DRAFT_TIME_KEY, 1765000000000.5], [DRAFT_STAMP_KEY, 1765000000000.5]]);
+  // A time this release wrote stays, and only the stamp is written.
+  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation(), 1765000000000.5).slice(0, 4),
+    [...draft.slice(0, 3), [DRAFT_STAMP_KEY, 1765000000000.5]]);
+  // Round 23: a draft that changed has its new time written in the same writes as the draft, never on its own.
+  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation(), 1765000000000.5, 1765000009999).slice(0, 5),
+    [...draft.slice(0, 3), [DRAFT_TIME_KEY, 1765000009999.5], [DRAFT_STAMP_KEY, 1765000009999.5]]);
+  assert.deepEqual(draftWritesWith(undefined, [], "song-a", project, emptyConversation(), null, null, 1765000009999)[0].slice(0, 5),
+    [...draft.slice(0, 3), [DRAFT_TIME_KEY, 1765000009999.5], [DRAFT_STAMP_KEY, 1765000009999.5]]);
   assert.deepEqual(draftKeys("song-a"), [...conversationKeys("song-a"), DRAFT_TIME_KEY]);
 });
 
@@ -323,11 +332,17 @@ test("the stored song id is the draft's only while the digest beside it is the d
   assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), T, T + 5), null);
   assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), null, T), null);
   assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), undefined, undefined), null);
+  // Round 23: a draft of an older Tandem written in the very millisecond of this release's stamp is another song still:
+  // this release stamps half a millisecond on, an older Tandem's time is always whole.
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), T + 0.5, T), null);
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), T + 0.5, T + 0.5), "song-a");
   // Start-up gives the draft it read the tab's id only while neither the draft nor the id beside it changed, stamped
   // with the time read in that transaction.
-  const claimed = time => [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)], [DRAFT_STAMP_KEY, time]];
+  const claimed = (time, ...also) => [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)], ...also, [DRAFT_STAMP_KEY, time]];
   assert.deepEqual(claimKeys, [DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_TIME_KEY]);
-  assert.deepEqual(claimWrites(draft, "old", copy, "old", "new", T), claimed(T));
+  // Round 23: an older Tandem's whole-millisecond time is moved half a millisecond on, so its next write cannot match.
+  assert.deepEqual(claimWrites(draft, "old", copy, "old", "new", T), claimed(T + 0.5, [DRAFT_TIME_KEY, T + 0.5]));
+  assert.deepEqual(claimWrites(draft, "old", copy, "old", "new", T + 0.5), claimed(T + 0.5));
   assert.deepEqual(claimWrites(draft, undefined, copy, undefined, "new"), claimed(null));
   assert.deepEqual(claimWrites(draft, "old", blank, "old", "new", T), []);
   assert.deepEqual(claimWrites(draft, "old", copy, "other", "new", T), []);

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BLOCKED_ERROR,
   migrateLegacy, persistence, storageError, openKV, PERSISTENCE_TEXT, CAPTURE_PERSISTENCE_TEXT,
-  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest, DRAFT_STAMP_KEY, DRAFT_TIME_KEY,
+  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, ownTime, stampWrites,
 } from "../storage.js";
 import { memoryKV, memoryStorage } from "./memory-kv.mjs";
 
@@ -183,6 +183,20 @@ test("a write whose transaction is aborted rejects with the request's error, not
   await assert.rejects(kv.set(DRAFT_KEY, draft), e => e?.name === "AbortError" && /aborted/.test(e.message));
 });
 
+test("this release's draft time is never a whole millisecond (#214 review round 23)", () => {
+  assert.equal(ownTime(null), null);
+  assert.equal(ownTime(undefined), null);
+  assert.equal(ownTime(1765000000000), 1765000000000.5);
+  assert.equal(ownTime(1765000000000.5), 1765000000000.5);
+  assert.equal(ownTime(1765000000000.5, 1765000000123), 1765000000123.5);
+  assert.equal(ownTime(null, 1765000000123), 1765000000123.5);
+  const odd = ownTime("not a time");
+  assert.ok(Number.isFinite(odd) && odd % 1 === 0.5);
+  assert.deepEqual(stampWrites(undefined), [[DRAFT_STAMP_KEY, null]]);
+  assert.deepEqual(stampWrites(5.5), [[DRAFT_STAMP_KEY, 5.5]]);
+  assert.deepEqual(stampWrites(5), [[DRAFT_TIME_KEY, 5.5], [DRAFT_STAMP_KEY, 5.5]]);
+});
+
 test("a legacy draft brought in is another song: it gets a song id of its own, in the same write (#214 review round 2)", async () => {
   const kv = memoryKV({ [DRAFT_KEY]: { ...draft, bpm: 90 }, [DRAFT_SONG_KEY]: "song-before" });
   const writes = kv.writes;
@@ -198,7 +212,9 @@ test("a legacy draft brought in is another song: it gets a song id of its own, i
   assert.ok(kv.data.has(DRAFT_STAMP_KEY));
   const timed = memoryKV({ [DRAFT_TIME_KEY]: 1765000000000 });
   await migrateLegacy(timed, memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) }));
-  assert.equal(timed.data.get(DRAFT_STAMP_KEY), 1765000000000);
+  // Round 23: moved half a millisecond on, so an older Tandem's time can never equal it.
+  assert.equal(timed.data.get(DRAFT_STAMP_KEY), 1765000000000.5);
+  assert.equal(timed.data.get(DRAFT_TIME_KEY), 1765000000000.5);
   // Nothing brought in leaves the song id alone.
   await migrateLegacy(kv, memoryStorage());
   assert.equal(kv.data.get(DRAFT_SONG_KEY), id);

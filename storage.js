@@ -27,6 +27,21 @@ export const DRAFT_TIME_KEY = "draft-changed";
 // this, so start-up sees its draft as another song even when it looks the same as this song's.
 export const DRAFT_STAMP_KEY = "draft-song-stamp";
 export const draftStamp = time => time ?? null;
+// #214 review round 23: the time a studio of this release writes as DRAFT_TIME_KEY and stamps beside the song id: never a
+// whole number of milliseconds, so it can never equal a time a studio from before JAM.1 writes (always Date.now(), whole),
+// even in the same millisecond. `changed` is when the draft changed in this write, else the time read stays (half a
+// millisecond on when another studio wrote it). A time that is no number is replaced by now.
+export function ownTime(time, changed = null) {
+  const t = changed ?? time;
+  if (t == null) return null;
+  const n = Number(t);
+  return Math.floor(Number.isFinite(n) ? n : Date.now()) + 0.5;
+}
+// The writes that stamp a draft written in the same transaction: the stamp, and the time when it is not already ours.
+export function stampWrites(time, changed = null) {
+  const t = ownTime(time, changed);
+  return t === (time ?? null) ? [[DRAFT_STAMP_KEY, t]] : [[DRAFT_TIME_KEY, t], [DRAFT_STAMP_KEY, t]];
+}
 // A digest of a draft's JSON text (cyrb53, 53 bits, with the text's length): equal for the same draft read back, since
 // IndexedDB keeps an object's keys in order.
 export function draftDigest(draft) {
@@ -218,7 +233,7 @@ export async function migrateLegacy(kv, local) {
     if (versionsMoved) clear.push(LEGACY_VERSIONS_KEY);
   }
   // #214 review round 22: with the draft's time as it is now beside its song id (DRAFT_STAMP_KEY), read in the same write.
-  if (writes.length) await kv.updateMany([DRAFT_TIME_KEY], ([time]) => [[...writes, [DRAFT_STAMP_KEY, draftStamp(time)]], null]);
+  if (writes.length) await kv.updateMany([DRAFT_TIME_KEY], ([time]) => [[...writes, ...stampWrites(time)], null]);
   for (const key of clear) { try { local.removeItem(key); } catch { /* keep going */ } }
   return report;
 }
