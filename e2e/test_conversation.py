@@ -627,6 +627,44 @@ def test_a_reply_brings_its_notes_after_typing_in_the_box_was_taken_back(studio)
     expect(page.locator("#chatnotes")).to_have_value("Darker now")
 
 
+# #214 review round 17: a write of the song's conversation is aborted while fix17FailTalk is set.
+FAIL_TALK = """() => { window.fix17FailTalk = true; const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) { const req = put.call(this, value, key);
+    if (window.fix17FailTalk && String(key).startsWith('conversation:')) this.transaction.abort(); return req; }; }"""
+
+
+def stored_notes(page, want):
+    for _ in range(200):
+        if page.evaluate("async () => (await " + DRAFT_TALK + ")?.notes") == want:
+            break
+        page.wait_for_timeout(25)
+    return page.evaluate("async () => (await " + DRAFT_TALK + ")?.notes")
+
+
+@pytest.mark.parametrize("then", ["notes", "reply"])
+def test_a_notes_edit_the_device_did_not_keep_is_kept_by_the_next_write(studio, then):
+    # #214 review round 17: Stored is kept; the write adding First edit is aborted; the next write that succeeds, a notes
+    # edit adding Second edit or a reply, keeps First edit too, as stored and in the box.
+    import tandem_backend as server
+    page = studio
+    show_part(page, "song")
+    keep_notes(page, "Stored")
+    assert stored_notes(page, ["Stored"]) == ["Stored"]
+    page.evaluate(FAIL_TALK)
+    page.fill("#chatnotes", "Stored\nFirst edit")
+    page.locator("#chatnotes").dispatch_event("change")
+    expect(page.locator("#status")).to_contain_text("Could not keep the conversation on this device")
+    page.evaluate("() => { window.fix17FailTalk = false; }")
+    if then == "notes":
+        keep_notes(page, "Stored\nFirst edit\nSecond edit")
+        want = ["Stored", "First edit", "Second edit"]
+    else:
+        ask(page, server, json.dumps({"reply": "Darker.", "actions": []}), "darker")
+        want = ["Stored", "First edit"]
+    assert stored_notes(page, want) == want
+    expect(page.locator("#chatnotes")).to_have_value("\n".join(want))
+
+
 def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
     # #214 review round 10: tabs A and B are on one song with a note; A clears it, and B's next request, which B has not
     # seen the clear for, sends the notes as stored: none. Notes being typed in B stay as typed.

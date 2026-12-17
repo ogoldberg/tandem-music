@@ -20,6 +20,7 @@ the app's own origin and host), never on the hosted app, and they write and read
 names in a folder the person chose in the dialog. Nothing here imports pywebview: the launcher passes
 the window's dialogs in (WindowDialogs), and tests pass a stand-in.
 """
+import contextvars
 import errno
 import hashlib
 import io
@@ -419,6 +420,11 @@ def _changed_while_saved(folder, name):
     return ProjectError(f"{name} in {folder.name} was changed by another app while Tandem saved it; save again.")
 
 
+# #214 review round 17: the files a `write_folder` call put in place, by name, as (device, inode), so a failed first
+# save takes back only those (`_undo_first_save`), never a file that arrived at one of Tandem's names meanwhile.
+_PUBLISHED = contextvars.ContextVar("tandem_published", default=None)
+
+
 def _write_file(folder, name, data):
     """Write one file beside its final name and move it into place. #198 review round 29: only while the staging name
     still holds the file Tandem wrote; a file put there meanwhile stops the save and is left as it is."""
@@ -429,6 +435,10 @@ def _write_file(folder, name, data):
         os.replace(tmp, folder / name)
         if not _same_file(tmp.fd, folder / name):
             raise _changed_while_saved(folder, name)
+        published = _PUBLISHED.get()
+        if published is not None:
+            info = os.fstat(tmp.fd)
+            published[name] = (info.st_dev, info.st_ino)
     finally:
         _drop_staged(tmp)
 
@@ -811,13 +821,16 @@ def _undo_conversation(folder, change):
             pass
 
 
-def _undo_first_save(folder, files):
+def _undo_first_save(folder, published):
     """#214 review round 16: the files a first save made in its folder before it stopped (recordings, tandem.json) are
-    removed; only plain files at Tandem's names, so the folder is empty again as `prepare_save_folder` found it."""
-    for name in [*_recordings(files), FILES["meta"]]:
+    removed, so the folder is empty again as `prepare_save_folder` found it. Round 17: only the files this save put in
+    place (`published`) that are still those files (same device and inode); a file that arrived at one of Tandem's
+    names meanwhile, from a sync or another app, stays."""
+    for name, made in published.items():
         path = folder / name
         try:
-            if path.is_file() and not path.is_symlink():
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == made:
                 path.unlink()
         except OSError:
             pass
@@ -901,12 +914,17 @@ def write_folder(folder, files):
     # #214 review round 16: a first save (no project.json in the folder yet, so `prepare_save_folder` found it empty)
     # that stops before its project is written takes back the files it made, so Save works again in the same folder.
     first = not os.path.lexists(folder / FILES["project"])
+    published = {}
+    token = _PUBLISHED.set(published)
     try:
         _write_in_order(folder, files, order, made, talk, bound, talk_sha)
     except BaseException:
         if first and not os.path.lexists(folder / FILES["project"]):
-            _undo_first_save(folder, files)
+            _undo_first_save(folder, {name: published[name] for name in [*_recordings(files), FILES["meta"]]
+                                      if name in published})
         raise
+    finally:
+        _PUBLISHED.reset(token)
     for name in RECORDINGS:
         if name not in files:
             (folder / name).unlink(missing_ok=True)

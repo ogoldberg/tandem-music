@@ -2230,6 +2230,30 @@ def test_a_first_save_that_could_not_write_its_project_can_be_saved_again_in_the
     assert {name: got.get(name) for name in song} == song
 
 
+@pytest.mark.parametrize("after", ["before-write", "over-written"])
+def test_a_failed_first_save_leaves_a_file_it_did_not_write(tmp_path, monkeypatch, after):
+    # #214 review round 17: the rollback of a failed first save removes only the files this save put in place and that
+    # are still those files; a file that arrived at one of Tandem's names meanwhile (a sync) stays as it came.
+    write = pj._write_file
+
+    def arrives(where, name, data):
+        if name == "original.wav":
+            if after == "over-written":
+                write(where, name, data)
+            (where / name).unlink(missing_ok=True)
+            (where / name).write_bytes(b"arrived from sync")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", arrives)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    assert (folder / "original.wav").read_bytes() == b"arrived from sync"
+
+
 def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():
     # #214 review round 15: a folder whose save stopped after the new conversation replaced the visible one, over a song
     # with the same project bytes, zipped as it shows: the committed conversation was moved aside and is not in the file,

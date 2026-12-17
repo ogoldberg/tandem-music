@@ -5,7 +5,7 @@ import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
-  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, restoreWrites, latestFor, mergeNotes, noteLines,
+  conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, withPending, restoreWrites, latestFor, mergeNotes, noteLines,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -335,6 +335,28 @@ test("a reply is added to the conversation as stored, and its notes kept only wh
   const mine = { turns, notes: ["Model using the old note"] };
   assert.deepEqual(replyWrites(storedConversation(local, "song-b"), [], "song-a", local, reply), [own("song-a", mine), mine]);
   assert.deepEqual(replyWrites(undefined, ["song-b"], "song-a", local, reply), [own("song-a", mine, ["song-b"]), mine]);
+});
+
+test("#214 review round 17: a notes edit whose write failed is carried by the next write that succeeds", () => {
+  const stored = storedConversation({ turns: [], notes: ["Stored"] }, "song-a");
+  // The box showed Stored; First edit was added but not kept, so the tab shows both and the base stays Stored.
+  const local = { turns: [], notes: ["Stored", "First edit"] };
+  const pending = { base: ["Stored"], mine: ["Stored", "First edit"] };
+  // A second edit made from the box (which held First edit) is merged against the base that was kept: both stay.
+  const both = { turns: [], notes: ["Stored", "First edit", "Second edit"] };
+  assert.deepEqual(notesWrites(stored, ["song-a"], "song-a", local, ["Stored", "First edit", "Second edit"], pending.base),
+    [own("song-a", both), both]);
+  // A reply written next carries the unkept edit too, and its notes, sent with First edit, are fresh.
+  const turns = [{ role: "user", content: "darker" }, { role: "assistant", content: "Darker." }];
+  const reply = { user: "darker", assistant: "Darker.", sent: ["Stored", "First edit"], notes: null };
+  const next = { turns, notes: ["Stored", "First edit"] };
+  assert.deepEqual(replyWrites(stored, ["song-a"], "song-a", local, reply, pending), [own("song-a", next), next]);
+  const fresh = { turns, notes: ["Darker now"] };
+  assert.deepEqual(replyWrites(stored, ["song-a"], "song-a", local, { ...reply, notes: ["Darker now"] }, pending),
+    [own("song-a", fresh), fresh]);
+  // A line another tab removed meanwhile stays removed; with no pending edit, the reply is as before.
+  assert.deepEqual(withPending({ turns: [], notes: ["Other"] }, pending), { turns: [], notes: ["First edit", "Other"] });
+  assert.deepEqual(withPending({ turns: [], notes: ["Stored"] }, null), { turns: [], notes: ["Stored"] });
 });
 
 test("#214 review round 5: notes changed in a tab replace the stored conversation's, keeping turns another tab kept", () => {

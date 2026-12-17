@@ -179,9 +179,17 @@ export function withReply(base, { user, assistant, sent, notes }) {
 // #214 review round 3: the writes that keep a reply, given what conversationKeys reads in the same transaction: the reply
 // is added to the song's stored conversation (another tab may have added turns or changed the notes since), else to
 // `local`, the tab's own. Returns [writes, the conversation with the reply].
-export function replyWrites(stored, list, song, local, reply) {
-  const next = withReply(latestFor(stored, list, song, local), reply);
+// #214 review round 17: `pending`, a notes edit whose write failed ({base, mine}: the notes the box showed and the
+// person's), is carried by this write: it is applied first (withPending), so the reply never drops it.
+export function replyWrites(stored, list, song, local, reply, pending = null) {
+  const next = withReply(withPending(latestFor(stored, list, song, local), pending), reply);
   return [conversationWrites(list, song, next), next];
+}
+
+// #214 review round 17: conversation `c` with the notes edit `pending` ({base, mine}, or null for none) applied to its
+// notes as mergeNotes does, so an edit whose write failed is kept by the next write that succeeds.
+export function withPending(c, pending) {
+  return pending ? { ...c, notes: mergeNotes(pending.base, pending.mine, c.notes) } : c;
 }
 
 // #214 review round 13: the notes `mine` the person made from the list `base` the box showed, applied to `theirs`, the
