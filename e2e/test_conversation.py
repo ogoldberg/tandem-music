@@ -2,7 +2,9 @@
 up to date are sent with each message, survive a reload, are kept with a version and in a saved Tandem file, and belong
 to their song: a new song starts its own, and Undo across songs brings the conversation of the song it reaches back.
 Only the model's text is canned (through the server's own chat_plan): e2e runs without provider credentials."""
+import io
 import json
+import wave
 import zipfile
 
 import pytest
@@ -618,6 +620,70 @@ def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
     sent[0].fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Brighter.", "actions": []}), req))
     expect(b.locator("#chat .bubble")).to_have_text(["darker", "Darker.", "brighter", "Brighter."])
     expect(b.locator("#chatnotes")).to_have_value("Typed in B")
+    assert not problems, "\n".join(problems)
+
+
+# #214 review round 12: the song's conversation removed past SONGS_KEPT after another tab cleared its note, as the list of
+# songs kept records it: no stored conversation, and the one it had (empty) in `gone`.
+EVICT = """async () => {
+  const {openKV} = await import('/storage.js');
+  const {conversationDigest, emptyConversation, conversationKey, CONVERSATIONS_KEY} = await import('/conversation.js');
+  const db = await openKV(indexedDB), song = await db.get('draft-song');
+  await db.updateMany([], () => [[[conversationKey(song), undefined], [CONVERSATIONS_KEY, {songs: [], draft: 'another-song',
+    gone: [{song, digest: conversationDigest(emptyConversation())}]}]], null]);
+}"""
+
+
+def test_a_chat_request_never_sends_a_note_of_a_song_removed_after_another_tab_cleared_it(studio):
+    # #214 review round 12: B still shows the note; the song's conversation was removed after A cleared it, so B's request
+    # sends none (conversation.js latestFor), not B's older copy.
+    import tandem_backend as server
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Do not send again")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Do not send again")
+    a.evaluate(EVICT)
+    expect(b.locator("#chatnotes")).to_have_value("Do not send again")
+    req, prompt = ask(b, server, json.dumps({"reply": "Darker.", "actions": []}), "darker")
+    assert req.notes == [] and "Do not send again" not in prompt
+    expect(b.locator("#chatnotes")).to_have_value("")
+    assert not problems, "\n".join(problems)
+
+
+def test_a_version_kept_on_opening_a_file_never_keeps_a_note_another_tab_cleared(studio, tmp_path):
+    # #214 review round 12: B, which has not seen A clear the note, opens a Tandem file with a recording; the draft kept
+    # first as a version has the conversation as stored, without the note.
+    a = studio
+    a.click("#demo")
+    show_part(a, "song")
+    keep_notes(a, "Do not save again")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Do not save again")
+    keep_notes(a, "")
+    for _ in range(200):
+        if a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == []:
+            break
+        a.wait_for_timeout(25)
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == []
+    expect(b.locator("#chatnotes")).to_have_value("Do not save again")
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as w:
+        w.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+        w.writeframes(bytes(8820))
+    path = tmp_path / "Incoming.tandem.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("tandem.json", json.dumps({"format": "tandem-bundle", "version": 1, "name": "Incoming"}))
+        z.writestr("project.json", json.dumps({"format": "tandem-project", "version": 1, "notes": [], "drums": []}))
+        z.writestr("original.wav", wav.getvalue())
+    b.set_input_files("#projectfile", str(path))
+    expect(b.locator("#status")).to_contain_text("Opened Incoming with its recording.")
+    kept = b.evaluate("async () => (" + IDB_GET + ")('versions')")
+    entry = next(e for e in (kept if isinstance(kept, list) else kept["entries"]) if e["name"] == "Before Incoming")
+    assert "Do not save again" not in json.dumps(entry.get("conversation"))
+    b.click('#versionlist button[title="Restore Before Incoming"]')
+    expect(b.locator("#status")).to_contain_text("Restored version: Before Incoming")
+    expect(b.locator("#chatnotes")).to_have_value("")
     assert not problems, "\n".join(problems)
 
 

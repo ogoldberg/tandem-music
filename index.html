@@ -1642,6 +1642,9 @@ if(recordings){try{const missing=await restoreAudio(cleanLinks(await kv.get(DRAF
 // version with its recordings, so opening an idea never loses work; the idea then becomes a new draft with its recording.
 // Before an idea or a Tandem file replaces the recording, a draft with anything in it is saved as a version with its recordings.
 async function keepDraft(title){
+  // #214 review round 12: the conversation as stored first, as an explicit save reads it, so a version kept automatically
+  // never keeps a note another tab cleared.
+  await latestChat();
   if(!hasWork(state,{recording:!!audio})&&!hasConversation(chatNow))return '';
   if(!versions||!recordings)return ' Your previous draft could not be saved as a version: '+String(recordingProblem||storageProblem||'storage is unavailable').replace(/\s*[.!?]?\s*$/,'.')+' Undo brings back its notes but not its recording.';
   const name=('Before '+title).slice(0,60),project=projectFromState(state),blobs=currentAudio(),talk=chatNow;
