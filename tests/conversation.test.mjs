@@ -7,7 +7,7 @@ import {
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
   conversationJson, readConversation, notesText, notesFromText, storedConversation, conversationOf, storedFor, DRAFT_SONG_KEY, conversationKey, conversationKeys, conversationDigest, readSongs, CONVERSATIONS_KEY, SONGS_KEPT, keepWrites,
   conversationWrites, draftWrites, DRAFT_DIGEST_KEY, draftDigest, draftSongOf, claimWrites, withReply, replyWrites, notesWrites, withPending, restoreWrites, latestFor, mergeNotes, noteLines,
-  mergeNoteLines, createPendingEdits, draftWritesWith,
+  mergeNoteLines, createPendingEdits, draftWritesWith, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, draftKeys, claimKeys,
 } from "../conversation.js";
 import { DRAFT_KEY, DRAFT_SONG_KEY as STORED_SONG_KEY } from "../storage.js";
 import { memoryKV } from "./memory-kv.mjs";
@@ -240,13 +240,17 @@ test("each song's conversation is kept under a key of its own, the songs listed 
   assert.deepEqual(keepWrites(storedConversation(c, "song-b"), [], "song-a", emptyConversation()), []);
   // Writing the draft writes its song id with it, and the tab's conversation only when none is stored for the song.
   const project = { bpm: 90, notes: [], drums: [] };
-  const draft = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"], [DRAFT_DIGEST_KEY, draftDigest(project)]];
+  const draft = [[DRAFT_KEY, project], [DRAFT_SONG_KEY, "song-a"], [DRAFT_DIGEST_KEY, draftDigest(project)], [DRAFT_STAMP_KEY, null]];
   // Round 10: the list names the draft's song, once.
   const named = (songs = []) => [CONVERSATIONS_KEY, { songs, draft: "song-a", gone: [] }];
   assert.deepEqual(draftWrites(storedConversation(emptyConversation(), "song-a"), ["song-a"], "song-a", project, c), [...draft, named([{ song: "song-a" }])]);
   assert.deepEqual(draftWrites(storedConversation(emptyConversation(), "song-a"), { songs: [{ song: "song-a" }], draft: "song-a", gone: [] }, "song-a", project, c), draft);
   assert.deepEqual(draftWrites(undefined, [], "song-a", project, c), [...draft, ...own("song-a", c, [], "song-a")]);
   assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation()), [...draft, named()]);
+  // Round 21: with the draft's time read in the same transaction stamped beside the song id.
+  assert.deepEqual(draftWrites(undefined, [], "song-a", project, emptyConversation(), 1765000000000).slice(0, 4),
+    [...draft.slice(0, 3), [DRAFT_STAMP_KEY, 1765000000000]]);
+  assert.deepEqual(draftKeys("song-a"), [...conversationKeys("song-a"), DRAFT_TIME_KEY]);
 });
 
 test("Undo back to a song after both tabs moved on keeps the note another tab cleared (#214 review round 9)", async () => {
@@ -305,18 +309,28 @@ test("the stored song id is the draft's only while the digest beside it is the d
   assert.equal(draftDigest(copy), draftDigest(draft), "the same draft read back has the same digest");
   assert.notEqual(draftDigest({ ...draft, bpm: 91 }), draftDigest(draft));
   assert.notEqual(draftDigest({ bpm: 90, notes: [], drums: [] }), draftDigest(draft));
-  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft)), "song-a");
+  const T = 1765000000000;
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), T, T), "song-a");
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), null, undefined), "song-a", "no time yet, stamped as none");
   // An older Tandem wrote the draft alone: the digest beside the id is another draft's, or none at all.
   const blank = { bpm: 100, notes: [], drums: [] };
-  assert.equal(draftSongOf(blank, "song-a", draftDigest(draft)), null);
-  assert.equal(draftSongOf(draft, "song-a", undefined), null);
-  assert.equal(draftSongOf(draft, undefined, draftDigest(draft)), null);
-  assert.equal(draftSongOf(draft, "", draftDigest(draft)), null);
-  // Start-up gives the draft it read the tab's id only while neither the draft nor the id beside it changed.
-  assert.deepEqual(claimWrites(draft, "old", copy, "old", "new"), [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)]]);
-  assert.deepEqual(claimWrites(draft, undefined, copy, undefined, "new"), [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)]]);
-  assert.deepEqual(claimWrites(draft, "old", blank, "old", "new"), []);
-  assert.deepEqual(claimWrites(draft, "old", copy, "other", "new"), []);
+  assert.equal(draftSongOf(blank, "song-a", draftDigest(draft), T, T), null);
+  assert.equal(draftSongOf(draft, "song-a", undefined, T, T), null);
+  assert.equal(draftSongOf(draft, undefined, draftDigest(draft), T, T), null);
+  assert.equal(draftSongOf(draft, "", draftDigest(draft), T, T), null);
+  // Round 21: an older Tandem writes a new time before each changed draft it writes, so a draft of its that looks the
+  // same as the song's is another song; so is a draft with no stamp beside its id.
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), T, T + 5), null);
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), null, T), null);
+  assert.equal(draftSongOf(copy, "song-a", draftDigest(draft), undefined, undefined), null);
+  // Start-up gives the draft it read the tab's id only while neither the draft nor the id beside it changed, stamped
+  // with the time read in that transaction.
+  const claimed = time => [[DRAFT_SONG_KEY, "new"], [DRAFT_DIGEST_KEY, draftDigest(draft)], [DRAFT_STAMP_KEY, time]];
+  assert.deepEqual(claimKeys, [DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_TIME_KEY]);
+  assert.deepEqual(claimWrites(draft, "old", copy, "old", "new", T), claimed(T));
+  assert.deepEqual(claimWrites(draft, undefined, copy, undefined, "new"), claimed(null));
+  assert.deepEqual(claimWrites(draft, "old", blank, "old", "new", T), []);
+  assert.deepEqual(claimWrites(draft, "old", copy, "other", "new", T), []);
 });
 
 test("a reply is added to the conversation as stored, and its notes kept only while the notes are those sent (#214 review round 3)", () => {

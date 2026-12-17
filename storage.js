@@ -3,10 +3,10 @@
 // passed in. Values are stored as structured clones of plain JSON data.
 
 export const DB_NAME = "tandem";
-// #214 review round 5 (JAM.1): 2 fences off a studio from before JAM.1: its open connection closes itself on the
-// upgrade (onversionchange) and one opened later fails, so it can no longer write a draft without the song id and
-// digest beside it that start-up reads (an identical-looking draft would otherwise bring back another song's chat).
-export const DB_VERSION = 2;
+// #214 review round 22 (JAM.1): still 1. Round 5 raised it to 2 to fence off a studio from before JAM.1, but that tab's
+// connection then closed itself on the upgrade and its next draft write threw before its own failure handling, so its
+// last edit was lost on Update with no recovery offered. Such a tab is told apart by DRAFT_STAMP_KEY instead.
+export const DB_VERSION = 1;
 export const KV_STORE = "kv";
 export const DRAFT_KEY = "draft";
 export const VERSIONS_KEY = "versions";
@@ -19,6 +19,14 @@ export const newSongId = () => globalThis.crypto.randomUUID();
 // still open in another tab, writes the draft alone; the id (and the conversation stored with it) then belongs to the
 // draft no longer, which start-up sees as a digest that does not match the draft.
 export const DRAFT_DIGEST_KEY = "draft-song-digest";
+// RESUME.1: when the draft last changed. A studio from before JAM.1 writes it on its own just before every changed draft
+// it writes, never in the draft's transaction.
+export const DRAFT_TIME_KEY = "draft-changed";
+// #214 review round 22: DRAFT_TIME_KEY as it was when the song id was written, read and written in the same transaction
+// as the id. A studio from before JAM.1 writes a changed draft only after a new DRAFT_TIME_KEY, which then differs from
+// this, so start-up sees its draft as another song even when it looks the same as this song's.
+export const DRAFT_STAMP_KEY = "draft-song-stamp";
+export const draftStamp = time => time ?? null;
 // A digest of a draft's JSON text (cyrb53, 53 bits, with the text's length): equal for the same draft read back, since
 // IndexedDB keeps an object's keys in order.
 export function draftDigest(draft) {
@@ -209,7 +217,8 @@ export async function migrateLegacy(kv, local) {
     });
     if (versionsMoved) clear.push(LEGACY_VERSIONS_KEY);
   }
-  if (writes.length) await kv.setMany(writes);
+  // #214 review round 22: with the draft's time as it is now beside its song id (DRAFT_STAMP_KEY), read in the same write.
+  if (writes.length) await kv.updateMany([DRAFT_TIME_KEY], ([time]) => [[...writes, [DRAFT_STAMP_KEY, draftStamp(time)]], null]);
   for (const key of clear) { try { local.removeItem(key); } catch { /* keep going */ } }
   return report;
 }

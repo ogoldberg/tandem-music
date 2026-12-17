@@ -242,7 +242,7 @@ def test_undo_back_to_a_song_keeps_the_note_cleared_after_the_other_tab_moved_on
             break
         b.wait_for_timeout(25)
     b.click("#newsong")
-    # #214 review round 21: wait for the new song's draft identity, not the status, which is shown only for a moment.
+    # #214 review round 22: wait for the new song's draft identity, not the status, which is shown only for a moment.
     for _ in range(200):
         if b.evaluate("async () => await (" + IDB_GET + ")('draft-song')") not in (song, None):
             break
@@ -442,21 +442,32 @@ OLD_OPEN = """() => new Promise((resolve, reject) => {
   open.onerror = () => resolve(open.error.name);
   open.onsuccess = () => { window.oldDb = open.result; window.oldDb.onversionchange = () => window.oldDb.close(); resolve('open'); };
 })"""
-# That older Tandem's draft write: the draft alone, without the song id beside it.
+# That older Tandem's draft write, as its saveDraft makes it: the draft's time on its own, then the draft alone, without
+# the song id beside it. Either write throws at once on a closing connection, before its own failure handling.
 OLD_DRAFT_WRITE = """draft => new Promise(resolve => {
-  try {
+  const put = (key, value) => new Promise((ok, fail) => {
     const tx = window.oldDb.transaction('kv', 'readwrite');
-    tx.objectStore('kv').put(draft, 'draft');
-    tx.oncomplete = () => resolve('written');
-    tx.onerror = () => resolve(tx.error.name);
+    tx.objectStore('kv').put(value, key);
+    tx.oncomplete = () => ok();
+    tx.onerror = () => fail(tx.error);
+  });
+  try {
+    const time = put('draft-changed', Date.now());
+    put('draft', draft).then(() => time).then(() => resolve('written'), e => resolve(e.name));
   } catch (e) { resolve(e.name); }
+})"""
+OLD_DRAFT_READ = """() => new Promise(resolve => {
+  const req = window.oldDb.transaction('kv').objectStore('kv').get('draft');
+  req.onsuccess = () => resolve(req.result);
 })"""
 
 
-def test_a_tandem_from_before_the_conversation_can_no_longer_write_the_draft(studio):
+def test_a_tandem_from_before_the_conversation_keeps_saving_and_its_draft_is_another_song(studio):
     # #214 review round 5: a tab still on the release before JAM.1 writes the draft without the song id beside it, so a
-    # draft it wrote with the same contents would look like this song and bring back its notes. The database version
-    # fences it off: its open connection is closed by the upgrade, and one opened later is refused.
+    # draft it wrote with the same contents would look like this song and bring back its notes. Round 21: the database
+    # stays at version 1, so that tab's connection stays open and its saves (and its own recovery when one fails) work
+    # as they did; its draft is told apart by the time it writes before it, which differs from the one stamped beside
+    # the song id.
     a = studio
     old = a.context.new_page()
     old.goto(a.url.split("?")[0].rstrip("/") + "/manifest.webmanifest")
@@ -468,15 +479,33 @@ def test_a_tandem_from_before_the_conversation_can_no_longer_write_the_draft(stu
     a.click("#demo")
     show_part(a, "song")
     keep_notes(a, "Only in the demo")
-    blank = {"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
-             "notes": [], "drums": []}
-    assert old.evaluate(OLD_DRAFT_WRITE, blank) == "InvalidStateError"
-    assert old.evaluate(OLD_OPEN) == "VersionError"
+    notes = a.locator("#notecount").text_content()
+    assert notes != "0 notes"
+    # The older tab writes the same draft this one has: its connection is open and the write lands.
+    same = old.evaluate(OLD_DRAFT_READ)
+    assert same["notes"], "the older tab reads the demo this tab wrote"
+    assert old.evaluate(OLD_DRAFT_WRITE, same) == "written"
     a.reload()
     a.wait_for_function(STARTED)
     show_part(a, "song")
-    expect(a.locator("#chatnotes")).to_have_value("Only in the demo")
-    assert a.locator("#notecount").text_content() != "0 notes"
+    expect(a.locator("#notecount")).to_have_text(notes)
+    expect(a.locator("#chatnotes")).to_have_value("")
+    # The draft is now this tab's own song again: a note kept on it comes back after a reload.
+    keep_notes(a, "Mine now")
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#chatnotes")).to_have_value("Mine now")
+    # A blank draft from the older tab is another song too, and still lands after this tab opened the database again.
+    blank = {"format": "tandem-project", "version": 1, "bpm": 100, "instrument": "piano", "melody_locked": True,
+             "notes": [], "drums": []}
+    assert old.evaluate(OLD_DRAFT_WRITE, blank) == "written"
+    assert old.evaluate(OLD_OPEN) == "open"
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text("0 notes")
+    expect(a.locator("#chatnotes")).to_have_value("")
 
 
 @pytest.mark.parametrize("same_tempo", [False, True])
