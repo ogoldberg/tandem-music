@@ -1,4 +1,5 @@
-"""The loopkit routing in .agent-workflow.yml: Codex implements, and only Codex may take worker briefs.
+"""The loopkit routing in .agent-workflow.yml: Codex implements, and only Codex (Codex Cloud first,
+local Codex as the fallback) may take worker briefs.
 
 The YAML checks always run. The dispatcher checks run loopkit's own worker-dispatch code against
 this file when a loopkit checkout is present (LOOPKIT_SCRIPTS, else the usual path). loopkit is a
@@ -25,7 +26,8 @@ SCRIPTS = Path(os.environ.get("LOOPKIT_SCRIPTS",
 def test_codex_implements_and_is_the_only_worker_runner():
     routing = yaml.safe_load(CONFIG.read_text())["routing"]
     assert routing["implementer"]["default"] == "codex-cli"
-    assert routing["workers"]["allowed_runners"] == ["codex-cli"]
+    assert routing["workers"]["allowed_runners"] == ["codex-cloud", "codex-cli"]
+    assert routing["workers"]["codex_cloud_env"] == "6b04b8faf4a0819186db44e4e27475ea"
 
 
 @pytest.fixture(scope="module")
@@ -48,6 +50,12 @@ def dispatch():
 def test_dispatcher_selects_and_permits_codex(dispatch):
     runner, how = dispatch.resolve_runner(None, "implement a small change", str(CONFIG), str(ROOT))
     assert (runner, how) == ("codex-cli", "routing.implementer")
+    dispatch.check_allowed(runner, dispatch.load_policy(str(CONFIG)), str(CONFIG))
+
+
+def test_dispatcher_permits_codex_cloud_when_named(dispatch):
+    runner, how = dispatch.resolve_runner("codex-cloud", "", str(CONFIG), str(ROOT))
+    assert (runner, how) == ("codex-cloud", "flag")
     dispatch.check_allowed(runner, dispatch.load_policy(str(CONFIG)), str(CONFIG))
 
 
