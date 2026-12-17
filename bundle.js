@@ -372,14 +372,13 @@ const sha256 = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA
 // #214 review round 14: whether tandem.json binds conversation.json's bytes `talk` to the project.json bytes `project`,
 // the rule of the Mac app's folder reader (projects.py _bound_conversation) with no copies moved aside: "conversation":
 // true without "conversation_project" (writeBundle) is unbound; else the committed binding for this project (by the
-// conversation's SHA-256, none when it has none), then the pending one ("conversation_pending").
+// conversation's SHA-256, none when it has none), then the pending one ("conversation_pending"). Round 15: the pending
+// one also with no committed binding (a first save into a folder), and never when the committed binding is for this
+// project: its conversation was moved aside, not zipped, so the file cannot say which pair was committed.
 async function boundConversation(meta, project, talk) {
-  if (typeof meta?.conversation_project !== "string") return meta?.conversation === true;
+  if (typeof meta?.conversation_project !== "string" && meta?.conversation === true) return true;
   const [mine, sha] = await Promise.all([sha256(project), sha256(talk)]);
-  if (meta.conversation_project === mine) {
-    if (meta.conversation !== true) return false;
-    if (meta.conversation_sha === sha) return true;
-  }
+  if (meta.conversation_project === mine) return meta.conversation === true && meta.conversation_sha === sha;
   const pending = meta.conversation_pending;
   return !!pending && typeof pending === "object" && pending.project === mine && typeof pending.sha === "string" && pending.sha === sha;
 }

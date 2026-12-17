@@ -282,4 +282,10 @@ test("#214 round 14: a conversation bound to another project is not read from a 
   assert.deepEqual((await open({ conversation: true })).conversation.notes, ["Other song"]);
   assert.deepEqual((await open({ conversation_project: sha(project(120)), conversation_pending: { project: sha(project(90)), sha: sha(talk) } }))
     .conversation.notes, ["Other song"]);
+  // #214 review round 15: a first save stopped before its last tandem.json write has only the pending pair: read.
+  assert.deepEqual((await open({ conversation_pending: { project: sha(project(90)), sha: sha(talk) } })).conversation.notes, ["Other song"]);
+  // A save stopped after its conversation replaced the visible one, over a song with the same project bytes: the file
+  // cannot say which pair was committed (the committed conversation was moved aside, not zipped), so it opens without.
+  assert.equal((await open({ conversation: true, conversation_project: sha(project(90)), conversation_sha: sha("old"),
+    conversation_pending: { project: sha(project(90)), sha: sha(talk) } })).conversation, null);
 });

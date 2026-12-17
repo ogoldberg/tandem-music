@@ -153,7 +153,7 @@ def _flags_conversation(meta):
     return isinstance(meta, dict) and (meta.get(CONVERSATION_KEY) is True or bool(meta.get(CONVERSATION_PENDING_KEY)))
 
 
-def _bound_conversation(meta, project, find):
+def _bound_conversation(meta, project, find, asides=True):
     """#214 review round 14: the conversation tandem.json binds to the project.json whose SHA-256 is `project`, the one rule
     of the folder reader, a Tandem file the studio sends (`files_from_bundle`) and bundle.js readBundle. `find(sha)` gives
     the bytes of a Tandem conversation with that SHA-256 (conversation.json, or in a folder the copy a save moved aside),
@@ -161,19 +161,22 @@ def _bound_conversation(meta, project, find):
     - `"conversation": true` without `conversation_project` (bundle.js writeBundle) is conversation.json, unbound.
     - The committed binding for this project: its conversation, found by its SHA-256, or none when it has none.
     - Else (or when its conversation is nowhere) the pending binding for this project: its conversation, or none.
-    - Else none."""
+    - Else none.
+    Round 15: with no committed binding (the first save into a folder), the pending one. And `asides` False (a Tandem
+    file: the copies a save moved aside are not in it): when the committed binding is for this project but its
+    conversation is not in the file, the file cannot say which pair was committed, so none."""
     if not isinstance(meta, dict):
         return None
     flagged = meta.get(CONVERSATION_KEY) is True
     bound = meta.get(CONVERSATION_PROJECT_KEY)
-    if not isinstance(bound, str):
-        return find(None) if flagged else None
+    if not isinstance(bound, str) and flagged:
+        return find(None)
     if bound == project:
         if not flagged:
             return None
         want = meta.get(CONVERSATION_SHA_KEY)
         got = find(want) if isinstance(want, str) else None
-        if got is not None:
+        if got is not None or not asides:
             return got
     pending = meta.get(CONVERSATION_PENDING_KEY)
     if isinstance(pending, dict) and pending.get("project") == project and isinstance(pending.get("sha"), str):
@@ -238,7 +241,7 @@ def files_from_bundle(data):
             meta = json.loads(files[FILES["meta"]].decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             meta = None
-        if _bound_conversation(meta, _sha256(files[FILES["project"]]), _finder(files[CONVERSATION])) is None:
+        if _bound_conversation(meta, _sha256(files[FILES["project"]]), _finder(files[CONVERSATION]), asides=False) is None:
             del files[CONVERSATION]
     return _check(files)
 

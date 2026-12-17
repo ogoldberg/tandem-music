@@ -564,6 +564,40 @@ def test_a_late_reply_in_one_tab_keeps_a_note_another_tab_changed_meanwhile(stud
     assert not problems, "\n".join(problems)
 
 
+def test_a_note_shown_when_a_reply_is_kept_can_be_removed(studio):
+    # #214 review round 15: tab A asks; meanwhile tab B adds a note. When A's reply is kept, A's box shows the notes as
+    # stored, B's note with them, and that is the base of A's next edit: removing B's note there removes it as stored.
+    import tandem_backend as server
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "The old note")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("The old note")
+    held = []
+    a.route("**/api/chat", lambda route: held.append(route))
+    a.fill("#prompt", "darker")
+    a.click("#chatform button[type=submit]")
+    for _ in range(200):
+        if held:
+            break
+        a.wait_for_timeout(25)
+    assert held, "the chat request was not sent"
+    keep_notes(b, "The old note\nFrom B")
+    route = held[0]
+    req = server.ChatRequest.model_validate(json.loads(route.request.post_data))
+    route.fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Darker.", "actions": [], "notes": ["The old note"]}), req))
+    expect(a.locator("#chat .bubble")).to_have_text([WELCOME, "darker", "Darker."])
+    expect(a.locator("#chatnotes")).to_have_value("The old note\nFrom B")
+    keep_notes(a, "The old note")
+    for _ in range(200):
+        if a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["The old note"]:
+            break
+        a.wait_for_timeout(25)
+    assert a.evaluate("async () => (await " + DRAFT_TALK + ").notes") == ["The old note"]
+    expect(a.locator("#chatnotes")).to_have_value("The old note")
+    assert not problems, "\n".join(problems)
+
+
 def test_a_reply_brings_its_notes_when_they_are_still_those_sent(studio):
     # #214 review round 3: with no change meanwhile, the reply's notes are kept, here and as stored.
     import tandem_backend as server

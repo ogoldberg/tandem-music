@@ -2182,6 +2182,47 @@ def test_a_tandem_file_whose_conversation_is_bound_to_another_project_is_saved_w
     assert pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}, meta=meta))["conversation.json"] == TALK
 
 
+def test_a_first_save_into_an_empty_folder_stopped_at_its_last_tandem_json_keeps_its_conversation(tmp_path, monkeypatch):
+    # #214 review round 15: the first save into a folder records only the pending pair (there was no project to bind);
+    # out of disk at the last tandem.json write, after the project and its conversation are written, the folder opens
+    # with that conversation.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    write = pj._write_file
+
+    def no_space_for_last_meta(where, name, data):
+        if name == "tandem.json" and (where / "project.json").exists():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", no_space_for_last_meta)
+    song = _blank_song("first")
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert "conversation_project" not in json.loads((folder / "tandem.json").read_bytes())
+    got = pj.read_folder(folder)
+    assert (got["project.json"], got.get("conversation.json")) == (song["project.json"], song["conversation.json"])
+
+
+def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():
+    # #214 review round 15: a folder whose save stopped after the new conversation replaced the visible one, over a song
+    # with the same project bytes, zipped as it shows: the committed conversation was moved aside and is not in the file,
+    # and both bindings name this project, so the file opens without a conversation rather than with the new song's.
+    old, new = _blank_song("old"), _blank_song("new")
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "conversation": True,
+            "conversation_project": sha(old["project.json"]), "conversation_sha": sha(old["conversation.json"]),
+            "conversation_pending": {"project": sha(new["project.json"]), "sha": sha(new["conversation.json"])}}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("tandem.json", json.dumps(meta))
+        z.writestr("project.json", new["project.json"])
+        z.writestr("conversation.json", new["conversation.json"])
+    assert "conversation.json" not in pj.files_from_bundle(out.getvalue())
+
+
 def test_a_tandem_file_extracted_into_a_folder_opens_with_its_conversation(tmp_path):
     # #214 review round 14: writeBundle marks the conversation without binding it to a project (`"conversation": true`
     # alone); the same files unzipped as a project folder open with it, and a save there binds it.
