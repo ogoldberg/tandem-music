@@ -109,3 +109,21 @@ test("a pitch edit at the same tempo searches again, so a hook that stops repeat
   assert.equal(reading.hook, null);
   assert.deepEqual(reading, readArrival(changed));
 });
+
+test("an onset or a length edit at the same tempo and pitches searches again", () => {
+  let searches = 0;
+  const read = createArrivalReader(project => { searches++; return firstHook(project); });
+  const twice = { bpm, notes: [...phrase(0), ...phrase(2)] };
+  assert.equal(read(twice).hook.at, 0);
+  // The first phrase's last note held up to the second phrase joins them into one phrase: nothing comes back.
+  const held = { ...twice, notes: twice.notes.map((n, i) => i === 4 ? { ...n, d: 2 - n.t } : n) };
+  const joined = read(held);
+  assert.equal(searches, 2);
+  assert.equal(joined.hook, null);
+  assert.deepEqual(joined, readArrival(held));
+  read(twice);
+  assert.equal(searches, 3);
+  const later = { ...twice, notes: twice.notes.map(n => ({ ...n, t: n.t + 2 })) };
+  assert.equal(read(later).hook.at, 2);
+  assert.equal(searches, 4);
+});
