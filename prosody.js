@@ -42,13 +42,23 @@ const PREFIXES = new Set(["a", "be", "de", "re", "un", "in", "im", "con", "com",
 
 // A word or syllable without the punctuation around it; apostrophes inside it stay.
 const bare = s => String(s ?? "").replace(/[‘’]/g, "'").replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+// A token with no letters or digits (a dash, an ellipsis) is not a syllable: it keeps its note when
+// the words are laid, but it has no stress, is never marked and is not compared with its neighbours.
+const wordless = s => !/[\p{L}\p{N}]/u.test(String(s ?? ""));
 const lookup = w => STRESS[w] ?? STRESS[w.replace(/^'+|'+$/g, "")];
 const kind = c => (c === "1" ? "strong" : c === "0" ? "weak" : null);
 
 // The stress of one typed word: "strong", "weak" or null (free) for each of its typed syllables.
 export function wordStress(pieces) {
-  const ps = (Array.isArray(pieces) ? pieces : [pieces]).map(p => bare(p).toLowerCase());
-  const n = ps.length;
+  const all = (Array.isArray(pieces) ? pieces : [pieces]).map(p => bare(p).toLowerCase());
+  // A wordless piece has no stress; the word's stress is read from its other pieces.
+  const real = all.map((p, i) => [p, i]).filter(([p]) => !wordless(p));
+  if (real.length < all.length) {
+    const out = all.map(() => null), inner = real.length ? wordStress(real.map(([p]) => p)) : [];
+    real.forEach(([, i], k) => { out[i] = inner[k]; });
+    return out;
+  }
+  const ps = all, n = ps.length;
   if (!n) return [];
   const pattern = lookup(ps.join(""));
   if (pattern && pattern.length === n) return [...pattern].map(kind);
@@ -110,6 +120,8 @@ export function readProsody({ notes, lyrics, bpm, origin = 0 } = {}) {
   for (let k = 0; k < tokens.length && k < ons.length; k++) {
     const tok = tokens[k], n = list[ons[k].note];
     if (tok.hold) { if (last) last.spans.push([n.t, n.t + n.d]); continue; }
+    // A wordless token keeps its note but is not sung, and a hold after it extends nothing.
+    if (wordless(tok.text)) { last = null; continue; }
     // A middle or end typed with no begin before it is its own word.
     const w = info[k] ?? { word: { text: bare(tok.text), id: k }, stress: wordStress([tok.text])[0] };
     last = { text: bare(tok.text), word: w.word, stress: w.stress, note: ons[k].note, t: n.t, spans: [[n.t, n.t + n.d]], height: n.m, weight: beatWeight(n.t, bpm, start) };

@@ -117,6 +117,23 @@ test("a held syllable takes the held length, and a hold at the start leaves a no
   assert.equal(r.marks[0].note, 1);
 });
 
+test("a token with no letters or digits is never marked and is not compared with its neighbours", () => {
+  // The review's case: "the —" on the example's first two notes marks nothing.
+  assert.deepEqual(read([N(0, 0.5), N(0.75, 0.125)], "the \u2014").marks, []);
+  // "a" held on the downbeat before a short dash is not marked: the dash is not a stressed word.
+  assert.deepEqual(read([N(0, 1), N(1, 0.25)], "a \u2014").marks, []);
+  // The dash keeps its note, so the words after it are laid as before.
+  const r = read([N(0, 0.25), N(0.5, 0.25), N(2, 1), N(3, 0.25)], "\u2014 ... the sun");
+  assert.deepEqual(kinds(r), [["the", "weak-held-downbeat"]]);
+  assert.equal(r.marks[0].note, 2);
+  // A hold after a dash extends nothing: "the" stays half a beat, so it is not held on the downbeat
+  // (held over the third note it would sound a beat and a half).
+  assert.deepEqual(read([N(0, 0.25), N(0.25, 0.25), N(0.5, 0.5), N(2, 0.25)], "the \u2014 _ sun").marks, []);
+  assert.deepEqual(kinds(read([N(0, 0.25), N(0.5, 0.5), N(2, 0.25)], "the _ sun")), [["the", "weak-held-downbeat"]]);
+  // A dash typed as a piece of a word takes no syllable's stress from it.
+  assert.deepEqual(wordStress(["\u2014", "sun"]), [null, "strong"]);
+});
+
 test("a held syllable's length is the time its notes sound, so a rest between them does not count", () => {
   // "the" sounds a quarter beat, rests, then is held a quarter beat more: half a beat in all, not a held downbeat.
   const notes = [{ m: 64, t: 0, d: 0.125 }, { m: 65, t: 2, d: 0.125 }, { m: 67, t: 2.25, d: 0.125 }];
