@@ -84,11 +84,28 @@ test("the reader searches for the hook again only when the melody or the tempo c
   const project = { bpm, notes: [...phrase(0), ...phrase(2), ...phrase(4)], harmony: [] };
   const first = read(project, { end: 10 });
   assert.deepEqual(first, readArrival(project, { end: 10 }));
-  read({ ...project, harmony: [{ m: 48, t: 0, d: 2 }], instrument: "flute" }, { end: 20 });
+  const longer = read({ ...project, harmony: [{ m: 48, t: 0, d: 2 }], instrument: "flute" }, { end: 20 });
   assert.equal(searches, 1);
+  // A cached hook still reads the gaps against the new end: the song got longer, so a trailing gap appears.
+  assert.deepEqual(longer, readArrival(project, { end: 20 }));
+  assert.equal(longer.gaps.at(-1).to, 20);
+  assert.equal(first.gaps.at(-1).to, 10);
   read({ ...project, bpm: 100 });
   assert.equal(searches, 2);
   const moved = { ...project, notes: [{ m: 60, t: 1, d: 1 }] };
   assert.deepEqual(read(moved), readArrival(moved));
   assert.equal(searches, 3);
+});
+
+test("a pitch edit at the same tempo searches again, so a hook that stops repeating is gone", () => {
+  let searches = 0;
+  const read = createArrivalReader(project => { searches++; return firstHook(project); });
+  const twice = { bpm, notes: [...phrase(0), ...phrase(2)] };
+  assert.notEqual(read(twice).hook, null);
+  assert.equal(searches, 1);
+  const changed = { ...twice, notes: twice.notes.map((n, i) => i === 7 ? { ...n, m: n.m + 5 } : n) };
+  const reading = read(changed);
+  assert.equal(searches, 2);
+  assert.equal(reading.hook, null);
+  assert.deepEqual(reading, readArrival(changed));
 });
