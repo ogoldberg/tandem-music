@@ -31,6 +31,33 @@ test("a note is one trimmed line of at most NOTE_CHARS, and the notes at most NO
   assert.equal(notesText(["a", "b"]), "a\nb");
 });
 
+// #214 review round 33: a lone surrogate anywhere in a kept turn or note (a hand-made or damaged conversation.json) is
+// the replacement character, so a file that opens never makes every chat request for its song fail at the server.
+test("a lone surrogate in a turn or a note is kept as the replacement character, and a whole pair is kept", () => {
+  const hi = String.fromCharCode(0xd800), lo = String.fromCharCode(0xdc00);
+  assert.equal(cleanNote("a " + hi + " b " + lo), "a \uFFFD b \uFFFD");
+  assert.equal(cleanNote("the \u{1F3B8} part"), "the \u{1F3B8} part");
+  const [turn] = cleanTurns([{ role: "user", content: "old " + hi + " lyric " + lo + lo + hi }]);
+  assert.equal(turn.content, "old \uFFFD lyric \uFFFD\uFFFD\uFFFD");
+  assert.ok(turn.content.isWellFormed());
+});
+
+test("an imported conversation with a lone surrogate in a turn is sent as well-formed text", async () => {
+  const enc = x => new TextEncoder().encode(JSON.stringify(x));
+  const { zipFiles } = await import("../bundle.js");
+  const files = {
+    "project.json": { bpm: 100, notes: [], drums: [] },
+    "tandem.json": { format: "tandem-bundle", version: 1, conversation: true },
+    "conversation.json": { format: "tandem-conversation", version: 1, turns: [{ role: "user", content: "old " + String.fromCharCode(0xd800) + " lyric" }], notes: ["keep " + String.fromCharCode(0xdfff)] },
+  };
+  const { conversation: c } = await readBundle(zipFiles(Object.entries(files).map(([name, value]) => ({ name, data: enc(value) }))));
+  const { history, notes } = chatFields(c);
+  assert.equal(history.length, 1);
+  assert.ok(history.every(t => t.content.isWellFormed()));
+  assert.ok(notes.every(n => n.isWellFormed()));
+  assert.ok(JSON.stringify({ history, notes }).isWellFormed());
+});
+
 test("the turns kept are the last TURNS_KEPT, each cut to what the chat accepts", () => {
   const turns = Array.from({ length: TURNS_KEPT + 7 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "t" + i }));
   const kept = cleanTurns([...turns, { role: "system", content: "x" }, { role: "user", content: "  " }, "junk", { role: "user" }]);

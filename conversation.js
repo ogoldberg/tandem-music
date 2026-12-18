@@ -36,9 +36,13 @@ export const draftKeys = song => [...conversationKeys(song), DRAFT_TIME_KEY];
 // The largest conversation.json read back (tandem_desktop/projects.py MAX_CONVERSATION).
 export const MAX_CONVERSATION_BYTES = 1024 * 1024;
 
-// Text cut to at most n UTF-16 units, without leaving half of a two-unit character at the end (the
-// server refuses a lone surrogate).
-const cut = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+// #214 review round 33: a lone surrogate anywhere (a hand-made or damaged file) as the replacement character, as
+// String.prototype.toWellFormed does: the server refuses one, so a kept turn or note with one would fail every request.
+const wellFormed = s => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+
+// Text made well formed and cut to at most n UTF-16 units, without leaving half of a two-unit character at the end
+// (the server refuses a lone surrogate).
+const cut = (s, n) => wellFormed(s).slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
 
 // One note as kept: white space (new lines included) as single spaces, trimmed, at most NOTE_CHARS.
 export function cleanNote(s) {

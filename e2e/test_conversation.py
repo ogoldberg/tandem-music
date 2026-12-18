@@ -1135,3 +1135,79 @@ def test_a_save_in_a_stale_tab_never_keeps_a_note_another_tab_cleared(studio, tm
     assert talk["notes"] == []
     expect(c.locator("#chatnotes")).to_have_value("")
     assert problems == [] and more == []
+
+
+# #214 review round 33: a page of the app's origin that is not the studio holds a read-write transaction on the store,
+# so the start-up reads of tabs opened meanwhile wait behind it and run together when it is released.
+HOLD_STARTUP = """() => new Promise(resolve => {
+  const open = indexedDB.open('tandem');
+  open.onsuccess = () => {
+    const store = open.result.transaction('kv', 'readwrite').objectStore('kv');
+    const hold = () => { if (!window.releaseStartup) store.get('draft').onsuccess = hold; };
+    hold();
+    resolve(true);
+  };
+})"""
+# Marks the start-up read in a studio tab: its getMany asks for draft-song-was last.
+SEE_STARTUP_READ = """(() => {
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (key) { if (key === 'draft-song-was') window.startupRead = true; return get.call(this, key); };
+})()"""
+# Every song stored with a conversation holding notes: {key: notes}.
+NOTED_SONGS = """() => new Promise((resolve, reject) => {
+  const open = indexedDB.open('tandem');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const db = open.result, out = {}, req = db.transaction('kv').objectStore('kv').openCursor();
+    req.onsuccess = () => {
+      const c = req.result;
+      if (!c) { db.close(); resolve(out); return; }
+      if (typeof c.key === 'string' && c.key.startsWith('conversation:') && c.value?.notes?.length) out[c.key] = c.value.notes;
+      c.continue();
+    };
+  };
+})"""
+
+
+def test_two_tabs_starting_together_on_a_draft_without_a_song_keep_one_song(studio):
+    # #214 review round 33: each tab reading a draft with no song id of its own made an id and claimed the draft for it,
+    # and the tab whose claim lost went on with its own id, so its startup save and its notes went under another song.
+    a = studio
+    url = a.url
+    base = url.split("/?")[0].split("#")[0].rstrip("/")
+    draft = a.evaluate("async () => (await (" + IDB_GET + ")('draft'))")
+    draft["bpm"] = 113
+    # The draft as a Tandem from before JAM.1 leaves it: no song id, digest or stamp beside it.
+    assert a.evaluate("""draft => new Promise(resolve => {
+      const open = indexedDB.open('tandem');
+      open.onsuccess = () => {
+        const tx = open.result.transaction('kv', 'readwrite'), s = tx.objectStore('kv');
+        s.put(draft, 'draft');
+        for (const k of ['draft-song', 'draft-song-digest', 'draft-song-stamp', 'draft-song-was']) s.delete(k);
+        tx.oncomplete = () => { open.result.close(); resolve(true); };
+      };
+    })""", draft)
+    a.goto("about:blank")
+    holder = a.context.new_page()
+    holder.goto(base + "/api/health")
+    assert holder.evaluate(HOLD_STARTUP)
+    a.context.add_init_script(SEE_STARTUP_READ)
+    b = a.context.new_page()
+    problems = []
+    for p in (a, b):
+        p.on("pageerror", lambda exc: problems.append(f"pageerror: {exc}"))
+        p.on("console", lambda msg: problems.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+    a.goto(url, wait_until="commit")
+    b.goto(url, wait_until="commit")
+    for p in (a, b):
+        p.wait_for_function("window.startupRead === true")
+    holder.evaluate("() => { window.releaseStartup = true; }")
+    for p, text in ((a, "Kept in the first tab"), (b, "Kept in the second tab")):
+        p.wait_for_function(STARTED)
+        expect(p.locator("#bpm")).to_have_value("113")
+        show_part(p, "song")
+        keep_notes(p, text)
+    song = a.evaluate("async () => (await (" + IDB_GET + ")('draft-song'))")
+    noted = a.evaluate(NOTED_SONGS)
+    assert list(noted) == ["conversation:" + song], noted
+    assert not problems, "\n".join(problems)
