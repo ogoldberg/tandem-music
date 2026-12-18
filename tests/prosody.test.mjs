@@ -117,6 +117,16 @@ test("a held syllable takes the held length, and a hold at the start leaves a no
   assert.equal(r.marks[0].note, 1);
 });
 
+test("a held syllable's length is the time its notes sound, so a rest between them does not count", () => {
+  // "the" sounds a quarter beat, rests, then is held a quarter beat more: half a beat in all, not a held downbeat.
+  const notes = [{ m: 64, t: 0, d: 0.125 }, { m: 65, t: 2, d: 0.125 }, { m: 67, t: 2.25, d: 0.125 }];
+  // ("sun" on an off-beat eighth after "the" on the downbeat is still marked, rightly.)
+  assert.deepEqual(kinds(read(notes, "the _ sun")), [["sun", "stress-weak-beat"]]);
+  // Notes that overlap count their shared time once: 0..0.3 and 0.2..0.5 sound for a beat.
+  assert.deepEqual(kinds(read([N(0, 0.3), N(0.2, 0.3), N(1, 0.25)], "the _ sun")), [["the", "weak-held-downbeat"]]);
+  assert.deepEqual(read([N(0, 0.3), N(0.25, 0.1), N(1, 0.25)], "the _ sun").marks, []);
+});
+
 test("the bar origin moves the beat positions", () => {
   const notes = [N(0.25, 0.2), N(2, 0.5), N(2.5, 0.4)];
   assert.equal(read(notes, "beau-ti-ful").marks.length, 1);

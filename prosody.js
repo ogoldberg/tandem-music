@@ -109,13 +109,23 @@ export function readProsody({ notes, lyrics, bpm, origin = 0 } = {}) {
   let last = null;
   for (let k = 0; k < tokens.length && k < ons.length; k++) {
     const tok = tokens[k], n = list[ons[k].note];
-    if (tok.hold) { if (last) last.end = Math.max(last.end, n.t + n.d); continue; }
+    if (tok.hold) { if (last) last.spans.push([n.t, n.t + n.d]); continue; }
     // A middle or end typed with no begin before it is its own word.
     const w = info[k] ?? { word: { text: bare(tok.text), id: k }, stress: wordStress([tok.text])[0] };
-    last = { text: bare(tok.text), word: w.word, stress: w.stress, note: ons[k].note, t: n.t, end: n.t + n.d, height: n.m, weight: beatWeight(n.t, bpm, start) };
+    last = { text: bare(tok.text), word: w.word, stress: w.stress, note: ons[k].note, t: n.t, spans: [[n.t, n.t + n.d]], height: n.m, weight: beatWeight(n.t, bpm, start) };
     sung.push(last);
   }
-  const len = s => (s.end - s.t) / beat;
+  // A syllable's length is the time its notes sound: a rest between held notes is not counted, and
+  // notes that overlap count their shared time once.
+  const len = s => {
+    let total = 0, upTo = -Infinity;
+    for (const [a, b] of [...s.spans].sort((x, y) => x[0] - y[0])) {
+      const from = Math.max(a, upTo);
+      if (b > from) total += b - from;
+      upTo = Math.max(upTo, b);
+    }
+    return total / beat;
+  };
   // Lengths compare with a little room, so notes as long as each other count as the same length.
   const atLeast = (a, b) => a >= b - 1e-6;
 

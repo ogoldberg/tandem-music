@@ -81,6 +81,9 @@ def test_a_syllable_sung_against_its_stress_is_marked_and_goes_when_the_words_or
     type_words(page, "a-way")
     expect(mark).to_have_count(1)
     expect(mark).to_have_text("way")
+    # The mark is seen: a wavy underline under the syllable.
+    line = mark.evaluate("e => { const s = getComputedStyle(e); return [s.textDecorationLine, s.textDecorationStyle]; }")
+    assert line == ["underline", "wavy"], line
     note = page.locator('#melodyroll .note[data-i="1"]')
     expect(note).to_have_attribute("data-stress", "stress-weak-beat")
     expect(note).to_have_attribute("title", 'MIDI 64 at 0.45s, sung way, "away" is stressed on "way", but "a" falls on a stronger beat.')
