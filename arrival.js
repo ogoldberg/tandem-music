@@ -26,9 +26,16 @@ function silences(notes, end) {
   return out;
 }
 
-// `project` is a tandem project; `key` is passed to readHook, `end` is the song's length in seconds
-// (default: the end of the last melody note). Returns {hook: {at, bars} | null, gaps: [{from, to, bars}], text, lines}.
-export function readArrival(project = {}, { key, end } = {}) {
+// When the hook is first heard: the start of readHook's first return, or null. Only the melody and the tempo
+// decide it (the chords and sections change only how readHook explains a return), so it is read without them.
+export function firstHook(project = {}) {
+  const { returns } = readHook({ notes: project.notes || [], bpm: project.bpm });
+  return returns.length ? returns[0].from : null;
+}
+
+// `project` is a tandem project; `end` is the song's length in seconds (default: the end of the last melody note);
+// `hookAt` is firstHook(project) when the caller already has it. Returns {hook: {at, bars} | null, gaps: [{from, to, bars}], text, lines}.
+export function readArrival(project = {}, { end, hookAt } = {}) {
   const notes = (project.notes || []).filter(validNote);
   if (!notes.length) return { hook: null, gaps: [], text: "No melody yet.", lines: [] };
   const bar = barSeconds(project.bpm);
@@ -37,12 +44,22 @@ export function readArrival(project = {}, { key, end } = {}) {
   const gaps = silences(notes, songEnd)
     .map(({ from, to }) => ({ from, to, bars: round1((to - from) / bar) }))
     .filter(g => (g.to - g.from) / bar > GAP_BARS + EPS);
-  const { returns } = readHook(project, { key });
-  const at = returns.length ? returns[0].from : null;
+  const at = hookAt === undefined ? firstHook(project) : hookAt;
   const hook = at === null ? null : { at, bars: round1(at / bar) };
   const text = !hook ? "No hook yet: no melody phrase comes back."
     : hook.at < START ? "The hook is heard from the start."
     : `The hook is first heard after ${seconds(hook.at)}, ${barsText(hook.bars)} in.`;
   const lines = gaps.map(g => `No melody for ${barsText(g.bars)}, from ${seconds(g.from)} to ${seconds(g.to)}.`);
   return { hook, gaps, text, lines };
+}
+
+// readArrival with the hook search done again only when the melody or the tempo changed: the studio reads
+// the arrival on every update, and the hook search is far slower than the gaps on a long melody.
+export function createArrivalReader(find = firstHook) {
+  let sig = null, at = null;
+  return (project = {}, { end } = {}) => {
+    const now = JSON.stringify([project.notes || [], project.bpm ?? null]);
+    if (now !== sig) { at = find(project); sig = now; }
+    return readArrival(project, { end, hookAt: at });
+  };
 }

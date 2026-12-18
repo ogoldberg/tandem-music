@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { beatSeconds, barSeconds } from "../bars.js";
-import { GAP_BARS, readArrival } from "../arrival.js";
+import { GAP_BARS, createArrivalReader, firstHook, readArrival } from "../arrival.js";
 
 const bpm = 120, beat = beatSeconds(bpm), bar = barSeconds(bpm);
 const pitches = [60, 62, 69, 67, 65];
@@ -63,4 +63,32 @@ test("overlapping notes count as sounding", () => {
 test("an empty melody says so and names no gaps", () => {
   assert.deepEqual(readArrival({ bpm, notes: [] }, { end: 30 }), { hook: null, gaps: [], text: "No melody yet.", lines: [] });
   assert.deepEqual(readArrival({ bpm }), { hook: null, gaps: [], text: "No melody yet.", lines: [] });
+});
+
+test("at 90 BPM the hook's bars and the long gaps follow the project tempo", () => {
+  const slow = 90, slowBar = barSeconds(slow), slowBeat = beatSeconds(slow);
+  const at = (from, melody = pitches) => melody.map((m, i) => ({ m, t: from + onsets[i] * slowBeat, d: lengths[i] * slowBeat }));
+  const notes = [...at(0.25, other), ...at(1.5 * slowBar, other.map(m => m - 7)), ...at(3 * slowBar), ...at(4.5 * slowBar), ...at(6 * slowBar)];
+  const reading = readArrival({ bpm: slow, notes });
+  assert.deepEqual(reading.hook, { at: 3 * slowBar, bars: 3 });
+  assert.equal(reading.text, "The hook is first heard after 8.0 s, 3 bars in.");
+  // A 5 s rest is 2.5 bars at 120 BPM but under two bars at 90; 6 s is 2.25 bars at 90.
+  const rests = [{ m: 60, t: 0, d: 1 }, { m: 62, t: 6, d: 1 }, { m: 64, t: 13, d: 1 }];
+  assert.deepEqual(readArrival({ bpm: slow, notes: rests }).gaps, [{ from: 7, to: 13, bars: 2.3 }]);
+  assert.equal(readArrival({ bpm, notes: rests }).gaps.length, 2);
+});
+
+test("the reader searches for the hook again only when the melody or the tempo changes", () => {
+  let searches = 0;
+  const read = createArrivalReader(project => { searches++; return firstHook(project); });
+  const project = { bpm, notes: [...phrase(0), ...phrase(2), ...phrase(4)], harmony: [] };
+  const first = read(project, { end: 10 });
+  assert.deepEqual(first, readArrival(project, { end: 10 }));
+  read({ ...project, harmony: [{ m: 48, t: 0, d: 2 }], instrument: "flute" }, { end: 20 });
+  assert.equal(searches, 1);
+  read({ ...project, bpm: 100 });
+  assert.equal(searches, 2);
+  const moved = { ...project, notes: [{ m: 60, t: 1, d: 1 }] };
+  assert.deepEqual(read(moved), readArrival(moved));
+  assert.equal(searches, 3);
 });

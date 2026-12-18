@@ -308,7 +308,7 @@ Each occurrence carries its playback bounds, changes from the reference phrase a
 
 ## How soon the hook arrives (CRAFT.4)
 
-`readArrival(project, {key, end})` in `arrival.js` takes the hook from `hook.js` `readHook` and gives the time of its first hearing (the earliest return's start) in seconds and in bars at the tempo (`bars.js` `barSeconds`), and every stretch with no melody note sounding, from zero to `end`, longer than `GAP_BARS` (2 bars). Overlapping notes count as one sounding stretch. The studio passes `contentSeconds` as `end`. Nothing is scored good or bad.
+`readArrival(project, {end, hookAt})` in `arrival.js` takes the hook from `hook.js` `readHook` (`firstHook`: only the melody and the tempo decide when it is first heard, so it is read without the chords and sections) and gives the time of its first hearing (the earliest return's start) in seconds and in bars at the tempo (`bars.js` `barSeconds`), and every stretch with no melody note sounding, from zero to `end`, longer than `GAP_BARS` (2 bars). Overlapping notes count as one sounding stretch. The studio passes `contentSeconds` as `end` and reads through `createArrivalReader`, which keeps the first hearing until the melody or the tempo changes, so an edit elsewhere (an instrument, the mix, the chords) does not run the hook search again; the gaps are worked out on every update because the song's length can change without the melody. Nothing is scored good or bad.
 
 `update()` and a recording finishing loading rebuild `#arrivalinfo` beside `#liftinfo`; it is hidden while the melody is empty, carries `data-hook-at` and `data-gaps` for tests, and the guide moves it into `#slot-shape`. No reading is saved.
 

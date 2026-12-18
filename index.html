@@ -96,7 +96,7 @@ import {melodyFit,fitSummary,FIT_LABELS} from './tension.js';
 import {heardMarks,heardSegments,placeHeardLine} from './heard.js';
 import {readHook} from './hook.js';
 import {readLift} from './lift.js';
-import {readArrival} from './arrival.js';
+import {createArrivalReader} from './arrival.js';
 import {lineNotes,withLine} from './drawline.js';
 import {EXERCISES,exerciseNotes,exerciseStart} from './exercises.js';
 import {trackPass,scorePass,passSummary,passText,passNext,noteScoreText,practiceSpan,createPassSplitter,heldNotes,trackInSlices,phraseKey,phraseLabel,createPracticeStore,vocalRange,rangeText,phraseHistory,progressText} from './practice.js';
@@ -1055,9 +1055,11 @@ function renderLift(){
  }))
 }
 // CRAFT.4: how soon the hook arrives and the long stretches with no melody (arrival.js), hidden with no melody.
+// One reader for the page, made on first use: update() can run before this line is reached.
+function arrivalReader(project,options){return (arrivalReader.read||=createArrivalReader())(project,options)}
 function renderArrival(){
  const el=$('arrivalinfo');el.hidden=!state.notes.length;
- let reading;try{reading=readArrival(state,{key:shownKey(),end:contentSeconds(state,audio&&audioDuration>0?audioDuration:0)})}catch{reading={hook:null,gaps:[],text:'',lines:[]}}
+ let reading;try{reading=arrivalReader(state,{end:contentSeconds(state,audio&&audioDuration>0?audioDuration:0)})}catch{reading={hook:null,gaps:[],text:'',lines:[]}}
  el.dataset.hookAt=reading.hook?String(reading.hook.at):'';el.dataset.gaps=JSON.stringify(reading.gaps);
  $('arrivaltext').textContent=reading.text;
  $('arrivalgaps').replaceChildren(...reading.lines.map(text=>{const line=document.createElement('small');line.textContent=text;return line}))
