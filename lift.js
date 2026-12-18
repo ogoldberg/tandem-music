@@ -6,6 +6,8 @@ import { mixGains } from "./mixer.js";
 import { clipsOf } from "./placement.js";
 import { cleanSections } from "./sections.js";
 
+const EDGE = 1e-3; // sections.js EPS
+
 const names = { melody: "melody", harmony: "chords", voice2: "harmony voice", drums: "drums",
   voice: "your voice", band: "band", timbre: "voice as an instrument", voice2_sung: "sung harmony" };
 
@@ -77,7 +79,9 @@ export function readLift(project, { lengths = {}, present } = {}) {
     counts.set(name, (counts.get(name) || 0) + 1);
     const repeated = marked.some(other => other !== section && other.name === name);
     const label = repeated ? name + " " + counts.get(name) : name;
-    const starts = n => n.t >= from && n.t < to;
+    // An onset belongs to the section sections.js `sectionAt` puts it in: quantized times keep six
+    // decimals while section bounds keep three, so the bounds get the same millisecond of slack.
+    const starts = n => n.t >= from - EDGE && n.t < to - EDGE;
     const sounds = n => starts(n) || (n.t < from && n.t + n.d > from + 1e-9);
     const notes = heard("melody") ? lines.melody.filter(sounds) : [];
     const pitches = notes.map(n => n.m);

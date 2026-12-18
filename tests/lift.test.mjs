@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readLift } from "../lift.js";
+import { snapToBeat } from "../sections.js";
+import { quantizeProject } from "../groove.js";
 
 const sections = [{ name: "Verse", from: 0, to: 2 }, { name: "Chorus", from: 2, to: 4 }];
 const note = (t, m = 60, d = 0.5) => ({ t, m, d });
@@ -84,4 +86,18 @@ test("repeated names distinguish which verse rises", () => {
   const reading = readLift({ ...song, sections: sections.map(s => ({ ...s, name: "Verse" })),
     notes: [note(0), note(2, 64)], drums: [] });
   assert.equal(reading.text, "Verse 2 sits a third higher than Verse 1.");
+});
+
+test("quantized onsets fall in the section the edit tools put them in", () => {
+  const bpm = 140, b = 60 / bpm;
+  const marked = ["Verse", "Chorus", "Bridge"].map((name, i) => ({ name, from: snapToBeat(i * 4 * b, bpm), to: snapToBeat((i + 1) * 4 * b, bpm) }));
+  const notes = Array.from({ length: 12 }, (_, i) => ({ m: 60, t: i * b, d: 0.3 }));
+  const project = { sections: marked, bpm, notes, drums: notes.map(n => ({ k: "kick", t: n.t })) };
+  const reading = readLift({ ...project, ...quantizeProject(project, { division: 1 }) });
+  for (const section of reading.sections) {
+    assert.ok(Math.abs(section.notesPerBeat - 1) < 0.01, section.label + " " + section.notesPerBeat);
+    assert.ok(Math.abs(section.hitsPerBeat - 1) < 0.01, section.label + " " + section.hitsPerBeat);
+  }
+  assert.ok(!reading.changes.some(c => c.lifts), reading.text);
+  assert.doesNotMatch(reading.text, /less busy/);
 });
