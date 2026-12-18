@@ -886,10 +886,10 @@ The operator asked how Tandem could use what makes songs succeed to help people 
   - **Depends:** LYR.1
   - With words typed, each syllable's stress (a small on-device word list with a rule for words not in it; English first) set against where it falls in the bar and how long and high its note is; a stressed syllable on a weak beat or a short low note, or a weak one held long on the downbeat, is marked under the note with the reason. A note on falling or rising words that moves the other way is left as an idea for later, not built.
   - **Acceptance:** Node tests on lines with a known mis-stress; an e2e test that the mark shows under `.note .lyric` and goes when the words or notes change. The word list's source and licence recorded.
-- [ ] **CRAFT.4** How soon the hook arrives <!-- depends-on: CRAFT.1 -->
+- [x] **CRAFT.4** How soon the hook arrives — Song shape and the Timeline say when the hook is first heard and where the melody rests longer than two bars. Implemented, not verified (CRAFT.6). <!-- depends-on: CRAFT.1 -->
   - **Depends:** CRAFT.1
-  - The time and bars before the hook is first heard, and stretches with no melody longer than a few bars, said in the Song shape view; Song shape's Remove is the person's tool for acting on it.
-  - **Acceptance:** Node tests of the timings on fixtures.
+  - The time and bars before the hook is first heard, and stretches with no melody longer than a few bars, said in the Song shape view; Song shape's Remove is the person's tool for acting on it. Built as `arrival.js` `readArrival`: the hook's first hearing is CRAFT.1's earliest return, a gap is a stretch with no melody note sounding longer than `GAP_BARS` (2 bars at the tempo) from zero to the song's end (`contentSeconds`), and nothing is scored.
+  - **Acceptance:** Node tests of the timings on fixtures (`tests/arrival.test.mjs`); `e2e/test_lift.py` checks `#arrivalinfo` in Song shape.
 - [ ] **CRAFT.5** Ask Tandem about the craft <!-- depends-on: CRAFT.1, CRAFT.2, CRAFT.3, CRAFT.4, AI.7 -->
   - **Depends:** CRAFT.1, CRAFT.2, CRAFT.3, CRAFT.4, AI.7
   - The chat request carries what CRAFT.1 to CRAFT.4 read (like `song` and `practice`), so the model can talk about the hook, the lift and the words, including the emotional core and concrete images, which only the words show. No new action edits the melody; melody lock stays.

@@ -344,6 +344,10 @@ def hook_js():
 def lift_js():
     return FileResponse(Path(__file__).resolve().parent / "lift.js", media_type="text/javascript")
 
+@app.get("/arrival.js", include_in_schema=False)
+def arrival_js():
+    return FileResponse(Path(__file__).resolve().parent / "arrival.js", media_type="text/javascript")
+
 @app.get("/drawline.js", include_in_schema=False)
 def drawline_js():
     return FileResponse(Path(__file__).resolve().parent / "drawline.js", media_type="text/javascript")
