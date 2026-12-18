@@ -6,6 +6,7 @@
 // the entry next to it may link the recordings (recordings.js) that were loaded when it was saved.
 
 export { VERSIONS_KEY } from "./storage.js";
+import { cleanConversation, hasConversation } from "./conversation.js";
 import { VERSIONS_KEY } from "./storage.js";
 import { cleanLinks, linkedIds } from "./recordings.js";
 export const MAX_VERSIONS = 50;
@@ -102,6 +103,8 @@ const isEntry = e => !!e && typeof e === "object" && typeof e.id === "string" &&
   && Number.isFinite(e.savedAt) && isProject(e.project);
 
 const sameLinks = links => JSON.stringify(Object.keys(links).sort().map(k => [k, links[k].id, links[k].type]));
+// JAM.1: a version keeps its song's conversation (conversation.js) when it has one.
+const sameTalk = c => JSON.stringify(cleanConversation(c));
 
 export function createVersionStore(kv, { now = () => Date.now(), limit = MAX_VERSIONS } = {}) {
   if (!kv || typeof kv.get !== "function" || typeof kv.update !== "function") {
@@ -128,12 +131,12 @@ export function createVersionStore(kv, { now = () => Date.now(), limit = MAX_VER
     // SONG.2: an automatic version (`auto`, kept by the studio before something replaces the draft) does not count
     // towards the limit and is never dropped by it. A version saved by the person at the limit is refused with a
     // VersionLimitError, unless `replace` names one of the kept versions to remove instead.
-    async save(name, project, audio = null, { auto = false, replace = null } = {}) {
+    async save(name, project, audio = null, { auto = false, replace = null, conversation = null } = {}) {
       const clean = String(name ?? "").trim().slice(0, MAX_NAME_LENGTH);
       if (!clean) throw Error("Give the version a name.");
       if (!isProject(project)) throw Error("Only a project with note and drum lists can be saved.");
       const stored = copy(projectFromState(project));
-      const links = cleanLinks(audio);
+      const links = cleanLinks(audio), talk = cleanConversation(conversation);
       return kv.update(VERSIONS_KEY, value => {
         const entries = entriesOf(value);
         const savedAt = now();
@@ -142,6 +145,7 @@ export function createVersionStore(kv, { now = () => Date.now(), limit = MAX_VER
         const entry = { id, name: clean, savedAt, project: stored };
         if (auto) entry.auto = true;
         if (Object.keys(links).length) entry.audio = links;
+        if (hasConversation(talk)) entry.conversation = talk;
         // The limit counts the person's recognised versions only; unrecognised and automatic ones are kept.
         const counted = entries.filter(e => isEntry(e) && e.auto !== true);
         let next = entries;
@@ -164,10 +168,18 @@ export function createVersionStore(kv, { now = () => Date.now(), limit = MAX_VER
 
     // #52: the newest version holding exactly this project and these recording links, or null; opening an idea
     // or a file then does not save the same draft again as another version, which would push out older ones.
-    async findSame(project, audio = null) {
-      const stored = JSON.stringify(projectFromState(project)), links = sameLinks(cleanLinks(audio));
-      const entry = (await read()).find(e => JSON.stringify(e.project) === stored && sameLinks(cleanLinks(e.audio)) === links);
+    // JAM.1: and the same conversation, so a draft talked about since is kept with what was said.
+    async findSame(project, audio = null, conversation = null) {
+      const stored = JSON.stringify(projectFromState(project)), links = sameLinks(cleanLinks(audio)), talk = sameTalk(conversation);
+      const entry = (await read()).find(e => JSON.stringify(e.project) === stored && sameLinks(cleanLinks(e.audio)) === links && sameTalk(e.conversation) === talk);
       return entry ? { id: entry.id, name: entry.name, savedAt: entry.savedAt } : null;
+    },
+
+    // JAM.1: the conversation saved with a version, or null if it has none.
+    async conversation(id) {
+      const entry = (await read()).find(e => e.id === id);
+      const talk = cleanConversation(entry?.conversation);
+      return hasConversation(talk) ? talk : null;
     },
 
     // The recording links saved with a version, or null if it has none.

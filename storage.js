@@ -3,10 +3,63 @@
 // passed in. Values are stored as structured clones of plain JSON data.
 
 export const DB_NAME = "tandem";
+// #214 review round 22 (JAM.1): still 1. Round 5 raised it to 2 to fence off a studio from before JAM.1, but that tab's
+// connection then closed itself on the upgrade and its next draft write threw before its own failure handling, so its
+// last edit was lost on Update with no recovery offered. Such a tab is told apart by DRAFT_STAMP_KEY instead.
 export const DB_VERSION = 1;
 export const KV_STORE = "kv";
 export const DRAFT_KEY = "draft";
 export const VERSIONS_KEY = "versions";
+// JAM.1 (#214 review round 1): the draft's song, an id written beside the draft with every draft write; the conversation
+// is stored with it (conversation.js). Round 2: the draft and its song id are written together, and a draft brought in
+// from an older Tandem is another song, with an id of its own.
+export const DRAFT_SONG_KEY = "draft-song";
+export const newSongId = () => globalThis.crypto.randomUUID();
+// #214 review round 3: the draft the song id was written with, as a digest kept beside it. A Tandem from before JAM.1,
+// still open in another tab, writes the draft alone; the id (and the conversation stored with it) then belongs to the
+// draft no longer, which start-up sees as a digest that does not match the draft.
+export const DRAFT_DIGEST_KEY = "draft-song-digest";
+// RESUME.1: when the draft last changed. A studio from before JAM.1 writes it on its own just before every changed draft
+// it writes, never in the draft's transaction.
+export const DRAFT_TIME_KEY = "draft-changed";
+// #214 review round 22: DRAFT_TIME_KEY as it was when the song id was written, read and written in the same transaction
+// as the id. A studio from before JAM.1 writes a changed draft only after a new DRAFT_TIME_KEY, which then differs from
+// this, so start-up sees its draft as another song even when it looks the same as this song's.
+export const DRAFT_STAMP_KEY = "draft-song-stamp";
+export const draftStamp = time => time ?? null;
+// #214 review round 25: {song, was}: the draft was given the song id `song` at start-up because its time had moved since
+// `was` was stamped beside it, so a studio from before JAM.1 wrote the time, and then either its draft write failed or it
+// wrote a draft that looks the same. Nobody can tell which, so `was`'s conversation is kept to be brought back.
+export const DRAFT_WAS_KEY = "draft-song-was";
+// #214 review round 23: the time a studio of this release writes as DRAFT_TIME_KEY and stamps beside the song id: never a
+// whole number of milliseconds, so it can never equal a time a studio from before JAM.1 writes (always Date.now(), whole),
+// even in the same millisecond. `changed` is when the draft changed in this write, else the time read stays (half a
+// millisecond on when another studio wrote it). A time that is no number is replaced by now.
+export function ownTime(time, changed = null) {
+  const t = changed ?? time;
+  if (t == null) return null;
+  const n = Number(t);
+  return Math.floor(Number.isFinite(n) ? n : Date.now()) + 0.5;
+}
+// The writes that stamp a draft written in the same transaction: the stamp, and the time when it is not already ours.
+export function stampWrites(time, changed = null) {
+  const t = ownTime(time, changed);
+  return t === (time ?? null) ? [[DRAFT_STAMP_KEY, t]] : [[DRAFT_TIME_KEY, t], [DRAFT_STAMP_KEY, t]];
+}
+// A digest of a draft's JSON text (cyrb53, 53 bits, with the text's length): equal for the same draft read back, since
+// IndexedDB keeps an object's keys in order.
+export function draftDigest(draft) {
+  const text = JSON.stringify(draft ?? null);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+}
 // Where versions before STORE.2a kept the draft and versions.
 export const LEGACY_DRAFT_KEY = "tandem-draft";
 export const LEGACY_VERSIONS_KEY = "tandem-versions";
@@ -64,6 +117,37 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
     get(key) {
       return run("readonly", s => { const out = {}; s.get(key).onsuccess = e => { out.value = e.target.result; }; return out; });
     },
+    // Several keys read in one transaction, so no other tab's write lands between them (#214 review round 2).
+    getMany(keys) {
+      return run("readonly", s => {
+        const out = { value: keys.map(() => undefined) };
+        keys.forEach((key, i) => { s.get(key).onsuccess = e => { out.value[i] = e.target.result; }; });
+        return out;
+      });
+    },
+    // Read some keys and write what fn makes of them in a single transaction (#214 review round 2): fn gets the values
+    // (undefined for none) and returns [entries to put (undefined removes the key), result]; when it throws, nothing is written.
+    updateMany(keys, fn) {
+      const tx = db.transaction(KV_STORE, "readwrite");
+      const store = tx.objectStore(KV_STORE);
+      const values = keys.map(() => undefined);
+      let result, failure, left = keys.length;
+      const apply = () => {
+        try {
+          const [entries, out] = fn(values);
+          result = out;
+          // #214 review round 9: an entry of undefined removes the key.
+          for (const [k, v] of entries) { if (v === undefined) store.delete(k); else store.put(v, k); }
+        } catch (err) {
+          failure = err;
+          // The transaction may be over already (aborted by the storage itself mid-write): then there is nothing to undo.
+          try { tx.abort(); } catch { /* already finished */ }
+        }
+      };
+      if (!left) apply();
+      keys.forEach((key, i) => { store.get(key).onsuccess = e => { values[i] = e.target.result; if (--left === 0) apply(); }; });
+      return finished(tx).then(() => result, err => { throw failure ?? storageError(err); });
+    },
     set(key, value) {
       return run("readwrite", s => { s.put(value, key); return {}; });
     },
@@ -81,7 +165,8 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
           store.put(next, key);
         } catch (err) {
           failure = err;
-          tx.abort();
+          // The transaction may be over already (aborted by the storage itself mid-write): then there is nothing to undo.
+          try { tx.abort(); } catch { /* already finished */ }
         }
       };
       return finished(tx).then(() => result, err => { throw failure ?? storageError(err); });
@@ -114,7 +199,7 @@ export async function migrateLegacy(kv, local) {
     let draft;
     try { draft = JSON.parse(rawDraft); } catch { draft = undefined; }
     if (draft && typeof draft === "object" && Array.isArray(draft.notes) && Array.isArray(draft.drums)) {
-      writes.push([DRAFT_KEY, draft]);
+      writes.push([DRAFT_KEY, draft], [DRAFT_SONG_KEY, newSongId()], [DRAFT_DIGEST_KEY, draftDigest(draft)]);
       report.draft = true;
     }
     // A draft the app could never open is dropped, as the old start-up code ignored it.
@@ -151,7 +236,8 @@ export async function migrateLegacy(kv, local) {
     });
     if (versionsMoved) clear.push(LEGACY_VERSIONS_KEY);
   }
-  if (writes.length) await kv.setMany(writes);
+  // #214 review round 22: with the draft's time as it is now beside its song id (DRAFT_STAMP_KEY), read in the same write.
+  if (writes.length) await kv.updateMany([DRAFT_TIME_KEY], ([time]) => [[...writes, ...stampWrites(time)], null]);
   for (const key of clear) { try { local.removeItem(key); } catch { /* keep going */ } }
   return report;
 }

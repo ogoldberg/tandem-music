@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BLOCKED_ERROR,
   migrateLegacy, persistence, storageError, openKV, PERSISTENCE_TEXT, CAPTURE_PERSISTENCE_TEXT,
-  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY,
+  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, ownTime, stampWrites,
 } from "../storage.js";
 import { memoryKV, memoryStorage } from "./memory-kv.mjs";
 
@@ -182,3 +182,113 @@ test("a write whose transaction is aborted rejects with the request's error, not
   const kv = await openKV(abortingFactory());
   await assert.rejects(kv.set(DRAFT_KEY, draft), e => e?.name === "AbortError" && /aborted/.test(e.message));
 });
+
+test("this release's draft time is never a whole millisecond (#214 review round 23)", () => {
+  assert.equal(ownTime(null), null);
+  assert.equal(ownTime(undefined), null);
+  assert.equal(ownTime(1765000000000), 1765000000000.5);
+  assert.equal(ownTime(1765000000000.5), 1765000000000.5);
+  assert.equal(ownTime(1765000000000.5, 1765000000123), 1765000000123.5);
+  assert.equal(ownTime(null, 1765000000123), 1765000000123.5);
+  const odd = ownTime("not a time");
+  assert.ok(Number.isFinite(odd) && odd % 1 === 0.5);
+  assert.deepEqual(stampWrites(undefined), [[DRAFT_STAMP_KEY, null]]);
+  assert.deepEqual(stampWrites(5.5), [[DRAFT_STAMP_KEY, 5.5]]);
+  assert.deepEqual(stampWrites(5), [[DRAFT_TIME_KEY, 5.5], [DRAFT_STAMP_KEY, 5.5]]);
+});
+
+test("a legacy draft brought in is another song: it gets a song id of its own, in the same write (#214 review round 2)", async () => {
+  const kv = memoryKV({ [DRAFT_KEY]: { ...draft, bpm: 90 }, [DRAFT_SONG_KEY]: "song-before" });
+  const writes = kv.writes;
+  await migrateLegacy(kv, memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) }));
+  const id = kv.data.get(DRAFT_SONG_KEY);
+  assert.equal(typeof id, "string");
+  assert.ok(id && id !== "song-before");
+  assert.equal(kv.writes, writes + 1, "the draft and its song id are written together");
+  // #214 review round 3: with the digest of the draft it was written with.
+  assert.equal(kv.data.get(DRAFT_DIGEST_KEY), draftDigest(kv.data.get(DRAFT_KEY)));
+  // Round 21: and the draft's time as it was, read in the same write (none here).
+  assert.equal(kv.data.get(DRAFT_STAMP_KEY), null);
+  assert.ok(kv.data.has(DRAFT_STAMP_KEY));
+  const timed = memoryKV({ [DRAFT_TIME_KEY]: 1765000000000 });
+  await migrateLegacy(timed, memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) }));
+  // Round 23: moved half a millisecond on, so an older Tandem's time can never equal it.
+  assert.equal(timed.data.get(DRAFT_STAMP_KEY), 1765000000000.5);
+  assert.equal(timed.data.get(DRAFT_TIME_KEY), 1765000000000.5);
+  // Nothing brought in leaves the song id alone.
+  await migrateLegacy(kv, memoryStorage());
+  assert.equal(kv.data.get(DRAFT_SONG_KEY), id);
+});
+
+test("getMany reads and updateMany changes several keys in one transaction (#214 review round 2)", async () => {
+  const kv = await openKV(fakeIndexedDB());
+  await kv.setMany([["a", 1], ["b", 2]]);
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 2, undefined]);
+  const out = await kv.updateMany(["a", "c"], ([a, c]) => [[["c", a + 10], ["b", 3]], "done"]);
+  assert.equal(out, "done");
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11]);
+  await assert.rejects(kv.updateMany(["a"], () => { throw Error("no"); }), /no/);
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [1, 3, 11], "nothing is written when fn throws");
+  // #214 review round 9: an entry of undefined removes its key.
+  await kv.updateMany(["a"], () => [[["a", undefined], ["b", 4]], null]);
+  assert.deepEqual(await kv.getMany(["a", "b", "c"]), [undefined, 4, 11]);
+});
+
+test("updateMany is one transaction: updates made at once each see the one before (#214 review round 6)", async () => {
+  const kv = await openKV(fakeIndexedDB());
+  await kv.setMany([["count", 0]]);
+  const add = () => kv.updateMany(["count"], ([n]) => [[["count", n + 1]], n + 1]);
+  assert.deepEqual((await Promise.all([add(), add(), add()])).sort(), [1, 2, 3]);
+  assert.deepEqual(await kv.getMany(["count"]), [3]);
+});
+
+// A small working IndexedDB: one store, transactions that apply their puts on completion, all or nothing (an aborted
+// transaction writes none of them). Requests succeed in order on later turns, as in a browser. Transactions run one at
+// a time, each starting once the one before it has completed or aborted (#214 review round 6): a browser never lets two
+// read-write transactions on one store overlap, so a read-modify-write split over two transactions can lose an update.
+const GONE = Symbol("deleted");
+function fakeIndexedDB() {
+  const data = new Map();
+  const queue = [];
+  let running = false;
+  const next = () => { running = false; const start = queue.shift(); if (start) { running = true; start(); } };
+  const db = {
+    objectStoreNames: { contains: () => true },
+    transaction() {
+      const tx = { error: null }, puts = [], later = [];
+      let pending = 0, aborted = false, started = false, done = false;
+      const whenStarted = fn => (started ? fn() : later.push(fn));
+      const finish = () => { if (!done) { done = true; next(); } };
+      const settle = () => setTimeout(() => {
+        if (pending || aborted || done) return;
+        for (const [k, v] of puts) { if (v === GONE) data.delete(k); else data.set(k, structuredClone(v)); }
+        finish();
+        tx.oncomplete?.();
+      }, 0);
+      const request = read => {
+        const req = {};
+        pending++;
+        whenStarted(() => setTimeout(() => {
+          pending--;
+          if (!aborted) req.onsuccess?.({ target: { result: read() } });
+          settle();
+        }, 0));
+        return req;
+      };
+      tx.objectStore = () => ({
+        get: key => request(() => { const p = puts.findLast(([k]) => k === key); return p ? (p[1] === GONE ? undefined : structuredClone(p[1])) : structuredClone(data.get(key)); }),
+        put(value, key) { puts.push([key, value]); return request(() => key); },
+        delete(key) { puts.push([key, GONE]); return request(() => undefined); },
+      });
+      tx.abort = () => {
+        aborted = true;
+        setTimeout(() => { finish(); tx.onabort?.({ target: tx }); }, 0);
+      };
+      const start = () => { started = true; later.splice(0).forEach(fn => fn()); settle(); };
+      if (running) queue.push(start); else { running = true; start(); }
+      return tx;
+    },
+    close() {},
+  };
+  return { open() { const req = { result: db }; setTimeout(() => req.onsuccess?.({ target: req }), 0); return req; } };
+}

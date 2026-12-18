@@ -2,7 +2,7 @@
 // on disk (DESK.3), so a file shared from the phone opens in the studio, and the same folder unzipped
 // (or zipped again by Finder) opens too.
 //
-//   tandem.json   {"format":"tandem-bundle","version":1,"name","savedAt"}   (optional when reading)
+//   tandem.json   {"format":"tandem-bundle","version":1,"name","savedAt","conversation"?}   (optional when reading; "conversation": true when conversation.json is the song's, #214 review round 9)
 //   project.json  the portable project, exactly what Save project writes; never any audio
 //   original.wav  the recording; polished.wav and tuned.wav when the studio made them; vocal.wav and
 //                 accompaniment.wav when it was separated (SEP.1); band.wav when a band was generated (GEN.2);
@@ -11,6 +11,7 @@
 //                 project lists (TRACK.1, layers.js); take-<id>.wav for each take it keeps (TAKE.1, takes.js)
 //   made.txt      who made each part (PROV.1, made.js madeText), when the writer gives it; never read back: the
 //                 project's own `made` field is the record
+//   conversation.json  the song's chat turns and session notes (JAM.1, conversation.js), when it has any
 //
 // Written uncompressed (WAV hardly compresses, and every zip tool reads stored entries); read stored or
 // deflated, at the top or inside one folder, ignoring Finder's __MACOSX entries. DOM-free so Node tests
@@ -21,6 +22,7 @@ import { LAYER_FILE, isLayerKey, layerFile, layerIdOf, layerKey } from "./layers
 import { TAKE_FILE, isExtraKey, takeFile, takeIdOf, takeKey } from "./takes.js";
 import { cleanBeat, grooveHits, barsToCover } from "./beats.js";
 import { MADE_FILE } from "./made.js";
+import { CONVERSATION_FILE, MAX_CONVERSATION_BYTES, conversationJson, readConversation } from "./conversation.js";
 
 export const BUNDLE_EXT = ".tandem.zip";
 export const BUNDLE_TYPE = "application/zip";
@@ -286,14 +288,18 @@ export function ideaProject(idea = null) {
 const isProject = p => !!p && typeof p === "object" && !Array.isArray(p) && Array.isArray(p.notes) && Array.isArray(p.drums)
   && (p.format === undefined || p.format === "tandem-project");
 
-export function writeBundle({ name = "", savedAt = null, project, recordings = {}, made = null }, options) {
+// JAM.1: `conversation` (conversation.js), when it holds turns or notes, is written as conversation.json, and #214 review
+// round 9: tandem.json then says so (`"conversation": true`), as the Mac app's project folder does.
+export function writeBundle({ name = "", savedAt = null, project, recordings = {}, made = null, conversation = null }, options) {
   if (!isProject(project)) throw Error("Not a Tandem project: it needs notes and drums.");
-  const meta = { format: "tandem-bundle", version: 1, name: String(name).trim().slice(0, MAX_NAME), savedAt: Number.isFinite(savedAt) ? savedAt : null };
+  const talk = conversationJson(conversation);
+  const meta = { format: "tandem-bundle", version: 1, name: String(name).trim().slice(0, MAX_NAME), savedAt: Number.isFinite(savedAt) ? savedAt : null, ...(talk != null ? { conversation: true } : {}) };
   const files = [
     { name: BUNDLE_FILES.meta, data: encoder.encode(JSON.stringify(meta, null, 2)) },
     { name: BUNDLE_FILES.project, data: encoder.encode(JSON.stringify({ format: "tandem-project", version: 1, ...project }, null, 2)) },
   ];
   if (made != null) files.push({ name: MADE_FILE, data: encoder.encode(made) });
+  if (talk != null) files.push({ name: CONVERSATION_FILE, data: encoder.encode(talk) });
   for (const slot of [...AUDIO_SLOTS, ...Object.keys(recordings).filter(isExtraKey)]) {
     if (!recordings[slot]) continue;
     if (!isWav(recordings[slot])) throw Error(`The ${slot} recording must be WAV.`);
@@ -308,7 +314,7 @@ function parse(bytes, file) {
   try { return JSON.parse(new TextDecoder().decode(bytes)); } catch (err) { throw Error(`${file} could not be read: ${err.message}`); }
 }
 
-// {name, savedAt, project, recordings: {original?, polished?, tuned?, vocal?, accompaniment?, band?, timbre?, voice2_sung?, "layer-<id>"?, "take-<id>"?}} with each recording as WAV bytes.
+// {name, savedAt, project, conversation, recordings: {original?, polished?, tuned?, vocal?, accompaniment?, band?, timbre?, voice2_sung?, "layer-<id>"?, "take-<id>"?}} with each recording as WAV bytes.
 export async function readBundle(bytes, options) {
   const all = await unzipFiles(bytes, options);
   const files = new Map([...all].filter(([n]) => !n.startsWith("__MACOSX/") && !n.split("/").pop().startsWith("._")));
@@ -318,9 +324,9 @@ export async function readBundle(bytes, options) {
   const folder = projects[0].slice(0, -BUNDLE_FILES.project.length);
   const project = parse(files.get(projects[0]), BUNDLE_FILES.project);
   if (!isProject(project)) throw Error("project.json is not a Tandem project.");
-  let name = "", savedAt = null;
+  let name = "", savedAt = null, meta = null;
   if (files.has(folder + BUNDLE_FILES.meta)) {
-    const meta = parse(files.get(folder + BUNDLE_FILES.meta), BUNDLE_FILES.meta);
+    meta = parse(files.get(folder + BUNDLE_FILES.meta), BUNDLE_FILES.meta);
     if (meta && typeof meta === "object") {
       if (typeof meta.name === "string") name = meta.name.trim().slice(0, MAX_NAME);
       if (Number.isFinite(meta.savedAt)) savedAt = meta.savedAt;
@@ -345,7 +351,36 @@ export async function readBundle(bytes, options) {
     if (!isWav(data)) throw Error(`${name} is not a WAV recording.`);
     recordings[layer ? layerKey(layer[1]) : takeKey(take[1])] = data;
   }
-  return { name, savedAt, project, recordings };
+  // JAM.1: the song's conversation, or null when the file has none (#214 review round 8: or one not naming its format).
+  // #214 review round 9: only while tandem.json says the save wrote one (writeBundle and the Mac app's folder both say
+  // so), as the folder reader holds (projects.py _saved_conversation): a project folder saved without a conversation,
+  // zipped with the last song's conversation.json still beside it, opens without it.
+  // #214 review round 14: and only the one tandem.json binds to this project.json (boundConversation), so the Mac app's
+  // project folder zipped mid-save opens as its project with that project's conversation, or with none.
+  let conversation = null;
+  const talk = meta?.conversation === true || meta?.conversation_pending ? files.get(folder + CONVERSATION_FILE) : null;
+  if (talk) {
+    if (talk.length > MAX_CONVERSATION_BYTES) throw Error(`${CONVERSATION_FILE} is too large.`);
+    conversation = readConversation(new TextDecoder().decode(talk));
+    if (conversation && !await boundConversation(meta, files.get(projects[0]), talk)) conversation = null;
+  }
+  return { name, savedAt, project, conversation, recordings };
+}
+
+const sha256 = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+
+// #214 review round 14: whether tandem.json binds conversation.json's bytes `talk` to the project.json bytes `project`,
+// the rule of the Mac app's folder reader (projects.py _bound_conversation) with no copies moved aside: "conversation":
+// true without "conversation_project" (writeBundle) is unbound; else the committed binding for this project (by the
+// conversation's SHA-256, none when it has none), then the pending one ("conversation_pending"). Round 15: the pending
+// one also with no committed binding (a first save into a folder), and never when the committed binding is for this
+// project: its conversation was moved aside, not zipped, so the file cannot say which pair was committed.
+async function boundConversation(meta, project, talk) {
+  if (typeof meta?.conversation_project !== "string" && meta?.conversation === true) return true;
+  const [mine, sha] = await Promise.all([sha256(project), sha256(talk)]);
+  if (meta.conversation_project === mine) return meta.conversation === true && meta.conversation_sha === sha;
+  const pending = meta.conversation_pending;
+  return !!pending && typeof pending === "object" && pending.project === mine && typeof pending.sha === "string" && pending.sha === sha;
 }
 
 // A name with the characters some file systems refuse replaced, at most 60 characters ("" when nothing is left).

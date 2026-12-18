@@ -38,13 +38,17 @@ PROJECT = {"format": "tandem-project", "version": 1, "bpm": 96, "instrument": "p
 
 
 def bundle(files=None, *, meta=None, project=PROJECT, compress=zipfile.ZIP_STORED):
-    """A zip like bundle.js writeBundle makes."""
+    """A zip like bundle.js writeBundle makes: #214 review round 10, tandem.json says when it holds conversation.json."""
     out = io.BytesIO()
+    files = files if files is not None else {"original.wav": wav_bytes()}
+    if meta is None:
+        meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "savedAt": 1700000000000,
+                **({"conversation": True} if "conversation.json" in files else {})}
     with zipfile.ZipFile(out, "w", compress) as z:
-        z.writestr("tandem.json", json.dumps(meta if meta is not None else {"format": "tandem-bundle", "version": 1, "name": "Song", "savedAt": 1700000000000}))
+        z.writestr("tandem.json", json.dumps(meta))
         if project is not None:
             z.writestr("project.json", json.dumps(project, indent=2))  # JSON.stringify(project, null, 2)
-        for name, data in (files if files is not None else {"original.wav": wav_bytes()}).items():
+        for name, data in files.items():
             z.writestr(name, data)
     return out.getvalue()
 
@@ -1503,3 +1507,886 @@ def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Newer credits"})))
     monkeypatch.undo()
     assert (folder / "made.txt").read_bytes() == b"Newer credits"
+
+
+TALK = json.dumps({"format": "tandem-conversation", "version": 1,
+                   "turns": [{"role": "user", "content": "Keep the chorus on strings"}, {"role": "assistant", "content": "Kept."}],
+                   "notes": ["The chorus stays on strings"]}, indent=2).encode()
+
+
+def test_the_conversation_is_a_file_of_the_folder_and_goes_when_the_song_has_none(tmp_path):
+    # JAM.1: conversation.json is written beside the project, read back into the Tandem file, and removed when a later
+    # save has no conversation; the person's own files are left alone.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert (folder / "conversation.json").read_bytes() == TALK
+    assert zip_names(pj.bundle_from_files(pj.read_folder(folder)))["conversation.json"] == TALK
+    (folder / "notes.txt").write_text("mine")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    assert sorted(p.name for p in folder.iterdir()) == ["notes.txt", "original.wav", "project.json", "tandem.json"]
+    assert "conversation.json" not in zip_names(pj.bundle_from_files(pj.read_folder(folder)))
+
+
+def test_a_folder_opened_and_saved_again_keeps_its_conversation(tmp_path):
+    # #214 review round 11: Open folder's Tandem file says in tandem.json that it holds the conversation, as the studio's
+    # reader (bundle.js readBundle) and files_from_bundle require, so Save -> Open -> Save to the same folder keeps it.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    opened = pj.bundle_from_files(pj.read_folder(folder))
+    assert json.loads(zip_names(opened)["tandem.json"])["conversation"] is True
+    again = pj.files_from_bundle(opened)
+    assert again["conversation.json"] == TALK
+    pj.write_folder(folder, again)
+    assert (folder / "conversation.json").read_bytes() == TALK
+    # A folder without a conversation opens with no flag.
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    pj.write_folder(plain, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    assert "conversation" not in json.loads(zip_names(pj.bundle_from_files(pj.read_folder(plain)))["tandem.json"])
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"not json", "conversation.json could not be read"),
+    (b"[]", "conversation.json is not a Tandem conversation."),
+    (json.dumps({"format": "something-else"}).encode(), "conversation.json is not a Tandem conversation."),
+    (b" " * (pj.MAX_CONVERSATION + 1), "conversation.json is too large."),
+])
+def test_a_conversation_that_is_not_tandems_is_refused(tmp_path, data, message):
+    # In a Tandem file it is refused; in a folder (#214 review round 2) it is the person's own file, which opening leaves
+    # out of the song and where it is.
+    with pytest.raises(pj.ProjectError, match=message):
+        pj.files_from_bundle(bundle({"conversation.json": data}))
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    (folder / "project.json").write_text(json.dumps(PROJECT))
+    (folder / "conversation.json").write_bytes(data)
+    assert "conversation.json" not in pj.read_folder(folder)
+    assert (folder / "conversation.json").read_bytes() == data
+
+
+@pytest.mark.parametrize("data", [
+    b'{"notes": ["unrelated personal note"]}',
+    json.dumps({"format": "tandem-conversation", "turns": [], "notes": ["x" * 100]}).encode().ljust(pj.MAX_CONVERSATION + 1),
+])
+def test_a_folder_conversation_json_without_tandems_mark_is_never_read_as_the_songs(tmp_path, data):
+    # #214 review round 2: the save path treats a conversation.json with no Tandem format tag (or past what Tandem
+    # writes) as the person's own; opening the folder follows the same rule, so it never becomes the song's memory.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    (folder / "project.json").write_text(json.dumps(PROJECT))
+    (folder / "conversation.json").write_bytes(data)
+    files = pj.read_folder(folder)
+    assert "conversation.json" not in files
+    assert "conversation.json" not in zip_names(pj.bundle_from_files(files))
+    assert (folder / "conversation.json").read_bytes() == data
+
+
+@pytest.mark.parametrize("talk", [None, TALK])
+def test_a_conversation_json_tandem_did_not_write_is_never_replaced_or_removed(tmp_path, talk):
+    # #214 review round 1: a folder saved before JAM.1 can hold the person's own file under that name. Tandem's own
+    # conversation.json always names its format; another file is left alone by a save without a conversation, and stops a
+    # save with one before anything is written.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    mine = b'{"my_notes": "personal"}'
+    (folder / "conversation.json").write_bytes(mine)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    # #214 review round 10: the save brings another recording, so a recording written before the refusal would show.
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(0.2), **({"conversation.json": talk} if talk else {})}))
+    if talk is None:
+        pj.write_folder(folder, files)
+    else:
+        with pytest.raises(pj.ProjectError, match="conversation.json in Song was not written by Tandem"):
+            pj.write_folder(folder, files)
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    assert (folder / "conversation.json").read_bytes() == mine
+
+
+def test_tandems_own_conversation_json_is_replaced(tmp_path):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    newer = TALK.replace(b"Kept.", b"Kept it.")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": newer})))
+    assert (folder / "conversation.json").read_bytes() == newer
+
+
+def _file_put_there_while_staging(monkeypatch, folder, mine):
+    """Writes `mine` at conversation.json just as the save stages its own conversation.json: after every check."""
+    stage = pj._stage_file
+
+    def staging(where, name, data):
+        if name == "conversation.json":
+            (folder / "conversation.json").write_bytes(mine)
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", staging)
+
+
+def test_a_conversation_json_put_there_during_a_save_is_never_replaced(tmp_path, monkeypatch):
+    # #214 review round 2: the ownership check runs before the save; a personal file that appears after it, before
+    # Tandem's is moved into place, stays as it is and the save stops.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    mine = b"personal"
+    _file_put_there_while_staging(monkeypatch, folder, mine)
+    with pytest.raises(pj.ProjectError, match="conversation.json in Song was changed by another app while Tandem saved it"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert (folder / "conversation.json").read_bytes() == mine
+
+
+def test_tandems_conversation_json_changed_during_a_save_is_kept(tmp_path, monkeypatch):
+    # #214 review round 2: Tandem's own conversation.json, replaced by the person's file after the check, is never
+    # replaced either.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    mine = b'{"my_notes": "personal"}'
+    _file_put_there_while_staging(monkeypatch, folder, mine)
+    newer = TALK.replace(b"Kept.", b"Kept it.")
+    with pytest.raises(pj.ProjectError, match="conversation.json in Song was changed by another app while Tandem saved it"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": newer})))
+    kept = [p.read_bytes() for p in folder.iterdir() if p.name == "conversation.json" or p.name.startswith("conversation-kept-")]
+    assert mine in kept
+
+
+def test_a_conversation_json_changed_before_its_removal_is_kept(tmp_path, monkeypatch):
+    # #214 review round 2: a save without a conversation removes Tandem's own conversation.json only while it is still
+    # the file checked; the person's file put there in between stays. Round 5: and the save stops before project.json,
+    # so the new project is never paired with the file left there.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    mine = b'{"my_notes": "personal"}'
+    write, digest, written = pj._write_file, pj._conversation_bytes, []
+
+    def writing(where, name, data):
+        write(where, name, data)
+        written.append(name)
+
+    def checked(where):
+        # The last check, once the recordings are written: the file changes right after it says Tandem's.
+        found = digest(where)
+        if found and "original.wav" in written:
+            (folder / "conversation.json").write_bytes(mine)
+        return found
+
+    monkeypatch.setattr(pj, "_write_file", writing)
+    monkeypatch.setattr(pj, "_conversation_bytes", checked)
+    before = (folder / "project.json").read_bytes()
+    with pytest.raises(pj.ProjectError):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 131})))
+    assert "project.json" not in written and (folder / "project.json").read_bytes() == before
+    kept = [p.read_bytes() for p in folder.iterdir() if p.name == "conversation.json" or p.name.startswith("conversation-kept-")]
+    assert mine in kept
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
+
+
+def test_saving_a_changed_conversation_leaves_no_hidden_copies(tmp_path):
+    # Tandem's own old conversation.json, retired as it is replaced, does not pile up in the folder.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    for i in range(3):
+        talk = TALK.replace(b"Kept.", f"Kept {i}.".encode())
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": talk})))
+        assert (folder / "conversation.json").read_bytes() == talk
+    assert sorted(p.name for p in folder.iterdir()) == ["conversation.json", "original.wav", "project.json", "tandem.json"]
+
+
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_a_folder_or_link_named_conversation_json_is_left_alone(tmp_path, kind):
+    # #214 review round 3: before JAM.1 Tandem never looked at conversation.json, so a folder of the person's (or a link)
+    # under that name neither stops the folder opening nor a save without a conversation; a save with one still stops.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    target = tmp_path / "elsewhere.json"
+    target.write_bytes(TALK)
+    if kind == "folder":
+        (folder / "conversation.json").mkdir()
+    else:
+        (folder / "conversation.json").symlink_to(target)
+    assert "conversation.json" not in pj.read_folder(folder)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    with pytest.raises(pj.ProjectError, match="conversation.json in Song"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert (folder / "conversation.json").is_dir() if kind == "folder" else (folder / "conversation.json").is_symlink()
+    assert target.read_bytes() == TALK
+
+
+NEWER_TALK = json.dumps({"format": "tandem-conversation", "version": 1, "turns": [], "notes": ["The new song's note"]}).encode()
+
+
+@pytest.mark.parametrize("before,after", [("talk", "newer"), ("none", "newer"), ("talk", "none")])
+def test_a_failed_project_write_puts_the_conversation_back(tmp_path, monkeypatch, before, after):
+    # #214 review round 3: the conversation and the project change together: when project.json cannot be written, the
+    # folder keeps the old project with its own conversation (or none), never the new song's.
+    talks = {"talk": TALK, "newer": NEWER_TALK, "none": None}
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talks[before]} if talks[before] else {})}))
+    pj.write_folder(folder, old)
+    old_project = (folder / "project.json").read_bytes()
+    new = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talks[after]} if talks[after] else {})}))
+    new["project.json"] = old_project + b"\n"
+    write = pj._write_file
+
+    def failing(where, name, data):
+        if name == "project.json":
+            raise OSError("simulated failed write")
+        write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", failing)
+    with pytest.raises(OSError, match="simulated failed write"):
+        pj.write_folder(folder, new)
+    monkeypatch.setattr(pj, "_write_file", write)
+    files = pj.read_folder(folder)
+    assert files["project.json"] == old_project
+    assert files.get("conversation.json") == talks[before]
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
+
+
+@pytest.mark.parametrize("new_talk", [b"replace", None])
+def test_a_full_disk_at_the_project_puts_the_old_conversation_back_without_writing_it(tmp_path, monkeypatch, new_talk):
+    # #214 review round 5: Tandem's own conversation.json, moved aside for the new song's (or removed), is held until
+    # project.json is written; when that fails on a full disk it is moved back, writing no bytes, so the folder still
+    # pairs the old project with its own conversation.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    old_project = (folder / "project.json").read_bytes()
+    replacement = TALK.replace(b"strings", b"brass")
+    stage, full = pj._stage_file, [False]
+
+    def fail_when_full(where, name, data):
+        full[0] |= name == "project.json"
+        if full[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", fail_when_full)
+    write, staged = pj._write_file, []
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            full[0] = True
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    files = {"original.wav": wav_bytes()}
+    if new_talk:
+        files["conversation.json"] = replacement
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle(files, project={**PROJECT, "bpm": 131})))
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    assert (got["project.json"], got["conversation.json"]) == (old_project, TALK)
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".conversation.json.")], "no hidden copies are left"
+
+
+@pytest.mark.parametrize("before,after", [("none", "talk"), ("talk", "newer"), ("talk", "none")])
+@pytest.mark.parametrize("failing", ["every", "last"])
+def test_a_full_disk_at_tandem_json_never_leaves_the_project_without_its_conversation(tmp_path, monkeypatch, before, after,
+                                                                                         failing):
+    # #214 review round 7: tandem.json says whether a conversation.json is the song's, so the flag is written before the
+    # project and its conversation are committed: whichever tandem.json write fails (every one, or only the last, after
+    # the commit), the folder reopens as the old project with its own conversation or the new one with its own.
+    talks = {"talk": TALK, "newer": NEWER_TALK, "none": None}
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(),
+                                                         **({"conversation.json": talks[before]} if talks[before] else {})})))
+    old_project = (folder / "project.json").read_bytes()
+    write, metas = pj._write_file, []
+
+    def no_space_for_meta(where, name, data):
+        if name == "tandem.json":
+            metas.append(data)
+            if failing == "every" or (where / "project.json").read_bytes() != old_project:
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", no_space_for_meta)
+    new = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **({"conversation.json": talks[after]} if talks[after] else {})},
+                                      project={**PROJECT, "bpm": 129}))
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, new)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    if got["project.json"] == old_project:
+        assert got.get("conversation.json") == talks[before]
+    else:
+        assert json.loads(got["project.json"])["bpm"] == 129
+        assert got.get("conversation.json") == talks[after]
+
+
+def test_a_conversation_still_in_icloud_is_asked_for_only_when_tandem_saved_one(tmp_path):
+    # #214 review round 5: a folder whose conversation.json is still in iCloud opens without it unless its tandem.json
+    # says Tandem saved one there (an older folder's placeholder may be the person's own file).
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    (folder / "project.json").write_bytes(json.dumps(PROJECT).encode())
+    (folder / ".conversation.json.icloud").write_bytes(b"placeholder")
+    assert "conversation.json" not in pj.read_folder(folder)
+    saved = tmp_path / "Saved"
+    saved.mkdir()
+    pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    assert json.loads((saved / "tandem.json").read_bytes())["conversation"] is True
+    (saved / "conversation.json").rename(saved / ".conversation.json.icloud")
+    with pytest.raises(pj.ProjectError, match="still in iCloud"):
+        pj.read_folder(saved)
+    # #214 review round 6: and a save over it stops before anything is written, with or without a conversation.
+    project = (saved / "project.json").read_bytes()
+    for talk in ({}, {"conversation.json": TALK.replace(b"strings", b"brass")}):
+        with pytest.raises(pj.ProjectError, match="still in iCloud"):
+            pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), **talk},
+                                                               project={**PROJECT, "bpm": 129})))
+        assert (saved / "project.json").read_bytes() == project
+        assert not (saved / "conversation.json").exists()
+    # A folder whose placeholder may be the person's own: a save with a conversation stops too, one without goes on.
+    with pytest.raises(pj.ProjectError, match="still in iCloud"):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 129})))
+    assert (folder / ".conversation.json.icloud").exists()
+
+
+def test_a_conversation_beside_a_project_saved_without_one_is_not_read(tmp_path):
+    # #214 review round 6: the last song's conversation.json coming back (from iCloud, or put back by hand) beside a
+    # project whose save wrote none is not that project's: tandem.json says no conversation was saved.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    (folder / "conversation.json").rename(tmp_path / "away.json")
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 129})))
+    (tmp_path / "away.json").rename(folder / "conversation.json")
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 129
+    assert "conversation.json" not in got
+    assert (folder / "conversation.json").read_bytes() == TALK, "the file itself is left where it is"
+
+
+@pytest.mark.parametrize("meta_before", [True, False])
+def test_a_failed_project_write_leaves_a_sidecar_ignored_before_still_ignored(tmp_path, monkeypatch, meta_before):
+    # #214 review round 8: a stale conversation.json beside a project saved without one stays ignored when project.json
+    # cannot be written. Round 14: tandem.json keeps the save's pending binding, which names the new project only.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
+    if not meta_before:
+        (folder / "tandem.json").unlink()
+    (folder / "conversation.json").write_bytes(TALK)
+    assert "conversation.json" not in pj.read_folder(folder)
+    write = pj._write_file
+
+    def disk_full(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", disk_full)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                            project={**PROJECT, "bpm": 130})))
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 110
+    assert "conversation.json" not in got
+    assert (folder / "conversation.json").read_bytes() == TALK
+    assert json.loads((folder / "tandem.json").read_bytes())["conversation_pending"]["project"] != hashlib.sha256(
+        (folder / "project.json").read_bytes()).hexdigest()
+
+
+def no_hard_links(monkeypatch):
+    """A volume without hard links (exFAT, some network shares)."""
+    def link(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "hard links unsupported")
+    monkeypatch.setattr(pj.os, "link", link)
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("meta_before", [True, False])
+@pytest.mark.parametrize("full_from", ["conversation.json", "project.json"])
+def test_a_full_disk_from_the_conversation_or_the_project_leaves_an_ignored_sidecar_ignored(tmp_path, monkeypatch,
+                                                                                           full_from, meta_before, links):
+    # #214 review round 9: the disk fills up while conversation.json is staged, or while project.json is, and stays
+    # full: the stale sidecar the folder ignored stays ignored. Round 14: tandem.json is not put back; its committed
+    # binding names the project as it opened (with no conversation) and the save's pair is only pending.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
+    if not meta_before:
+        (folder / "tandem.json").unlink()
+    (folder / "conversation.json").write_bytes(TALK)
+    assert "conversation.json" not in pj.read_folder(folder)
+    stage, full = pj._stage_file, []
+
+    def disk_full(where, name, data):
+        if name == full_from or full:
+            full.append(name)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", disk_full)
+    if not links:
+        no_hard_links(monkeypatch)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                            project={**PROJECT, "bpm": 130})))
+    assert error.value.errno == errno.ENOSPC
+    assert full, "the disk never filled up"
+    monkeypatch.undo()
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 110
+    assert "conversation.json" not in got
+    assert (folder / "conversation.json").read_bytes() == TALK
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".tandem.json")], "nothing held is left behind"
+    # The next save, with room, flags its conversation and reads it back.
+    if not links:
+        no_hard_links(monkeypatch)
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                        project={**PROJECT, "bpm": 130})))
+    assert pj.read_folder(folder)["conversation.json"] == NEWER_TALK
+
+
+def test_a_tandem_json_link_is_never_written_through_by_a_failed_save(tmp_path, monkeypatch):
+    # #214 review round 9: a tandem.json that is a link is never written through. Round 14: the save's pending binding
+    # replaces the link itself, as a completed save's tandem.json does, and the folder opens as the old song.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes()}, project={**PROJECT, "bpm": 110})))
+    elsewhere = (folder / "tandem.json").read_bytes()
+    (tmp_path / "elsewhere.json").write_bytes(elsewhere)
+    (folder / "tandem.json").unlink()
+    (folder / "tandem.json").symlink_to(tmp_path / "elsewhere.json")
+    stage = pj._stage_file
+
+    def disk_full(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return stage(where, name, data)
+
+    monkeypatch.setattr(pj, "_stage_file", disk_full)
+    with pytest.raises(OSError):
+        pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": NEWER_TALK},
+                                                            project={**PROJECT, "bpm": 130})))
+    assert (tmp_path / "elsewhere.json").read_bytes() == elsewhere
+    got = pj.read_folder(folder)
+    assert json.loads(got["project.json"])["bpm"] == 110 and "conversation.json" not in got
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".tandem.json")]
+
+
+@pytest.mark.parametrize("flag", [True, None, False, "yes"])
+def test_a_tandem_files_conversation_is_the_songs_only_when_its_tandem_json_says_so(tmp_path, flag):
+    # #214 review round 10: as bundle.js readBundle and the folder reader hold, conversation.json in a Tandem file is the
+    # song's only with "conversation": true in its tandem.json; otherwise it is left out and never saved into the folder.
+    meta = {"format": "tandem-bundle", "version": 1, "name": "Song", **({} if flag is None else {"conversation": flag})}
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}, meta=meta))
+    assert ("conversation.json" in files) == (flag is True)
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, files)
+    assert pj.read_folder(folder).get("conversation.json") == (TALK if flag is True else None)
+    assert (folder / "conversation.json").exists() == (flag is True)
+
+
+def test_a_tandem_file_with_an_unmarked_conversation_is_saved_without_it(tmp_path):
+    # #214 review round 8: conversation.json is the song's only when it names its format, in a zip as in a folder; an
+    # unmarked one (a legacy folder's own file zipped with it) is left out, never saved as the song's conversation.
+    unmarked = json.dumps({"notes": ["Unrelated folder memo"]}).encode()
+    files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": unmarked}))
+    assert "conversation.json" not in files
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, files)
+    assert not (folder / "conversation.json").exists()
+
+
+def _song(bpm, note):
+    return {"project.json": json.dumps({"notes": [], "drums": [], "bpm": bpm}).encode(),
+            "conversation.json": json.dumps({"format": "tandem-conversation", "version": 1, "turns": [], "notes": [note]}).encode()}
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("stop_at", ["project.json", "tandem.json"])
+def test_a_save_killed_before_its_project_is_written_never_opens_the_old_project_with_the_new_conversation(tmp_path, stop_at):
+    # #214 review round 13: a save killed (no exception handler runs) after the new song's conversation.json is in place
+    # but before project.json is written leaves the old project; tandem.json binds the conversation to the project it was
+    # saved with (the SHA-256 of its project.json), so the folder never opens the old project with the new song's
+    # conversation: it opens with its own, found where the save held it. Killed after project.json, before the last
+    # tandem.json write, it opens as the new song with its own.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, _song(90, "First song"))
+    pid = os.fork()
+    if pid == 0:
+        real = pj._write_file
+        stopped = {"meta": 0}
+
+        def write(where, name, data):
+            if name == stop_at == "project.json":
+                os._exit(79)
+            if name == stop_at == "tandem.json":
+                stopped["meta"] += 1
+                if stopped["meta"] == 2:  # the first is the binding the conversation step writes
+                    os._exit(79)
+            real(where, name, data)
+
+        pj._write_file = write
+        try:
+            pj.write_folder(folder, _song(120, "Second song"))
+        finally:
+            os._exit(80)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 79
+    opened = pj.read_folder(folder)
+    bpm = json.loads(opened["project.json"])["bpm"]
+    notes = json.loads(opened["conversation.json"])["notes"] if "conversation.json" in opened else None
+    if stop_at == "project.json":
+        assert (bpm, notes) == (90, ["First song"])
+    else:
+        assert (bpm, notes) == (120, ["Second song"])
+    # A save that completes afterwards pairs them again.
+    pj.write_folder(folder, _song(140, "Third song"))
+    opened = pj.read_folder(folder)
+    assert json.loads(opened["project.json"])["bpm"] == 140 and json.loads(opened["conversation.json"])["notes"] == ["Third song"]
+
+
+def test_a_conversation_json_bound_to_another_project_is_not_read(tmp_path):
+    # #214 review round 13: tandem.json names the project.json the conversation was saved with; a project.json changed
+    # since (by hand, or a save that stopped) opens without it.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, _song(90, "First song"))
+    meta = json.loads((folder / "tandem.json").read_bytes())
+    assert meta["conversation_project"] == hashlib.sha256((folder / "project.json").read_bytes()).hexdigest()
+    assert "conversation.json" in pj.read_folder(folder)
+    (folder / "project.json").write_bytes(json.dumps({"notes": [], "drums": [], "bpm": 100}).encode())
+    assert "conversation.json" not in pj.read_folder(folder)
+
+
+def test_a_save_stopped_before_the_project_that_had_no_conversation_opens_without_one(tmp_path):
+    # #214 review round 13: the old song had no conversation; a save of a song with one stopped before its project.json
+    # leaves the old project, which opens with none, not the new song's.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = _song(90, "unused")
+    del old["conversation.json"]
+    pj.write_folder(folder, old)
+    new = _song(120, "Second song")
+    pj._put_conversation(folder, new["conversation.json"])
+    meta = json.loads((folder / "tandem.json").read_bytes())
+    meta.update(conversation=True, conversation_project=hashlib.sha256(new["project.json"]).hexdigest())
+    (folder / "tandem.json").write_text(json.dumps(meta))
+    opened = pj.read_folder(folder)
+    assert json.loads(opened["project.json"])["bpm"] == 90 and "conversation.json" not in opened
+
+
+def _killed_save(folder, files, stop_at="project.json", skip=0):
+    """Save `files` into `folder` in a child process killed (no exception handler runs) as it is about to write `stop_at`,
+    after `skip` writes of it."""
+    pid = os.fork()
+    if pid == 0:
+        real = pj._write_file
+        seen = [0]
+
+        def write(where, name, data):
+            if name == stop_at:
+                seen[0] += 1
+                if seen[0] > skip:
+                    os._exit(79)
+            real(where, name, data)
+
+        pj._write_file = write
+        try:
+            pj.write_folder(folder, files)
+        finally:
+            os._exit(80)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 79
+
+
+def _blank_song(note):
+    return {"project.json": b'{"notes":[],"drums":[]}',
+            "conversation.json": json.dumps({"format": "tandem-conversation", "notes": [note]}).encode()}
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_save_killed_before_its_project_keeps_the_old_conversation_when_both_songs_have_the_same_project_bytes(tmp_path):
+    # #214 review round 14: two blank songs have byte-identical project.json and different conversations. A save of the
+    # second killed before its project.json opens as the first song with its own conversation, not the second's: the
+    # committed binding names the conversation by its SHA-256, found where the save moved it aside.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = _blank_song("old")
+    pj.write_folder(folder, old)
+    _killed_save(folder, _blank_song("new"))
+    assert pj.read_folder(folder).get("conversation.json") == old["conversation.json"]
+
+
+def test_a_stale_conversation_copied_back_after_a_save_is_not_read(tmp_path):
+    # #214 review round 14: the committed binding checks the conversation's own SHA-256, so the last song's
+    # conversation.json put back by hand beside a project with the same bytes is not the song's.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old, new = _blank_song("old"), _blank_song("new")
+    pj.write_folder(folder, old)
+    pj.write_folder(folder, new)
+    assert pj.read_folder(folder)["conversation.json"] == new["conversation.json"]
+    (folder / "conversation.json").write_bytes(old["conversation.json"])
+    assert "conversation.json" not in pj.read_folder(folder)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("stop_at", ["project.json", "tandem.json"])
+def test_a_save_without_a_conversation_killed_midway_opens_either_song_with_its_own(tmp_path, stop_at):
+    # #214 review round 14: a save of a song with no conversation over one with a conversation records the removal as
+    # pending too. Killed before its project.json, the old song opens with its conversation, found where the save moved it
+    # aside; killed before the last tandem.json write, the new song opens with none.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = _song(90, "old")
+    pj.write_folder(folder, old)
+    new = {"project.json": old["project.json"].replace(b"90", b"120")}
+    _killed_save(folder, new, stop_at, skip=1 if stop_at == "tandem.json" else 0)  # the first is the pending binding
+    got = pj.read_folder(folder)
+    if stop_at == "project.json":
+        assert got["project.json"] == old["project.json"] and got.get("conversation.json") == old["conversation.json"]
+    else:
+        assert got["project.json"] == new["project.json"] and "conversation.json" not in got
+
+
+def test_a_tandem_file_whose_conversation_is_bound_to_another_project_is_saved_without_it(tmp_path):
+    # #214 review round 14: a project folder zipped mid-save carries tandem.json's binding; a conversation bound to a
+    # project.json other than the one in the file is left out, as the folder reader holds.
+    project = json.dumps(PROJECT, indent=2).encode()
+    other = json.dumps({**PROJECT, "bpm": 120}, indent=2).encode()
+    for bound, kept in [(other, False), (project, True)]:
+        meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "conversation": True,
+                "conversation_project": hashlib.sha256(bound).hexdigest(), "conversation_sha": hashlib.sha256(TALK).hexdigest()}
+        files = pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}, meta=meta))
+        assert ("conversation.json" in files) == kept
+    # A pending binding for the project in the file names its conversation.
+    meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "conversation": True,
+            "conversation_project": hashlib.sha256(other).hexdigest(), "conversation_sha": hashlib.sha256(NEWER_TALK).hexdigest(),
+            "conversation_pending": {"project": hashlib.sha256(project).hexdigest(), "sha": hashlib.sha256(TALK).hexdigest()}}
+    assert pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}, meta=meta))["conversation.json"] == TALK
+    # The same with no conversation committed: the pending pair alone names it.
+    meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "conversation_project": hashlib.sha256(other).hexdigest(),
+            "conversation_pending": {"project": hashlib.sha256(project).hexdigest(), "sha": hashlib.sha256(TALK).hexdigest()}}
+    assert pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}, meta=meta))["conversation.json"] == TALK
+
+
+def test_a_first_save_into_an_empty_folder_stopped_at_its_last_tandem_json_keeps_its_conversation(tmp_path, monkeypatch):
+    # #214 review round 15: the first save into a folder records only the pending pair (there was no project to bind);
+    # out of disk at the last tandem.json write, after the project and its conversation are written, the folder opens
+    # with that conversation.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    write = pj._write_file
+
+    def no_space_for_last_meta(where, name, data):
+        if name == "tandem.json" and (where / "project.json").exists():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", no_space_for_last_meta)
+    song = _blank_song("first")
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert "conversation_project" not in json.loads((folder / "tandem.json").read_bytes())
+    got = pj.read_folder(folder)
+    assert (got["project.json"], got.get("conversation.json")) == (song["project.json"], song["conversation.json"])
+
+
+@pytest.mark.parametrize("recordings", [{}, {"original.wav": wav_bytes(0.2)}], ids=["notes", "recording"])
+def test_a_first_save_that_could_not_write_its_project_can_be_saved_again_in_the_same_folder(tmp_path, monkeypatch, recordings):
+    # #214 review round 16: out of disk at the first project.json written into a new folder, the save takes back the
+    # files it made there (tandem.json, recordings), so the same folder is still empty and Save works once there is room.
+    write = pj._write_file
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    song = {**_blank_song("first"), **recordings}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert [p.name for p in folder.iterdir()] == []
+    pj.write_folder(pj.prepare_save_folder(folder), song)
+    got = pj.read_folder(folder)
+    assert {name: got.get(name) for name in song} == song
+
+
+@pytest.mark.parametrize("after", ["before-write", "over-written"])
+def test_a_failed_first_save_leaves_a_file_it_did_not_write(tmp_path, monkeypatch, after):
+    # #214 review round 17: the rollback of a failed first save removes only the files this save put in place and that
+    # are still those files; a file that arrived at one of Tandem's names meanwhile (a sync) stays as it came.
+    write = pj._write_file
+
+    def arrives(where, name, data):
+        if name == "original.wav":
+            if after == "over-written":
+                write(where, name, data)
+            (where / name).unlink(missing_ok=True)
+            (where / name).write_bytes(b"arrived from sync")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", arrives)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    assert (folder / "original.wav").read_bytes() == b"arrived from sync"
+
+
+def test_a_file_that_replaces_ours_while_a_failed_first_save_takes_it_back_stays(tmp_path, monkeypatch):
+    # #214 review round 19: the rollback moves Tandem's name to a private one before it checks the file, so a sync
+    # that puts a new original.wav in place at that moment keeps it; only the file this save wrote is removed.
+    write, rename = pj._write_file, os.rename
+    state = {"rolling": False, "fired": False}
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            state["rolling"] = True
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    def sync_after_move(src, dst, *args, **kwargs):
+        rename(src, dst, *args, **kwargs)
+        if state["rolling"] and not state["fired"] and Path(src).name == "original.wav":
+            state["fired"] = True
+            Path(src).write_bytes(b"replacement")
+
+    def sync_after_move_noreplace(src, dst):
+        sync_after_move(src, dst)
+
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    monkeypatch.setattr(os, "rename", sync_after_move)
+    monkeypatch.setattr(pj, "_rename_noreplace", sync_after_move_noreplace)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    assert state["fired"]
+    assert (folder / "original.wav").read_bytes() == b"replacement"
+    assert sorted(p.name for p in folder.iterdir()) == ["original.wav"]
+
+
+def test_a_failed_first_save_is_taken_back_where_rename_cannot_refuse_to_replace(tmp_path, monkeypatch):
+    # #214 review round 19: a file system without a rename that refuses to replace still has the first save's files
+    # moved to a fresh private name and removed.
+    write = pj._write_file
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    def unsupported(src, dst):
+        raise OSError(errno.ENOTSUP, "no rename without replace")
+
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    with pytest.raises(OSError):
+        pj.write_folder(folder, {**_blank_song("first"), "original.wav": wav_bytes(0.2)})
+    assert [p.name for p in folder.iterdir()] == []
+
+
+def test_a_failed_first_save_never_replaces_a_file_at_its_private_name_where_rename_cannot_refuse(tmp_path, monkeypatch):
+    # JAM.1a: with no rename that refuses to replace, the rollback's private `.undo` name may already hold a file (an
+    # interrupted rollback, a sync); it is reserved first as _move_new does, so that file is never replaced or removed.
+    write, token = pj._write_file, pj.secrets.token_hex
+    state = {"rolling": False}
+
+    def no_space_for_project(where, name, data):
+        if name == "project.json":
+            state["rolling"] = True
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(where, name, data)
+
+    def unsupported(src, dst):
+        raise OSError(errno.ENOTSUP, "no rename without replace")
+
+    picks = iter(["0badf00d"] * 4)
+
+    def token_hex(size):
+        return (next(picks, None) or token(size)) if state["rolling"] else token(size)
+
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    taken = {folder / f".{name}.0badf00d.undo": f"an earlier rollback's {name}".encode() for name in ["original.wav", "tandem.json"]}
+    for path, data in taken.items():
+        path.write_bytes(data)
+    monkeypatch.setattr(pj, "_write_file", no_space_for_project)
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    monkeypatch.setattr(pj.secrets, "token_hex", token_hex)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, {**_blank_song("first"), "original.wav": wav_bytes(0.2)})
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert {path: path.read_bytes() for path in taken} == taken
+    assert sorted(p.name for p in folder.iterdir()) == sorted(path.name for path in taken)
+
+
+def test_a_first_save_with_no_spare_descriptor_leaves_nothing_behind(tmp_path, monkeypatch):
+    # #214 review round 19: the descriptor the rollback needs is taken before the recording is put in place, so a save
+    # that cannot take it stops with nothing published and the folder is still empty for the next Save.
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    monkeypatch.setattr(os, "dup", lambda fd: (_ for _ in ()).throw(OSError(errno.EMFILE, "Too many open files")))
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.EMFILE
+    monkeypatch.undo()
+    assert [p.name for p in folder.iterdir()] == []
+    pj.write_folder(pj.prepare_save_folder(folder), song)
+    assert pj.read_folder(folder)["original.wav"] == song["original.wav"]
+
+
+def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():
+    # #214 review round 15: a folder whose save stopped after the new conversation replaced the visible one, over a song
+    # with the same project bytes, zipped as it shows: the committed conversation was moved aside and is not in the file,
+    # and both bindings name this project, so the file opens without a conversation rather than with the new song's.
+    old, new = _blank_song("old"), _blank_song("new")
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    meta = {"format": "tandem-bundle", "version": 1, "name": "Song", "conversation": True,
+            "conversation_project": sha(old["project.json"]), "conversation_sha": sha(old["conversation.json"]),
+            "conversation_pending": {"project": sha(new["project.json"]), "sha": sha(new["conversation.json"])}}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("tandem.json", json.dumps(meta))
+        z.writestr("project.json", new["project.json"])
+        z.writestr("conversation.json", new["conversation.json"])
+    assert "conversation.json" not in pj.files_from_bundle(out.getvalue())
+
+
+def test_a_tandem_file_extracted_into_a_folder_opens_with_its_conversation(tmp_path):
+    # #214 review round 14: writeBundle marks the conversation without binding it to a project (`"conversation": true`
+    # alone); the same files unzipped as a project folder open with it, and a save there binds it.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    with zipfile.ZipFile(io.BytesIO(bundle({"original.wav": wav_bytes(), "conversation.json": TALK}))) as z:
+        z.extractall(folder)
+    assert "conversation_project" not in json.loads((folder / "tandem.json").read_bytes())
+    assert pj.read_folder(folder)["conversation.json"] == TALK
+    files = pj.read_folder(folder)
+    pj.write_folder(folder, {**files, "project.json": json.dumps({**PROJECT, "bpm": 120}).encode()})
+    meta = json.loads((folder / "tandem.json").read_bytes())
+    assert meta["conversation_sha"] == hashlib.sha256(TALK).hexdigest() and "conversation_pending" not in meta
+    assert pj.read_folder(folder)["conversation.json"] == TALK
