@@ -681,8 +681,8 @@ def test_an_edit_during_recovery_is_saved_with_the_recovered_song(studio, edit):
 
 @pytest.mark.parametrize("undo", [False, True])
 def test_a_song_change_during_recovery_is_saved_after_it(studio, undo):
-    # #214 review round 31: New song (keepChat) and Undo back to the song being recovered (keepRestored) while Bring it
-    # back runs wait for it and take the song id when their own write starts, so the draft ends on the song shown.
+    # #214 review round 31: New song and Undo back to the song being recovered while Bring it back runs: the draft ends
+    # on the song shown. This covers the flow; the next test is the one that fails when keepRestored does not wait.
     a = studio
     old, notes, _ = offered_after_a_failed_old_write(a)
     offered = old.evaluate("(" + IDB_GET + ")('draft-song-was')")
@@ -708,6 +708,47 @@ def test_a_song_change_during_recovery_is_saved_after_it(studio, undo):
     show_part(a, "song")
     expect(a.locator("#notecount")).to_have_text(notes if undo else "0 notes")
     expect(a.locator("#chatnotes")).to_have_value("Only in the demo" if undo else "")
+
+
+def test_undo_during_recovery_keeps_typed_notes_under_the_recovered_song(studio):
+    # #214 review round 32: notes typed while Bring it back waits, then Redo to another song and Undo back. keepRestored
+    # must wait for the recovery and take the song id when its own transaction opens: taken before, it writes this tab's
+    # conversation under the offered song id, a row nothing reads. (New song is made and undone before the recovery:
+    # with notes typed, New song would save a version, which the held transaction would hold too.)
+    a = studio
+    old, notes, _ = offered_after_a_failed_old_write(a)
+    offered = old.evaluate("(" + IDB_GET + ")('draft-song-was')")
+    a.click("#newsong")
+    expect(a.locator("#status")).to_contain_text("New song")
+    a.click("#undo")
+    expect(a.locator("#notecount")).to_have_text(notes)
+    expect(a.locator("#chatwas")).to_be_visible()
+    assert a.evaluate(OLD_OPEN) == "open"
+    a.evaluate(HOLD_RECOVERY)
+    a.click("#chatwasgo")
+    a.fill("#chatnotes", "Typed while it waits")
+    a.press("#chatnotes", "Tab")
+    a.click("#redo")
+    expect(a.locator("#notecount")).to_have_text("0 notes")
+    a.click("#undo")
+    expect(a.locator("#notecount")).to_have_text(notes)
+    a.evaluate("window.releaseRecovery = true")
+    expect(a.locator("#chatwas")).to_be_hidden()
+    expect(a.locator("#chatnotes")).to_have_value("Typed while it waits\nOnly in the demo")
+    for _ in range(100):
+        if a.evaluate("(" + IDB_GET + ")('draft-song')") == offered["was"]:
+            break
+        a.wait_for_timeout(100)
+    a.wait_for_timeout(500)
+    assert a.evaluate("(" + IDB_GET + ")('draft-song')") == offered["was"]
+    assert a.evaluate("(" + IDB_GET + ")('conversation:' + " + json.dumps(offered["song"]) + ")") is None
+    kept = a.evaluate("(" + IDB_GET + ")('conversation:' + " + json.dumps(offered["was"]) + ")")
+    assert kept["notes"] == ["Typed while it waits", "Only in the demo"]
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text(notes)
+    expect(a.locator("#chatnotes")).to_have_value("Typed while it waits\nOnly in the demo")
 
 
 @pytest.mark.parametrize("end", [6, 12])
