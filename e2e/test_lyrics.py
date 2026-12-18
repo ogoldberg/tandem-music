@@ -167,6 +167,35 @@ def test_the_stress_count_follows_the_melody_shown_with_a_drawn_line(studio):
     assert stress_said(page) == 0
 
 
+def test_the_stress_count_follows_a_note_being_dragged(studio):
+    # CRAFT.3: while a note's end is dragged the roll marks the stress on the notes as they are dragged, so the
+    # count under the words box reads the same notes before the drag ends, and after it.
+    page = studio
+    page.click("#demo")
+    type_words(page, "a-way")
+    mark = page.locator("#melodyroll .note .lyric.misstress")
+    expect(mark).to_have_count(1)
+    assert stress_said(page) == 1
+
+    roll = page.locator("#melodyroll")
+    roll.scroll_into_view_if_needed()
+    c = page.locator('#melodyroll .note[data-i="0"]').bounding_box()
+    c2 = page.locator('#melodyroll .note[data-i="1"]').bounding_box()
+    per_second = (c2["x"] - c["x"]) / 0.45
+    page.click('#melodyroll .note[data-i="0"]')
+    end = roll.locator(".handle[data-edge=end]").bounding_box()
+    hx, hy = end["x"] + end["width"] / 2, end["y"] + end["height"] / 2
+    page.mouse.move(hx, hy)
+    page.mouse.down()
+    # The first note's end from 0.36 s to 0.15 s, held there: "a" is short, so "way" is no longer against it.
+    page.mouse.move(hx - 0.21 * per_second, hy, steps=10)
+    expect(mark).to_have_count(0)
+    assert stress_said(page) == 0
+    page.mouse.up()
+    expect(mark).to_have_count(0)
+    assert stress_said(page) == 0
+
+
 def test_a_version_restores_its_words_and_one_without_words_clears_them(studio):
     page = studio
     page.click("#demo")
