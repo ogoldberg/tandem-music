@@ -862,7 +862,7 @@ The operator asked how Tandem could use what makes songs succeed to help people 
   - **Depends:** SONG.1, ARR.1d
   - From the melody alone (pitch intervals and rhythm, so a transposed or re-worded return still counts), find the phrase that repeats most (`phrases.js`), mark each time it comes back on the Timeline, and say what changes between returns (a higher last note, a different rhythm, a beat dropped) and what makes it stand out from the notes around it (a leap, a held note, a note outside the chord, by `tension.js`). With sections marked, say how many times it is heard in each. A song with no repeat says so.
   - **Acceptance:** Node tests on fixture melodies: a hook found through transposition and changed words, its returns counted, its variations named, and none found in a through-composed line; an e2e test that the marks appear, play their stretch and go when the melody is edited.
-- [ ] **CRAFT.2** Where the song lifts <!-- depends-on: SONG.1, CRAFT.1 -->
+- [x] **CRAFT.2** Where the song lifts — Song shape and the Timeline compare pitch, notes and hits per beat, and parts heard in each marked section. <!-- depends-on: SONG.1, CRAFT.1 -->
   - **Depends:** SONG.1, CRAFT.1
   - For each section, the melody's range and average height, how busy the notes and drums are, and the parts playing; the change between neighbouring sections said in words ("the chorus sits a fourth higher and the drums come in"), and where nothing lifts, said too. Feeds Song shape's blocks.
   - **Acceptance:** Node tests of the per-section reading on fixtures; an e2e test that it shows in the Song shape view.

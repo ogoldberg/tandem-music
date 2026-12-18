@@ -1,0 +1,35 @@
+"""CRAFT.2 compares the same sections in Song shape and the Timeline."""
+import json
+
+from playwright.sync_api import expect
+
+from test_guided import guided_page, open_view
+
+
+def test_lift_follows_remove_and_undo(browser, server_url, tmp_path):
+    path = tmp_path / "lift.json"
+    path.write_text(json.dumps({
+        "format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano",
+        "melody_locked": True, "notes": [{"m": 60, "t": 0, "d": 1}, {"m": 65, "t": 2, "d": 2}],
+        "drums": [{"k": "kick", "t": 2}],
+        "sections": [{"name": "Verse", "from": 0, "to": 2}, {"name": "Chorus", "from": 2, "to": 4}],
+    }))
+    with guided_page(browser, server_url) as page:
+        page.set_input_files("#projectfile", path)
+        expect(page.locator("#notecount")).to_have_text("2 notes")
+        open_view(page, "sections")
+        info = page.locator("#slot-shape #liftinfo")
+        line = "The Chorus sits a fourth higher than the Verse and the drums come in."
+        expect(info).to_be_visible()
+        expect(info).to_contain_text(line)
+        expect(info).to_contain_text("0.25 hits a beat")
+        page.click('#sections [data-section="1"]')
+        page.click("#sectiondelete")
+        expect(info).to_contain_text("Mark at least two sections")
+        expect(info).not_to_contain_text("Chorus")
+        page.click("#gundo")
+        expect(info).to_contain_text(line)
+        page.click("#gsettings")
+        page.click("#gshowall")
+        expect(page.locator("#lanes #liftinfo")).to_be_visible()
+        expect(page.locator("#lanes #liftinfo")).to_contain_text(line)
