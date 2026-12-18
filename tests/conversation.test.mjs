@@ -770,6 +770,7 @@ test("Bring it back shows the recovered conversation without writing it again ov
     let chatNow, saved = {song: "previous", turns: [], notes: ["earlier"]}, took = false, shown = null;
     const songSerial = 1, songIds = new Map([[1, "current"]]), chats = new Map(), talkBad = new Set();
     const wasRefresh = () => {}, renderChat = () => { shown = chatNow; }, status = () => {}, rescueRefresh = () => {}, held = x => x;
+    const notesTyped = false, notesBase = [], $ = () => ({value: ""});
     const songId = () => songIds.get(1), takeBackKeys = () => ["recovery"], takeBackWrites = () => [[], saved];
     let wasOffer = {serial: 1, song: "current", was: "previous"};
     const kv = {async updateMany(keys, fn) {
@@ -781,4 +782,23 @@ test("Bring it back shows the recovered conversation without writing it again ov
     takeBack();
     return async () => { await new Promise(setImmediate); return [took, saved.notes, shown?.notes, songIds.get(1), chats.get(1)?.notes]; };`);
   assert.deepEqual(await run(cleanConversation, conversationKeys, keepWrites)(), [true, ["peer edit"], ["earlier"], "previous", ["earlier"]]);
+});
+
+test("#214 round 29: notes typed while Bring it back is on its way stay as typed, on their own baseline", async () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const source = html.match(/^function (?:takeBack|renderChat)\(.*$/gm).join("\n");
+  const run = new Function("cleanConversation", "notesText", source + "\n" + `
+    let finish, notesTyped = false, notesBase = [], chatNow = {turns: [], notes: []};
+    const songSerial = 1, projectEpoch = 0, CHAT_WELCOME = "", asking = new Set(), songIds = new Map([[1, "new"]]), chats = new Map();
+    const notes = {value: ""}, $ = id => id === "chatnotes" ? notes : {replaceChildren() {}};
+    const message = () => {}, wasRefresh = () => {}, status = () => {}, held = x => x, takeBackKeys = () => [];
+    const takeBackWrites = () => [[], {turns: [], notes: ["Earlier"]}];
+    let wasOffer = {serial: 1, song: "new", was: "old"};
+    const kv = {updateMany(keys, fn) { const [, back] = fn([]); return new Promise(resolve => { finish = () => resolve(back); }); }};
+    takeBack();
+    const base = notesBase;
+    notes.value = "Quiet bridge"; notesTyped = true;
+    finish();
+    return async () => { await new Promise(setImmediate); return [notes.value, notesTyped, notesBase === base, chatNow.notes, chats.get(1)?.notes]; };`);
+  assert.deepEqual(await run(cleanConversation, notesText)(), ["Quiet bridge", true, true, ["Earlier"], ["Earlier"]]);
 });
