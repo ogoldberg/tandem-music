@@ -612,6 +612,14 @@ def test_arrival_module_is_served_and_precached(client):
     assert "from './arrival.js'" in run(client("GET","/")).text
     assert "'./arrival.js'" in run(client("GET","/sw.js")).text
 
+def test_prosody_module_is_served_and_precached(client):
+    # CRAFT.3: the studio's module script imports prosody.js statically, so it cannot start offline without it.
+    js=run(client("GET","/prosody.js"))
+    assert js.status_code==200 and "javascript" in js.headers["content-type"]
+    assert "export function readProsody" in js.text
+    assert "from './prosody.js'" in run(client("GET","/")).text
+    assert "'./prosody.js'" in run(client("GET","/sw.js")).text
+
 def test_drawline_module_is_served_and_precached(client):
     # SILENT.2: the studio's module script imports drawline.js statically, so it cannot start offline without it.
     js=run(client("GET","/drawline.js"))

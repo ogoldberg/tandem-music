@@ -325,6 +325,10 @@ def genre_js():
 def lyrics_js():
     return FileResponse(Path(__file__).resolve().parent / "lyrics.js", media_type="text/javascript")
 
+@app.get("/prosody.js", include_in_schema=False)
+def prosody_js():
+    return FileResponse(Path(__file__).resolve().parent / "prosody.js", media_type="text/javascript")
+
 @app.get("/tension.js", include_in_schema=False)
 def tension_js():
     return FileResponse(Path(__file__).resolve().parent / "tension.js", media_type="text/javascript")

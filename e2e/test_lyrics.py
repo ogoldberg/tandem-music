@@ -52,7 +52,9 @@ def test_words_are_typed_onto_the_melody_shown_in_the_roll_undone_and_flow_after
     page.click("#melodydelete")
     expect(page.locator("#notecount")).to_have_text("7 notes")
     assert roll_words(page) == ["Twin-", "kle", "twin-", "kle", "lit-", "tle", ""]
-    expect(page.locator("#lyricsinfo")).to_have_text("6 syllables on the notes; 1 more has no note yet.")
+    # CRAFT.3: a note later, "Twin", "twin" and "lit" each fall on a weaker beat than the syllable after them.
+    expect(page.locator("#lyricsinfo")).to_have_text(
+        "6 syllables on the notes; 1 more has no note yet. 3 syllables may be sung against their stress.")
     page.click("#undo")
     expect(page.locator("#notecount")).to_have_text("8 notes")
     assert roll_words(page)[-1] == "star"
@@ -65,6 +67,42 @@ def test_words_are_typed_onto_the_melody_shown_in_the_roll_undone_and_flow_after
     page.wait_for_function("document.getElementById('notecount').textContent === '8 notes'")
     expect(page.locator("#lyrics")).to_have_value(WORDS)
     assert roll_words(page) == ["Twin-", "kle", "twin-", "kle", "lit-", "tle", "", "star"]
+
+
+def test_a_syllable_sung_against_its_stress_is_marked_and_goes_when_the_words_or_notes_change(studio):
+    # CRAFT.3: at 100 bpm the example's notes are 0.45 s apart, three sixteenths: the first on the downbeat, the
+    # second on a sixteenth, the third on an off-beat eighth, the fourth on a sixteenth, all as long.
+    page = studio
+    page.click("#demo")
+    mark = page.locator("#melodyroll .note .lyric.misstress")
+    expect(mark).to_have_count(0)
+
+    # "a-way": the unstressed "a" takes the downbeat and the stressed "way" a sixteenth.
+    type_words(page, "a-way")
+    expect(mark).to_have_count(1)
+    expect(mark).to_have_text("way")
+    note = page.locator('#melodyroll .note[data-i="1"]')
+    expect(note).to_have_attribute("data-stress", "stress-weak-beat")
+    expect(note).to_have_attribute("title", 'MIDI 64 at 0.45s, sung way, "away" is stressed on "way", but "a" falls on a stronger beat.')
+    expect(page.locator("#lyricsinfo")).to_have_text(
+        "2 syllables on the notes; 6 notes have no word. 1 syllable may be sung against its stress.")
+
+    # One more word first: "way" now falls on the off-beat eighth, later than "a" on the sixteenth, so it goes.
+    type_words(page, "go a-way")
+    expect(mark).to_have_count(0)
+    expect(page.locator("#melodyroll .note[data-stress]")).to_have_count(0)
+    expect(page.locator("#lyricsinfo")).to_have_text("3 syllables on the notes; 5 notes have no word.")
+
+    # Delete the first note: the words flow onto the next notes and "way" is on a sixteenth again.
+    page.click('#melodyroll .note[data-i="0"]')
+    page.click("#melodydelete")
+    expect(page.locator("#notecount")).to_have_text("7 notes")
+    expect(mark).to_have_count(1)
+    expect(mark).to_have_text("way")
+    expect(page.locator('#melodyroll .note[data-i="2"]')).to_have_attribute("data-stress", "stress-weak-beat")
+    page.click("#undo")
+    expect(page.locator("#notecount")).to_have_text("8 notes")
+    expect(mark).to_have_count(0)
 
 
 def test_a_version_restores_its_words_and_one_without_words_clears_them(studio):
