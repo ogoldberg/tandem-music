@@ -334,7 +334,7 @@ export const MOVES = Object.freeze([
   ["#midioutbox", "slot-sound-more"],
   // Takes, Practise, Ask Tandem, Settings and Share.
   // Song shape (GROW.4): the row of blocks and the chosen block's actions in view; the Timeline is its More.
-  ["#sections", "slot-shape"], ["#sectionedit", "slot-shape-edit"], ["#songends", "slot-shape-ends"], ["#makesongbox", "slot-shape-make"],
+  ["#sections", "slot-shape"], ["#liftinfo", "slot-shape"], ["#sectionedit", "slot-shape-edit"], ["#songends", "slot-shape-ends"], ["#makesongbox", "slot-shape-make"],
   ["#takes", "slot-takes"], ["#layerlanes", "slot-layers"], ["#practicegroup", "slot-practise"], ["#lockgroup", "slot-ask"],
   ["#yourai", "slot-aiconn"], ["#connection", "slot-aiconn"], ["#versionlist", "slot-versions"],
 ].map(Object.freeze));
