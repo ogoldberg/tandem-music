@@ -122,6 +122,8 @@ test("a token with no letters or digits is never marked and is not compared with
   assert.deepEqual(read([N(0, 0.5), N(0.75, 0.125)], "the \u2014").marks, []);
   // "a" held on the downbeat before a short dash is not marked: the dash is not a stressed word.
   assert.deepEqual(read([N(0, 1), N(1, 0.25)], "a \u2014").marks, []);
+  // The dash is not a neighbour: "the" held on the downbeat is still compared with "sun" after it.
+  assert.deepEqual(kinds(read([N(0, 1), N(1, 0.25), N(1.5, 0.25)], "the \u2014 sun")), [["the", "weak-held-downbeat"]]);
   // The dash keeps its note, so the words after it are laid as before.
   const r = read([N(0, 0.25), N(0.5, 0.25), N(2, 1), N(3, 0.25)], "\u2014 ... the sun");
   assert.deepEqual(kinds(r), [["the", "weak-held-downbeat"]]);
