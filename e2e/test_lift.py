@@ -1,9 +1,11 @@
 """CRAFT.2 compares the same sections in Song shape and the Timeline."""
 import json
+import zipfile
 
 from playwright.sync_api import expect
 
 from test_guided import guided_page, open_view
+from test_studio import tone_wav
 
 
 def test_lift_follows_remove_and_undo(browser, server_url, tmp_path):
@@ -33,3 +35,21 @@ def test_lift_follows_remove_and_undo(browser, server_url, tmp_path):
         page.click("#gshowall")
         expect(page.locator("#lanes #liftinfo")).to_be_visible()
         expect(page.locator("#lanes #liftinfo")).to_contain_text(line)
+
+
+def test_lift_includes_the_voice_after_opening_a_tandem_file(studio, tmp_path):
+    project = {
+        "format": "tandem-project", "version": 1, "bpm": 120, "instrument": "piano",
+        "melody_locked": True, "notes": [], "drums": [],
+        "mix": {"voice": {"mute": False}},
+        "sections": [{"name": "Verse", "from": 0, "to": 2}, {"name": "Chorus", "from": 2, "to": 4}],
+    }
+    path = tmp_path / "Lift.tandem.zip"
+    with zipfile.ZipFile(path, "w") as bundle:
+        bundle.writestr("tandem.json", json.dumps({"format": "tandem-bundle", "version": 1, "name": "Lift"}))
+        bundle.writestr("project.json", json.dumps(project))
+        bundle.write(tone_wav(tmp_path / "take.wav"), "original.wav")
+
+    studio.set_input_files("#projectfile", path)
+    expect(studio.locator("#status")).to_have_text("Opened Lift with its recording.")
+    expect(studio.locator("#liftinfo")).to_contain_text("your voice")

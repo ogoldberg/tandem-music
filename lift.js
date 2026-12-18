@@ -28,9 +28,11 @@ function compare(a, b, labels) {
   const changes = [];
   let lifts = shift > 0 || b.parts.length > a.parts.length;
   for (const [part, rate] of [["melody", "notesPerBeat"], ["drums", "hitsPerBeat"]]) {
-    // Ignore floating-point noise from subtracting section times.
+    // Rounding both endpoints can move each section's length by up to 1 ms, and a rate
+    // over a length L then by up to rate * 0.001 / L.
+    const tolerance = 0.001 * (a[rate] / (a.to - a.from) + b[rate] / (b.to - b.from));
     const delta = b[rate] - a[rate];
-    if (Math.abs(delta) < 1e-6) continue;
+    if (Math.abs(delta) <= tolerance) continue;
     if (delta > 0) lifts = true;
     if (a.parts.includes(part) && b.parts.includes(part)) {
       changes.push(`the ${part} get${part === "melody" ? "s" : ""} ${delta > 0 ? "busier" : "less busy"}`);

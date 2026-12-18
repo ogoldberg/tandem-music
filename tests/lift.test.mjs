@@ -32,6 +32,24 @@ test("equal and falling sections say nothing lifts", () => {
   assert.match(readLift({ ...song, notes: [note(0, 72), note(2)], drums: [] }).text, /an octave lower.*Nothing lifts/);
 });
 
+test("millisecond rounding does not make equal bars busier", () => {
+  const bpm = 110;
+  const roundMs = seconds => Math.round(seconds * 1000) / 1000;
+  const bar = 240 / bpm;
+  const sections = ["Verse", "Chorus", "Bridge"].map((name, i) => ({
+    name, from: roundMs(i * bar), to: roundMs((i + 1) * bar),
+  }));
+  const notes = Array.from({ length: 12 }, (_, i) => note(roundMs(i * 60 / bpm), 60, 0.3));
+  const project = { bpm, sections, notes, drums: [] };
+  const same = readLift(project);
+  assert.doesNotMatch(same.text, /busier|less busy/);
+  assert.deepEqual(same.changes.map(change => change.lifts), [false, false]);
+
+  const extra = readLift({ ...project, notes: [...notes, note(sections[2].from + 0.2, 60, 0.1)] });
+  assert.match(extra.changes[1].text, /melody gets busier/);
+  assert.equal(extra.changes[1].lifts, true);
+});
+
 test("ask for two marked sections first", () => {
   for (const list of [undefined, [], sections.slice(0, 1)]) assert.match(readLift({ sections: list }).text, /Mark at least two sections/);
 });
