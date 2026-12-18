@@ -3,8 +3,11 @@ edit the notes and see the words flow again, keep them across a reload and write
 
 The example project is at 100 bpm: 8 melody notes 0.45 s apart (60 64 67 69 67 64 62 60).
 """
+import json
+
 from playwright.sync_api import expect
 
+from conftest import show_part
 from test_guided import guided_page, open_view
 from test_studio import download, wait_until
 
@@ -106,6 +109,62 @@ def test_a_syllable_sung_against_its_stress_is_marked_and_goes_when_the_words_or
     page.click("#undo")
     expect(page.locator("#notecount")).to_have_text("8 notes")
     expect(mark).to_have_count(0)
+
+
+def stress_said(page):
+    """How many syllables #lyricsinfo says may be sung against their stress (0 when it says none)."""
+    import re
+    found = re.search(r"(\d+) syllables? may be sung against", page.locator("#lyricsinfo").text_content())
+    return int(found.group(1)) if found else 0
+
+
+def test_the_stress_count_follows_the_melody_shown_with_a_drawn_line(studio):
+    # CRAFT.3: while Draw line previews notes, the roll marks the stress on the preview, so the count under the
+    # words box reads the same melody: during the preview, after Cancel and after Keep.
+    page = studio
+    page.click("#demo")
+    show_part(page, "harmony")
+    page.select_option("#harmonykey", "0:major")
+    show_part(page, "melody")
+    type_words(page, "a-way")
+    mark = page.locator("#melodyroll .note .lyric.misstress")
+    expect(mark).to_have_count(1)
+    assert stress_said(page) == 1
+
+    page.click("#melodyline")
+    roll = page.locator("#melodyroll")
+    roll.scroll_into_view_if_needed()
+    c = page.locator('#melodyroll .note[data-i="0"]').bounding_box()
+    c2 = page.locator('#melodyroll .note[data-i="1"]').bounding_box()
+    per_second = (c2["x"] - c["x"]) / 0.45
+    y = c["y"] + c["height"] / 2
+    # One C held from 0.3 s to 1.5 s, in place of the notes at 0.45, 0.9 and 1.35 s: "way" is on it, held long.
+    page.mouse.move(c["x"] + 0.3 * per_second, y)
+    page.mouse.down()
+    page.mouse.move(c["x"] + 1.5 * per_second, y, steps=40)
+    page.mouse.up()
+    expect(page.locator("#linebar")).to_be_visible()
+    drawn = json.loads(page.locator("#lineinfo").get_attribute("data-notes"))
+    assert drawn == [{"m": 60, "t": 0.3, "d": 1.2}]
+    expect(mark).to_have_count(0)
+    assert stress_said(page) == 0
+    expect(page.locator("#lyricsinfo")).to_have_text("2 syllables on the notes; 4 notes have no word.")
+
+    # Cancel: the melody as it was, and its count.
+    page.click("#linecancel")
+    expect(mark).to_have_count(1)
+    assert stress_said(page) == 1
+
+    # The same line kept: the melody is the preview's, and so is the count.
+    page.mouse.move(c["x"] + 0.3 * per_second, y)
+    page.mouse.down()
+    page.mouse.move(c["x"] + 1.5 * per_second, y, steps=40)
+    page.mouse.up()
+    expect(page.locator("#linebar")).to_be_visible()
+    page.click("#linekeep")
+    expect(page.locator("#notecount")).to_have_text("6 notes")
+    expect(mark).to_have_count(0)
+    assert stress_said(page) == 0
 
 
 def test_a_version_restores_its_words_and_one_without_words_clears_them(studio):
