@@ -679,6 +679,37 @@ def test_an_edit_during_recovery_is_saved_with_the_recovered_song(studio, edit):
         expect(a.locator("#bpm")).to_have_value("120")
 
 
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_song_change_during_recovery_is_saved_after_it(studio, undo):
+    # #214 review round 31: New song (keepChat) and Undo back to the song being recovered (keepRestored) while Bring it
+    # back runs wait for it and take the song id when their own write starts, so the draft ends on the song shown.
+    a = studio
+    old, notes, _ = offered_after_a_failed_old_write(a)
+    offered = old.evaluate("(" + IDB_GET + ")('draft-song-was')")
+    assert a.evaluate(OLD_OPEN) == "open"
+    a.evaluate(HOLD_RECOVERY)
+    a.click("#chatwasgo")
+    a.click("#newsong")
+    expect(a.locator("#status")).to_contain_text("New song")
+    if undo:
+        a.click("#undo")
+    a.evaluate("window.releaseRecovery = true")
+    if undo:
+        expect(a.locator("#status")).to_contain_text("The conversation from before is back.")
+        expect(a.locator("#chatnotes")).to_have_value("Only in the demo")
+    for _ in range(100):
+        song = a.evaluate("(" + IDB_GET + ")('draft-song')")
+        if (song == offered["was"]) == undo:
+            break
+        a.wait_for_timeout(100)
+    assert (song == offered["was"]) == undo
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    expect(a.locator("#notecount")).to_have_text(notes if undo else "0 notes")
+    expect(a.locator("#chatnotes")).to_have_value("Only in the demo" if undo else "")
+
+
 @pytest.mark.parametrize("end", [6, 12])
 def test_recovery_keeps_the_notes_selection_while_typing(studio, end):
     a = studio

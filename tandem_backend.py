@@ -340,6 +340,10 @@ def heard_js():
 def hook_js():
     return FileResponse(Path(__file__).resolve().parent / "hook.js", media_type="text/javascript")
 
+@app.get("/lift.js", include_in_schema=False)
+def lift_js():
+    return FileResponse(Path(__file__).resolve().parent / "lift.js", media_type="text/javascript")
+
 @app.get("/drawline.js", include_in_schema=False)
 def drawline_js():
     return FileResponse(Path(__file__).resolve().parent / "drawline.js", media_type="text/javascript")
