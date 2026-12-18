@@ -2,6 +2,7 @@
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import * as conversation from "../conversation.js";
 import {
   NOTES_MAX, NOTE_CHARS, TURN_CHARS, TURNS_KEPT, TURNS_SENT, CONVERSATION_FILE, MAX_CONVERSATION_BYTES,
   cleanNote, cleanNotes, cleanTurns, cleanConversation, emptyConversation, hasConversation, addExchange, chatFields,
@@ -487,7 +488,7 @@ function studioTalk(stored) {
   const make = new Function("env", "withReply", "replyWrites", "notesWrites", "mergeNotes", "mergeNoteLines", "withPending",
     "latestFor", "NOTES_MAX", "conversationKeys", "notesText", "restoreWrites", "cleanConversation", `
     let {chatNow, songSerial, notesTyped, notesBase, chats, talkEdits, kv} = env;
-    const songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {}, wasRefresh = () => {};
+    const recoveringChat = null, songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {}, wasRefresh = () => {};
     const $ = () => ({ value: "" });
     ${body}
     return { keepReply, keepNotes, keepRestored, storedChat, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
@@ -495,6 +496,91 @@ function studioTalk(stored) {
   return Object.assign(env, make(env, withReply, replyWrites, notesWrites, mergeNotes, mergeNoteLines, withPending, latestFor,
     NOTES_MAX, conversationKeys, notesText, restoreWrites, cleanConversation));
 }
+
+function studioRecovery() {
+  const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const functions = page.match(/^function (?:takeBack|keepNotes|talkWrite|songId|saveDraft|renderChat)\(.*$/gm).join("\n");
+  const store = memoryKV(Object.fromEntries([
+    ...draftWrites(null, null, "new", { bpm: 100 }, emptyConversation()),
+    [DRAFT_WAS_KEY, { song: "new", was: "old" }],
+    [conversationKey("old"), storedConversation({ notes: ["prior"] }, "old")],
+  ]));
+  let release;
+  let jobs = new Promise(resolve => { release = resolve; });
+  const kv = {
+    updateMany(keys, fn) {
+      const write = jobs.then(() => store.updateMany(keys, fn));
+      jobs = write.catch(() => {});
+      return write;
+    },
+  };
+  const studio = new Function("kv", ...Object.keys(conversation), `
+    const songSerial=1, songIds=new Map([[1,"new"]]), chats=new Map(), talkEdits=createPendingEdits();
+    let chatNow=emptyConversation(), wasOffer={serial:1,song:"new",was:"old"}, recoveringChat=null;
+    const state={bpm:100}, draftQuiet=false, talkBad=new Set();
+    let draftJson=JSON.stringify(state), draftSeq=0, draftSettled=0;
+    let afterRecovery;
+    const status=text=>{if(text==="The conversation from before is back."&&afterRecovery)queueMicrotask(()=>queueMicrotask(afterRecovery))};
+    const held=p=>p, wasRefresh=status, rescueRefresh=status, draftUnkept=status;
+    const asking=new Set(), projectEpoch=1, message=status, CHAT_WELCOME="";
+    const box={
+      text:"", selectionStart:0, selectionEnd:0,
+      get value(){return this.text},
+      set value(text){this.text=text; this.selectionStart=this.selectionEnd=text.length}
+    };
+    const document={activeElement:null};
+    const $=id=>id==="chatnotes"?box:{replaceChildren:status};
+    let notesTyped=false, notesBase=[];
+    ${functions}
+    return {
+      takeBack, keepNotes, box,
+      changeTempo(bpm){state.bpm=bpm;saveDraft()},
+      whenRecoveryFinishes(fn){afterRecovery=fn},
+      typeNotes(text,start,end){box.value=text;box.selectionStart=start;box.selectionEnd=end;notesTyped=true;document.activeElement=box}
+    };
+  `)(kv, ...Object.values(conversation));
+  return {
+    ...studio, store,
+    async finish() { release(); await new Promise(setImmediate); await jobs; },
+  };
+}
+
+test("a note committed during recovery is merged into the recovered song", async () => {
+  const t = studioRecovery();
+  t.takeBack();
+  t.keepNotes(["edit"], []);
+  await t.finish();
+  assert.equal(await t.store.get(DRAFT_SONG_KEY), "old");
+  assert.deepEqual((await t.store.get(conversationKey("old"))).notes, ["edit", "prior"]);
+  assert.equal(t.box.value, "edit\nprior");
+});
+
+test("a draft saved during recovery keeps the recovered song id", async () => {
+  const t = studioRecovery();
+  t.takeBack();
+  t.changeTempo(120);
+  await t.finish();
+  assert.deepEqual(await t.store.get(DRAFT_KEY), { bpm: 120 });
+  assert.equal(await t.store.get(DRAFT_SONG_KEY), "old");
+});
+
+test("a draft saved as recovery finishes follows the draft already queued", async () => {
+  const t = studioRecovery();
+  t.takeBack();
+  t.changeTempo(120);
+  t.whenRecoveryFinishes(() => t.changeTempo(130));
+  await t.finish();
+  assert.deepEqual(await t.store.get(DRAFT_KEY), { bpm: 130 });
+});
+
+test("a recovery refresh preserves the selection in the active notes box", async () => {
+  const t = studioRecovery();
+  t.takeBack();
+  t.typeNotes("Quiet bridge.", 6, 12);
+  await t.finish();
+  assert.equal(t.box.value, "Quiet bridge.");
+  assert.deepEqual([t.box.selectionStart, t.box.selectionEnd], [6, 12]);
+});
 
 test("an old song's notes save does not say anything once another song is open", async () => {
   const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
@@ -766,9 +852,10 @@ test("#214 round 27: a second failed draft write from an older Tandem keeps the 
 test("Bring it back shows the recovered conversation without writing it again over a note another tab kept", async () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const source = html.match(/^function (?:keepChat|setChat|takeBack)\(.*$/gm).join("\n");
-  const run = new Function("cleanConversation", "conversationKeys", "keepWrites", source + "\n" + `
-    let chatNow, saved = {song: "previous", turns: [], notes: ["earlier"]}, took = false, shown = null;
+  const run = new Function("cleanConversation", "conversationKeys", "keepWrites", "createPendingEdits", "withPending", source + "\n" + `
+    let chatNow, saved = {song: "previous", turns: [], notes: ["earlier"]}, took = false, shown = null, recoveringChat = null;
     const songSerial = 1, songIds = new Map([[1, "current"]]), chats = new Map(), talkBad = new Set();
+    const talkEdits = createPendingEdits();
     const wasRefresh = () => {}, renderChat = () => { shown = chatNow; }, status = () => {}, rescueRefresh = () => {}, held = x => x;
     const notesTyped = false, notesBase = [], $ = () => ({value: ""});
     const songId = () => songIds.get(1), takeBackKeys = () => ["recovery"], takeBackWrites = () => [[], saved];
@@ -781,15 +868,16 @@ test("Bring it back shows the recovered conversation without writing it again ov
     }};
     takeBack();
     return async () => { await new Promise(setImmediate); return [took, saved.notes, shown?.notes, songIds.get(1), chats.get(1)?.notes]; };`);
-  assert.deepEqual(await run(cleanConversation, conversationKeys, keepWrites)(), [true, ["peer edit"], ["earlier"], "previous", ["earlier"]]);
+  assert.deepEqual(await run(cleanConversation, conversationKeys, keepWrites, createPendingEdits, withPending)(), [true, ["peer edit"], ["earlier"], "previous", ["earlier"]]);
 });
 
 test("#214 round 29: notes typed while Bring it back is on its way stay as typed, on their own baseline", async () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const source = html.match(/^function (?:takeBack|renderChat)\(.*$/gm).join("\n");
-  const run = new Function("cleanConversation", "notesText", source + "\n" + `
-    let finish, notesTyped = false, notesBase = [], chatNow = {turns: [], notes: []};
+  const run = new Function("cleanConversation", "notesText", "createPendingEdits", "withPending", source + "\n" + `
+    let finish, notesTyped = false, notesBase = [], chatNow = {turns: [], notes: []}, recoveringChat = null;
     const songSerial = 1, projectEpoch = 0, CHAT_WELCOME = "", asking = new Set(), songIds = new Map([[1, "new"]]), chats = new Map();
+    const talkEdits = createPendingEdits();
     const notes = {value: ""}, $ = id => id === "chatnotes" ? notes : {replaceChildren() {}};
     const message = () => {}, wasRefresh = () => {}, status = () => {}, held = x => x, takeBackKeys = () => [];
     const takeBackWrites = () => [[], {turns: [], notes: ["Earlier"]}];
@@ -800,5 +888,5 @@ test("#214 round 29: notes typed while Bring it back is on its way stay as typed
     notes.value = "Quiet bridge"; notesTyped = true;
     finish();
     return async () => { await new Promise(setImmediate); return [notes.value, notesTyped, notesBase === base, chatNow.notes, chats.get(1)?.notes]; };`);
-  assert.deepEqual(await run(cleanConversation, notesText)(), ["Quiet bridge", true, true, ["Earlier"], ["Earlier"]]);
+  assert.deepEqual(await run(cleanConversation, notesText, createPendingEdits, withPending)(), ["Quiet bridge", true, true, ["Earlier"], ["Earlier"]]);
 });

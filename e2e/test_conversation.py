@@ -639,6 +639,68 @@ def test_a_draft_an_older_tandem_saves_after_the_offer_never_takes_the_conversat
     expect(a.locator("#chatnotes")).to_have_value("")
 
 
+# Keep a real read-write transaction ahead of recovery on the same object store, so its reads cannot start
+# until the edit has been made. Each request queues the next one before the transaction can complete.
+HOLD_RECOVERY = """() => {
+  const tx = window.oldDb.transaction('kv', 'readwrite');
+  const store = tx.objectStore('kv');
+  const hold = () => { if (!window.releaseRecovery) store.get('draft').onsuccess = hold; };
+  hold();
+}"""
+
+
+@pytest.mark.parametrize("edit", ["notes", "tempo"])
+def test_an_edit_during_recovery_is_saved_with_the_recovered_song(studio, edit):
+    a = studio
+    old, _, _ = offered_after_a_failed_old_write(a)
+    offered = old.evaluate("(" + IDB_GET + ")('draft-song-was')")
+    assert a.evaluate(OLD_OPEN) == "open"
+    a.evaluate(HOLD_RECOVERY)
+    a.click("#chatwasgo")
+    if edit == "notes":
+        a.fill("#chatnotes", "New bridge note")
+        a.press("#chatnotes", "Tab")
+    else:
+        a.fill("#bpm", "120")
+        a.press("#bpm", "Tab")
+    a.evaluate("window.releaseRecovery = true")
+    expect(a.locator("#chatwas")).to_be_hidden()
+    if edit == "notes":
+        expect(a.locator("#status")).to_contain_text("Kept what Tandem remembers")
+    else:
+        expect(a.locator("#status")).to_contain_text("The conversation from before is back.")
+    assert a.evaluate("(" + IDB_GET + ")('draft-song')") == offered["was"]
+    a.reload()
+    a.wait_for_function(STARTED)
+    show_part(a, "song")
+    notes = "Only in the demo"
+    expect(a.locator("#chatnotes")).to_have_value(f"New bridge note\n{notes}" if edit == "notes" else notes)
+    if edit == "tempo":
+        expect(a.locator("#bpm")).to_have_value("120")
+
+
+@pytest.mark.parametrize("end", [6, 12])
+def test_recovery_keeps_the_notes_selection_while_typing(studio, end):
+    a = studio
+    offered_after_a_failed_old_write(a)
+    assert a.evaluate(OLD_OPEN) == "open"
+    a.evaluate(HOLD_RECOVERY)
+    a.click("#chatwasgo")
+    box = a.locator("#chatnotes")
+    box.focus()
+    box.press_sequentially("Quiet bridge.")
+    box.evaluate("(box, end) => box.setSelectionRange(6, end)", end)
+    a.evaluate("window.releaseRecovery = true")
+    expect(a.locator("#status")).to_contain_text("The conversation from before is back.")
+    expect(box).to_be_focused()
+    expect(box).to_have_value("Quiet bridge.")
+    assert box.evaluate("box => [box.selectionStart, box.selectionEnd]") == [6, end]
+    if end != 6:
+        box.press("ArrowLeft")
+    box.press_sequentially("wide ")
+    expect(box).to_have_value("Quiet wide bridge.")
+
+
 @pytest.mark.parametrize("same_tempo", [False, True])
 def test_a_reply_with_no_changes_leaves_another_tabs_draft_alone(studio, same_tempo):
     # #214 review round 5: tab A is on the example; tab B starts a new song and keeps a note. A reply in A that changes
