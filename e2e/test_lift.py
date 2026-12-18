@@ -53,3 +53,9 @@ def test_lift_includes_the_voice_after_opening_a_tandem_file(studio, tmp_path):
     studio.set_input_files("#projectfile", path)
     expect(studio.locator("#status")).to_have_text("Opened Lift with its recording.")
     expect(studio.locator("#liftinfo")).to_contain_text("your voice")
+
+
+def test_lift_is_hidden_until_the_song_has_a_section(studio):
+    """Like the sections band, the lift takes no room on a song with no sections."""
+    expect(studio.locator("#sections")).to_be_hidden()
+    expect(studio.locator("#liftinfo")).to_be_hidden()

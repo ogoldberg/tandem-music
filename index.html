@@ -968,6 +968,7 @@ function blocks(){if(state.sections.length)return state.sections;const b=idea();
 function shapeBase(){if(state.sections.length)return {base:state,first:null};const b=idea();if(!b)return {base:state,first:null};const first=withIdea(state,b);return {base:{...state,...first},first}}
 function renderLift(){
  const reading=readLift(state,{lengths:recordingLengths(),present:presentParts()});
+ $('liftinfo').hidden=!(state.sections||[]).length;
  $('liftchanges').textContent=reading.text;
  $('liftparts').replaceChildren(...reading.sections.map(section=>{
   const line=document.createElement('small');line.textContent=section.text;return line
