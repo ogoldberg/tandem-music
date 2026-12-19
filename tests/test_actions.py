@@ -454,6 +454,21 @@ def test_lyrics_cut_off_by_a_long_melody_are_kept_without_craft_readings():
     assert "Lyrics:" not in short and '"lyrics": "go a-way"' in short
 
 
+def test_lift_advice_keeps_the_sections_bars_when_a_long_melody_fills_the_project_slice():
+    # 650 notes at 120 bpm, the Chorus from 100 s: the lift lines name sections, and the project slice ends before them.
+    notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.25} for i in range(650)]
+    sections = [{"name": "Verse", "from": 0, "to": 100}, {"name": "Chorus", "from": 100, "to": 160}]
+    lift = {"origin": 0, "lift": {"sections": ["Verse · C4 to B4", "Chorus · C5 to B5"], "changes": ["The Chorus sits an octave higher than the Verse."]}}
+    request = server.ChatRequest(message="Does my chorus lift?", project={"bpm": 120, "notes": notes, "sections": sections}, craft=lift)
+    head, shown = server.chat_messages(request)[-1]["content"].split("Current project: ")
+    assert '"sections"' not in shown
+    assert "Sections: Verse bars 1-50 (0.00 to 100.00 s); Chorus bars 51-80 (100.00 to 160.00 s).\nLift, section by section: " in head
+    # Without lift lines no sections line is added.
+    plain = server.craft_lines(server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 6, "gaps": []}}), 120,
+                               server.ChatProject.model_validate({"bpm": 120, "notes": [], "sections": sections}).sections)
+    assert "Sections:" not in plain
+
+
 def test_a_hook_at_zero_and_no_hook_are_said_so():
     text = server.craft_lines(server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 0, "gaps": []}}), 100)
     assert "Hook: none yet (no melody phrase comes back).\n" in text

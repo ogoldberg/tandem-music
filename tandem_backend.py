@@ -1143,8 +1143,9 @@ def _bars(a: float, b: float, origin: float, bpm: float):
     name=lambda n:"the pickup" if n==0 else str(n)
     if first==last: return "the pickup" if first==0 else f"bar {first}"
     return f"bars {name(first)}-{last}" if first else f"the pickup to bar {last}"
-def craft_lines(craft: CraftReading, bpm: float):
-    """CRAFT.5: the craft readings in words for the prompt, every time with its bars."""
+def craft_lines(craft: CraftReading, bpm: float, sections=()):
+    """CRAFT.5: the craft readings in words for the prompt, every time with its bars. The lift lines name sections, so
+    the sections' bars go with them: a long project's slice can end before its section list."""
     bar=240/bpm; o=craft.origin
     out=[f"Craft readings by the studio (what Tandem shows the person; nothing is scored). Bars count in 4/4 from bar 1 at {o:.2f} s, {bar:.2f} s a bar."]
     if craft.hook:
@@ -1161,6 +1162,7 @@ def craft_lines(craft: CraftReading, bpm: float):
         if at is not None: out.append("The hook is heard from the start." if at<0.05 else f"The hook is first heard at {_bars(at,at,o,bpm)}, {at:.2f} s in.")
         if craft.arrival.gaps: out.append("Melody rests longer than two bars: "+"; ".join(f"{_bars(g.from_,g.to,o,bpm)} ({g.from_:.2f} to {g.to:.2f} s, {(g.to-g.from_)/bar:.1f} bars)" for g in craft.arrival.gaps)+".")
     if craft.lift:
+        if sections: out.append("Sections: "+"; ".join(f"{x.name} {_bars(x.from_,x.to,o,bpm)} ({x.from_:.2f} to {x.to:.2f} s)" for x in sections)+".")
         out.append("Lift, section by section: "+" | ".join(craft.lift.sections))
         if craft.lift.changes: out.append("From each section to the next: "+" ".join(craft.lift.changes))
     for w in craft.words:
@@ -1198,7 +1200,7 @@ def chat_messages(req: ChatRequest):
     # AI.7: the studio's reading of the song, only when the page sent it; without it the prompt is as before.
     summary=song_lines(req.song,req.project) if req.song else ""
     # CRAFT.5: the craft readings, only when the studio sent them; without them the prompt is as before.
-    craft=craft_lines(req.craft,req.project.bpm) if req.craft else ""
+    craft=craft_lines(req.craft,req.project.bpm,req.project.sections or ()) if req.craft else ""
     shown=json.dumps(project)[:18000]
     # The words go on a line of their own with the craft readings (which are about them), and whenever a long melody
     # cuts the project short before them; a project shown whole without craft readings is as before.

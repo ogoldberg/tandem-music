@@ -302,9 +302,10 @@ CLAUSE_BREAK = re.compile(r"[;:\u2013\u2014]|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after
 # A clause saying where "it" (the hook just asked about) arrives: "It comes in at bars 4 and 5."
 PRONOUN_ARRIVES = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)(?:'s|\s+is)?\s+(?:first\s+|only\s+|already\s+)?"
                              r"(?:comes?|arrives?|starts?|enters?|lands?|kicks?|appears?|returns?|shows? up|heard|begins?)\b", re.IGNORECASE)
-# The hook's return is not its first arrival: "... at bar 9 and returns at bar 4" is split before "and returns", and a
-# clause about a return, or one saying where the hook is not ("does not start in bar 4"), places nothing.
-RETURN_BREAK = re.compile(r"\s(?=and\s+(?:then\s+)?(?:returns?|comes?\s+back|again|repeats?|recurs?)\b)", re.IGNORECASE)
+# "and" joins another claim unless a bar number follows it ("bars 4 and 5"): "The hook first arrives at bar 9 and the
+# chorus starts at bar 4" is two clauses, so bar 4 is the chorus's. A clause about the hook's return is not its first
+# arrival, and one saying where the hook is not ("does not start in bar 4") places nothing.
+RETURN_BREAK = re.compile(r"\s(?=and\s+(?!\d))", re.IGNORECASE)
 RETURNS = re.compile(r"\b(?:returns?|comes?\s+back|again|repeats?|recurs?)\b", re.IGNORECASE)
 NEGATED = re.compile(r"n't\b|\b(?:not|never|no\s+longer)\b", re.IGNORECASE)
 
