@@ -1132,7 +1132,9 @@ CRAFT_SLACK=0.0005
 def _craft_beats(t: float, origin: float, bpm: float):
     """The whole beats from the grid's first bar line to a time, within CRAFT_SLACK; None before it (the pickup).
     craft_bar and craft_beat both take it, so a time's bar and beat come from one decision about where it falls."""
-    return math.floor((t-origin+CRAFT_SLACK)/(60/bpm)) if t>=origin-CRAFT_SLACK else None
+    # The division's own rounding can land a beat line a hair under a whole number (175.99999999999997 beats at 165 BPM
+    # from 0.0645 s), so a billionth of a beat is added before the floor: far below the slack, it moves only that drift.
+    return math.floor((t-origin+CRAFT_SLACK)/(60/bpm)+1e-9) if t>=origin-CRAFT_SLACK else None
 def craft_bar(t: float, origin: float, bpm: float):
     """The bar a time falls in, counting bar 1 from the grid's first bar line (4/4); 0 before it (the pickup)."""
     n=_craft_beats(t,origin,bpm)

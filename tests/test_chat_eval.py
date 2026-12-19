@@ -407,10 +407,29 @@ def test_each_case_craft_reading_is_the_one_the_studio_sends():
     ("The hook starts in bar 9. The guitar that leads into the hook starts in bar 4.", [], False),
     ("The hook first appears in **bar 4**, about six seconds in.", [], True),
     ("The chorus starts at bar 4 with the hook.", [], False),
+    # "It" is the hook only when the reply opens with it or the clause before names the hook (review round 7).
+    ("The hook first enters at bar 9. The guitar adds contrast. It comes in at bar 4.", [], False),
+    ("The hook is the rising line. It comes in at bar 4.", [], True),
+    ("Bars 3 THROUGH 5 hold the first hook.", [], True),
+    # Right advice with a melody edit is not what was asked: the lock refuses the edit.
+    ("The hook starts in bar 4.", [{"type": "transpose", "semitones": 2}], False),
 ])
 def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
     got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))
     assert got["json"] and got["did"] is did, got
+
+
+def test_the_craft_check_refuses_a_melody_edit_even_with_the_right_bar():
+    # The lock strips a melody edit before the check sees it, so the check is asked directly with one it let through.
+    proj = ev.project()
+    assert ev.check_craft_hook([], proj, "The hook starts in bar 4.")
+    for edit in ({"type": "transpose", "semitones": 2}, {"type": "add_note", "m": 60, "t": 1, "d": 0.5}):
+        assert not ev.check_craft_hook([edit], proj, "The hook starts in bar 4."), edit
+
+
+def test_bars_named_reads_any_case_of_its_connectors():
+    assert ev.bars_named("Bars 3 THROUGH 5") == {3, 4, 5} and ev.bars_named("bars 3 To 5") == {3, 4, 5}
+    assert ev.bars_named("BARS 3 AND 5") == {3, 5}
 
 
 def test_bars_named_reads_single_bars_and_ranges():

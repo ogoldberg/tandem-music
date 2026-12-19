@@ -13,6 +13,9 @@ import { MOODS, MOOD_IDS, moodById, moodChanges, cleanShape, SHAPE_FIELDS, BEAT_
 import { VOICINGS, RHYTHMS } from "../genre.js";
 import { INSTRUMENTS } from "../voices.js";
 import { channel } from "../mixer.js";
+import { readArrival } from "../arrival.js";
+import { readHook } from "../hook.js";
+const round = x => Math.round(x * 1000) / 1000;
 
 const registry = JSON.parse(readFileSync(new URL("../actions.json", import.meta.url), "utf8"));
 const backend = readFileSync(new URL("../tandem_backend.py", import.meta.url), "utf8");
@@ -402,8 +405,19 @@ test("craftSummary leaves out a hook return shorter than a millisecond", () => {
   const p = { bpm: 120, drums: [], notes: [10, 12].flatMap(t => [{ m: 60, t, d: 0.0003 }, { m: 62, t: t + 0.0001, d: 0.0003 }]) };
   const craft = craftSummary(p);
   for (const r of craft?.hook?.returns ?? []) assert.ok(r.to > r.from, JSON.stringify(r));
-  if (craft?.hook) assert.equal(craft.hook.heard, craft.hook.returns.length);
-  else assert.equal(craft?.arrival?.hook_at ?? null, null);
+  // The arrival is still the studio's first hook, whether or not its return could be listed.
+  assert.equal(craft?.arrival?.hook_at ?? null, readArrival(p).hook ? round(readArrival(p).hook.at) : null);
+});
+
+test("craftSummary keeps the hook's first arrival and count when only its first return collapses", () => {
+  // Review round 7: the first return collapses to under a millisecond, the second does not.
+  const p = { bpm: 120, drums: [], notes: [10, 12].flatMap((t, i) => [{ m: 60, t, d: 0.0003 }, { m: 62, t: t + 0.0001, d: i ? 0.02 : 0.0003 }]) };
+  const craft = craftSummary(p), studio = readArrival(p).hook;
+  assert.ok(studio, "the studio reads a hook");
+  assert.equal(craft.arrival.hook_at, round(studio.at));
+  assert.equal(craft.hook.heard, readHook(p).returns.length);
+  assert.ok(craft.hook.returns.length < craft.hook.heard);
+  for (const r of craft.hook.returns) assert.ok(r.to > r.from, JSON.stringify(r));
 });
 
 test("craftSummary sends a pinned grid's origin at full precision", () => {

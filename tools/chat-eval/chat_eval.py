@@ -289,8 +289,8 @@ def bars_named(reply):
     out = set()
     reply = MARKDOWN.sub("", reply)
     for m in re.finditer(r"\bbars?\s+(\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*)", reply, re.IGNORECASE):
-        parts = re.split(r"\s*(-|\u2013|to|through|and|,|, and)\s*", m.group(1))
-        nums, links = [int(x) for x in parts[0::2]], parts[1::2]
+        parts = re.split(r"\s*(-|\u2013|to|through|and|,|, and)\s*", m.group(1), flags=re.IGNORECASE)
+        nums, links = [int(x) for x in parts[0::2]], [link.lower() for link in parts[1::2]]
         out.add(nums[0])
         for a, link, b in zip(nums, links, nums[1:]):
             out.update(range(a, b + 1) if link in ("-", "\u2013", "to", "through") and 0 < b - a < 64 else (b,))
@@ -334,26 +334,29 @@ HOOK_NOT_SUBJECT = re.compile(r"\b(?:that|which|who|into|to|toward|towards|befor
 MARKDOWN = re.compile(r"[*_`]+")
 
 
-def hook_is_subject(clause, verb_at):
-    """True when the clause says where "it" arrives, or names the hook before the arrival verb as its subject."""
+def hook_is_subject(clause, verb_at, previous=None):
+    """True when the clause says where "it" arrives and "it" is the hook (the reply opens with it, answering where the
+    hook is, or the clause before names the hook), or names the hook before the arrival verb as its subject."""
     if PRONOUN_ARRIVES.search(clause):
-        return True
+        return previous is None or bool(re.search(r"\bhooks?\b", previous, re.IGNORECASE))
     before = clause[:verb_at]
     return bool(re.search(r"\bhooks?\b", before, re.IGNORECASE)) and not HOOK_NOT_SUBJECT.search(before)
 
 
 def hook_bars(reply):
     """The bars a reply gives the hook's first arrival: the bar of the arrival claim in a clause whose subject is the
-    hook, or saying where "it" arrives. A bar named in another clause or after the claim, a claim about something else,
+    hook, or saying where "it" (the hook) arrives. A bar named in another clause or after the claim, a claim about something else,
     a clause about a return, a negated one or a suggestion, or a reply that never places the hook, gives none."""
     reply = MARKDOWN.sub("", reply)
     clauses = [r for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s) for r in RETURN_BREAK.split(c)]
-    placing = [c for c in clauses if (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c))
-               and not RETURNS.search(c) and not NEGATED.search(c) and not SUGGESTION.search(c)]
+    clauses = [c for c in clauses if c.strip()]
     out = set()
-    for c in placing:
+    for i, c in enumerate(clauses):
+        if not (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c)) \
+                or RETURNS.search(c) or NEGATED.search(c) or SUGGESTION.search(c):
+            continue
         arrival = ARRIVAL.search(c)
-        if arrival and hook_is_subject(c, arrival.start()):
+        if arrival and hook_is_subject(c, arrival.start(), clauses[i - 1] if i else None):
             out |= bars_named(arrival.group(1))
         elif (subject := SUBJECT_BARS.search(c)):
             out |= bars_named(subject.group(1))

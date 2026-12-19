@@ -433,6 +433,9 @@ def test_a_pinned_grid_at_a_fractional_time_keeps_its_bar_lines():
 def test_a_times_bar_and_beat_come_from_one_bar_line():
     # 72 bpm, the grid pinned at 0.1005 s: bar 4 starts at 10.1005 s, and a syllable held there is sent as 10.1.
     assert (server.craft_bar(10.1, 0.1005, 72), server.craft_beat(10.1, 0.1005, 72)) == (4, 1)
+    # Review round 7: the division's rounding put the downbeat of bar 45 at 165 BPM from 0.0645 s on beat 4 of bar 44.
+    assert (server.craft_bar(64.064, 0.0645, 165), server.craft_beat(64.064, 0.0645, 165)) == (45, 1)
+    assert (server.craft_bar(64.0625, 0.0645, 165), server.craft_beat(64.0625, 0.0645, 165)) == (44, 4)
     beat = 60 / 72
     notes = [{"m": 60, "t": 10.1004, "d": beat}, {"m": 62, "t": 10.1004 + beat, "d": beat / 2}]
     project = {"bpm": 72, "grid": {"origin": 0.1005}, "uses": ["grid"], "notes": notes, "lyrics": "a-way"}
