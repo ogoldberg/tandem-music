@@ -393,7 +393,7 @@ def test_the_craft_readings_are_told_with_their_bars_before_the_project():
         "From each section to the next: The Chorus sits a third higher than the Verse.\n"
         "Words: \"way\" in \"away\" at bar 1 beat 1 (0.45 s) may be sung against its stress: \"away\" is stressed on \"way\", but \"a\" falls on a stronger beat.\n"
         "Words: \"go\" in \"go\" at the pickup (0.10 s) may be sung against its stress: \"go\" is unstressed, but it is held on the downbeat.\n"
-        + server.CRAFT_NOTE)
+        + server.CRAFT_NOTE + "Lyrics: \"go a-way\"\n")
     # Without craft readings (an older page, the evaluation's earlier cases) the prompt is exactly as before.
     without = server.chat_messages(server.ChatRequest(message="Where is my hook?", project=CRAFT_PROJECT))[-1]["content"]
     assert "Craft readings" not in without and prompt.endswith(without)
@@ -404,6 +404,33 @@ def test_bars_count_from_the_grid_and_a_time_before_it_is_the_pickup():
     assert server._bars(0, 0.2, 0.25, 120) == "the pickup" and server._bars(0, 3, 0.25, 120) == "the pickup to bar 2"
     # A stretch ending on a bar line does not reach into the next bar.
     assert server._bars(0.25, 4.25, 0.25, 120) == "bars 1-2"
+
+
+def test_a_time_the_studio_rounded_to_the_millisecond_keeps_its_bar_line():
+    # 110 bpm: bar 4 starts at 6.5454... s, which the studio sends as 6.545 (craftSummary rounds to the ms).
+    assert server.craft_bar(6.545, 0, 110) == 4 and server.craft_bar(6.546, 0, 110) == 4
+    # A time a real millisecond or more before the bar line is still in the bar before it.
+    assert server.craft_bar(6.544, 0, 110) == 3 and server.craft_bar(6.5, 0, 110) == 3
+    # A stretch ending on the rounded bar line, either side of it, does not reach into bar 4.
+    assert server._bars(2.182, 6.545, 0, 110) == "bars 2-3" and server._bars(2.182, 6.546, 0, 110) == "bars 2-3"
+    reading = server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 6.545, "gaps": []},
+        "words": [{"t": 6.545, "syllable": "go", "word": "go", "kind": "stress-weak-beat", "reason": "r"},
+                  {"t": 7.091, "syllable": "on", "word": "on", "kind": "stress-weak-beat", "reason": "r"}]})
+    text = server.craft_lines(reading, 110)
+    assert "The hook is first heard at bar 4, 6.54 s in." in text
+    # The downbeat of bar 4, and beat 2 at 7.0909... s sent as 7.091.
+    assert "at bar 4 beat 1 (6.54 s)" in text and "at bar 4 beat 2 (7.09 s)" in text
+
+
+def test_craft_advice_keeps_the_lyrics_when_a_long_melody_fills_the_project_slice():
+    notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.2} for i in range(1024)]
+    project = {**CRAFT_PROJECT, "notes": notes, "lyrics": "violets in the rain"}
+    prompt = server.chat_messages(server.ChatRequest(message="What images are in my lyrics?", project=project, craft=CRAFT))[-1]["content"]
+    assert "violets in the rain" not in prompt.split("Current project: ")[1]
+    assert 'Lyrics: "violets in the rain"\n' in prompt.split("Current project: ")[0]
+    # Without lyrics, or without craft readings, nothing more is said.
+    plain = server.chat_messages(server.ChatRequest(message="Where?", project={**CRAFT_PROJECT, "lyrics": ""}, craft=CRAFT))[-1]["content"]
+    assert "Lyrics:" not in plain
 
 
 def test_a_hook_at_zero_and_no_hook_are_said_so():

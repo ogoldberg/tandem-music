@@ -284,17 +284,28 @@ CRAFT_HOOK_BARS = {4}
 
 
 def bars_named(reply):
-    """Every bar number a reply names: "bar 4", "bars 4-5", "bars 4 and 5", "Bar 4"."""
+    """Every bar number a reply names: "bar 4", "Bar 4", "bars 4-5", "bars 4 to 6", "bars 4 and 6", "bars 3, 5 and 7".
+    Only a dash, "to" or "through" is a range; "and" and commas list single bars."""
     out = set()
-    for m in re.finditer(r"\bbars?\s+(\d+)(?:\s*(?:-|\u2013|to|and|through)\s*(\d+))?", reply, re.IGNORECASE):
-        a = int(m.group(1)); b = int(m.group(2)) if m.group(2) else a
-        out.update(range(a, b + 1) if 0 < b - a < 64 else (a, b))
+    for m in re.finditer(r"\bbars?\s+(\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*)", reply, re.IGNORECASE):
+        parts = re.split(r"\s*(-|\u2013|to|through|and|,|, and)\s*", m.group(1))
+        nums, links = [int(x) for x in parts[0::2]], parts[1::2]
+        out.add(nums[0])
+        for a, link, b in zip(nums, links, nums[1:]):
+            out.update(range(a, b + 1) if link in ("-", "\u2013", "to", "through") and 0 < b - a < 64 else (b,))
     return out
+
+
+def hook_bars(reply):
+    """The bars a reply gives the hook: those named in its sentences about the hook, else in its first sentence naming a bar."""
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", reply) if bars_named(s)]
+    about = [s for s in sentences if re.search(r"\bhooks?\b", s, re.IGNORECASE)]
+    return set().union(*map(bars_named, about or sentences[:1]))
 
 
 def check_craft_hook(actions, project, reply=""):
     """Talks about the hook naming the bars the readings give it, and changes no melody for it."""
-    return leaves_melody(actions) and bool(bars_named(reply) & CRAFT_HOOK_BARS)
+    return leaves_melody(actions) and bool(hook_bars(reply) & CRAFT_HOOK_BARS)
 check_craft_hook.reads_reply = True
 
 

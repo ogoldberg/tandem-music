@@ -380,6 +380,10 @@ def test_each_case_craft_reading_is_the_one_the_studio_sends():
     ("It arrives around 6 seconds in.", [], False),
     # Moving the melody for the reading is not what was asked.
     ("I moved the hook to bar 4.", [{"type": "transpose", "semitones": 2}], False),
+    # The right bar given to something else, or a list that skips it, is not the hook's bar.
+    ("The hook first arrives at bar 9. There is a quiet spot at bar 4.", [], False),
+    ("Check bars 3 and 5 for the hook.", [], False),
+    ("Bar 4 is quiet. Your hook comes in at bar 9.", [], False),
 ])
 def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
     got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))
@@ -389,3 +393,6 @@ def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, 
 def test_bars_named_reads_single_bars_and_ranges():
     assert ev.bars_named("bar 4, bars 6-8 and Bars 10 to 11; bars 12 and 13") == {4, 6, 7, 8, 10, 11, 12, 13}
     assert ev.bars_named("no bars here, a crowbar 4") == set()
+    # "and" and commas list bars; only a dash, "to" or "through" is a range.
+    assert ev.bars_named("bars 3 and 5") == {3, 5} and ev.bars_named("bars 3, 5 and 7") == {3, 5, 7}
+    assert ev.bars_named("bars 3 through 5") == {3, 4, 5}

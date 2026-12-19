@@ -1126,12 +1126,20 @@ CRAFT_NOTE=("When the request is about the song's craft (the hook, how a section
     "feeling at their core, the concrete images) when the project has lyrics. They are readings, not scores: nothing in "
     "them is good or bad, and the person decides. Do not change the melody because of them; suggest, and change the song "
     "only when asked.\n")
+# The studio sends craft times rounded to the millisecond (actions.js round3), so a bar line or beat can arrive up
+# to half a millisecond early: within CRAFT_SLACK a time is on the line; a time a whole millisecond early is not.
+CRAFT_SLACK=0.0005
 def craft_bar(t: float, origin: float, bpm: float):
     """The bar a time falls in, counting bar 1 from the grid's first bar line (4/4); 0 before it (the pickup)."""
-    return math.floor((t-origin)/(240/bpm)+1e-6)+1 if t>=origin-1e-6 else 0
+    return math.floor((t-origin+CRAFT_SLACK)/(240/bpm))+1 if t>=origin-CRAFT_SLACK else 0
+def craft_beat(t: float, origin: float, bpm: float):
+    """The beat of its bar a time falls on, 1 to 4, on the same rule as craft_bar; None in the pickup."""
+    if t<origin-CRAFT_SLACK: return None
+    return min(4,math.floor(((t-origin+CRAFT_SLACK)%(240/bpm))/(60/bpm))+1)
 def _bars(a: float, b: float, origin: float, bpm: float):
-    """The bars a stretch from a to b covers, in words: "bar 5" or "bars 5-6" (b itself is where the next one starts)."""
-    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-1e-3),origin,bpm))
+    """The bars a stretch from a to b covers, in words: "bar 5" or "bars 5-6" (b itself is where the next one starts,
+    so an end rounded to either side of a bar line stays out of that bar)."""
+    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-3*CRAFT_SLACK),origin,bpm))
     name=lambda n:"the pickup" if n==0 else str(n)
     if first==last: return "the pickup" if first==0 else f"bar {first}"
     return f"bars {name(first)}-{last}" if first else f"the pickup to bar {last}"
@@ -1156,7 +1164,7 @@ def craft_lines(craft: CraftReading, bpm: float):
         out.append("Lift, section by section: "+" | ".join(craft.lift.sections))
         if craft.lift.changes: out.append("From each section to the next: "+" ".join(craft.lift.changes))
     for w in craft.words:
-        beat=math.floor(((w.t-o)%bar)/(60/bpm)+1e-6)+1 if w.t>=o-1e-6 else None
+        beat=craft_beat(w.t,o,bpm)
         where=f"bar {craft_bar(w.t,o,bpm)} beat {beat}" if beat else "the pickup"
         out.append(f"Words: \"{w.syllable}\" in \"{w.word}\" at {where} ({w.t:.2f} s) may be sung against its stress: {w.reason}")
     return "\n".join(out)+"\n"+CRAFT_NOTE
@@ -1191,6 +1199,8 @@ def chat_messages(req: ChatRequest):
     summary=song_lines(req.song,req.project) if req.song else ""
     # CRAFT.5: the craft readings, only when the studio sent them; without them the prompt is as before.
     craft=craft_lines(req.craft,req.project.bpm) if req.craft else ""
+    # The words the craft readings are about go with them, so a long melody cutting the project short loses none of them.
+    if req.craft and req.project.lyrics: craft+="Lyrics: "+json.dumps(req.project.lyrics)+"\n"
     # MOOD.2: the feeling last made, only when the studio sent one; without it the prompt is as before.
     feel=("Feel: the arrangement was last made "+json.dumps(req.feel.model_dump(exclude_none=True),separators=(",",":"))+" with set_feel.\n") if req.feel else ""
     # JAM.1: the session notes and how to keep them, only when the studio sent them; without them the prompt is as before.
