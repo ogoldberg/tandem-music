@@ -441,6 +441,19 @@ def test_craft_advice_keeps_the_lyrics_when_a_long_melody_fills_the_project_slic
     assert "Lyrics:" not in plain
 
 
+def test_lyrics_cut_off_by_a_long_melody_are_kept_without_craft_readings():
+    # 650 contiguous quarter-second notes and no sections give the studio no craft readings to send, and the project
+    # slice still ends before the words.
+    notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.25} for i in range(650)]
+    project = {**CRAFT_PROJECT, "notes": notes, "lyrics": "violets in the rain"}
+    prompt = server.chat_messages(server.ChatRequest(message="What images are in my lyrics?", project=project))[-1]["content"]
+    assert "violets in the rain" not in prompt.split("Current project: ")[1]
+    assert 'Lyrics: "violets in the rain"\n' in prompt.split("Current project: ")[0]
+    # A project shown whole keeps its words in it, with no Lyrics line: the prompt is as before.
+    short = server.chat_messages(server.ChatRequest(message="Where?", project=CRAFT_PROJECT))[-1]["content"]
+    assert "Lyrics:" not in short and '"lyrics": "go a-way"' in short
+
+
 def test_a_hook_at_zero_and_no_hook_are_said_so():
     text = server.craft_lines(server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 0, "gaps": []}}), 100)
     assert "Hook: none yet (no melody phrase comes back).\n" in text

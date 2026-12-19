@@ -1199,13 +1199,16 @@ def chat_messages(req: ChatRequest):
     summary=song_lines(req.song,req.project) if req.song else ""
     # CRAFT.5: the craft readings, only when the studio sent them; without them the prompt is as before.
     craft=craft_lines(req.craft,req.project.bpm) if req.craft else ""
-    # The words the craft readings are about go with them, so a long melody cutting the project short loses none of them.
-    if req.craft and req.project.lyrics: craft+="Lyrics: "+json.dumps(req.project.lyrics)+"\n"
+    shown=json.dumps(project)[:18000]
+    # The words go on a line of their own with the craft readings (which are about them), and whenever a long melody
+    # cuts the project short before them; a project shown whole without craft readings is as before.
+    if req.project.lyrics and (req.craft or '"lyrics": '+json.dumps(req.project.lyrics) not in shown):
+        craft+="Lyrics: "+json.dumps(req.project.lyrics)+"\n"
     # MOOD.2: the feeling last made, only when the studio sent one; without it the prompt is as before.
     feel=("Feel: the arrangement was last made "+json.dumps(req.feel.model_dump(exclude_none=True),separators=(",",":"))+" with set_feel.\n") if req.feel else ""
     # JAM.1: the session notes and how to keep them, only when the studio sent them; without them the prompt is as before.
     notes=notes_lines(req.notes)+NOTES_NOTE if req.notes is not None else ""
-    return prior+[{"role":"user","content":genre+feel+notes+summary+craft+"Current project: "+json.dumps(project)[:18000]+"\n"+lock+practice+"Request: "+req.message}]
+    return prior+[{"role":"user","content":genre+feel+notes+summary+craft+"Current project: "+shown+"\n"+lock+practice+"Request: "+req.message}]
 def chat_plan(raw, req: ChatRequest):
     """The reply and the allowed actions from the model's text: parsed, allowlisted and clamped, and
     with melody lock on, every melody change left out. Raises ValueError when the text is not JSON."""

@@ -390,6 +390,11 @@ def test_each_case_craft_reading_is_the_one_the_studio_sends():
     ("The melody rests in bar 9 while the hook waits until bar 4.", [], True),
     ("It is quiet at bar 4, and the hook comes at bar 9.", [], False),
     ("Your hook lands in bar 4, after the verse's two phrases in bars 1 to 3.", [], True),
+    # Only an affirmative first arrival counts: not where the hook is not, nor where it comes back.
+    ("The hook does not start in bar 4. It first starts in bar 5.", [], False),
+    ("The hook first arrives at bar 9 and returns at bar 4.", [], False),
+    ("It never shows up in bar 4; the hook lands in bar 9.", [], False),
+    ("The hook arrives in bar 4 and comes back in bar 5.", [], True),
 ])
 def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
     got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))

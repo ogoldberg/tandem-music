@@ -302,13 +302,20 @@ CLAUSE_BREAK = re.compile(r"[;:\u2013\u2014]|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after
 # A clause saying where "it" (the hook just asked about) arrives: "It comes in at bars 4 and 5."
 PRONOUN_ARRIVES = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)(?:'s|\s+is)?\s+(?:first\s+|only\s+|already\s+)?"
                              r"(?:comes?|arrives?|starts?|enters?|lands?|kicks?|appears?|returns?|shows? up|heard|begins?)\b", re.IGNORECASE)
+# The hook's return is not its first arrival: "... at bar 9 and returns at bar 4" is split before "and returns", and a
+# clause about a return, or one saying where the hook is not ("does not start in bar 4"), places nothing.
+RETURN_BREAK = re.compile(r"\s(?=and\s+(?:then\s+)?(?:returns?|comes?\s+back|again|repeats?|recurs?)\b)", re.IGNORECASE)
+RETURNS = re.compile(r"\b(?:returns?|comes?\s+back|again|repeats?|recurs?)\b", re.IGNORECASE)
+NEGATED = re.compile(r"n't\b|\b(?:not|never|no\s+longer)\b", re.IGNORECASE)
 
 
 def hook_bars(reply):
-    """The bars a reply gives the hook: those named in the clauses about the hook, or saying where "it" arrives. A bar
-    named in another clause, or a reply that never places the hook, gives none."""
-    clauses = [c for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s)]
-    placing = [c for c in clauses if re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c)]
+    """The bars a reply gives the hook's first arrival: those named in the clauses about the hook, or saying where "it"
+    arrives. A bar named in another clause, a clause about a return or a negated one, or a reply that never places the
+    hook, gives none."""
+    clauses = [r for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s) for r in RETURN_BREAK.split(c)]
+    placing = [c for c in clauses if (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c))
+               and not RETURNS.search(c) and not NEGATED.search(c)]
     return set().union(*map(bars_named, placing))
 
 
