@@ -175,15 +175,18 @@ export function craftSummary(project, { key, lengths = {}, present, end } = {}) 
   let hookAt = null;
   if (melody) try {
     const hook = readHook(project, { key });
-    if (hook.returns.length) {
-      hookAt = hook.returns[0].from;
+    // A return shorter than a millisecond would be sent with its end on its start, which the server refuses: it is
+    // left out, and the hook is heard as often as the returns sent say.
+    const kept = hook.returns.filter(r => round3(r.to) > round3(r.from));
+    if (kept.length) {
+      hookAt = kept[0].from;
       out.hook = {
-        returns: hook.returns.slice(0, L.returns).map(r => ({
+        returns: kept.slice(0, L.returns).map(r => ({
           from: round3(r.from), to: round3(r.to),
           section: r.section >= 0 ? hook.sections[r.section].name : null,
           variations: r.variations.slice(0, L.variations),
         })),
-        heard: hook.returns.length,
+        heard: kept.length,
       };
     }
   } catch { /* a reading that fails is not sent */ }

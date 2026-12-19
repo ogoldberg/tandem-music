@@ -287,6 +287,7 @@ def bars_named(reply):
     """Every bar number a reply names: "bar 4", "Bar 4", "bars 4-5", "bars 4 to 6", "bars 4 and 6", "bars 3, 5 and 7".
     Only a dash, "to" or "through" is a range; "and" and commas list single bars."""
     out = set()
+    reply = MARKDOWN.sub("", reply)
     for m in re.finditer(r"\bbars?\s+(\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*)", reply, re.IGNORECASE):
         parts = re.split(r"\s*(-|\u2013|to|through|and|,|, and)\s*", m.group(1))
         nums, links = [int(x) for x in parts[0::2]], parts[1::2]
@@ -325,18 +326,37 @@ SUGGESTION = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(?:move|try|put|shift|bri
                         r"\b(?:could|should|would|might|sooner|earlier)\b", re.IGNORECASE)
 
 
+# The hook is the arrival verb's subject only when it is named before the verb and not inside a relative clause or
+# after a preposition ("The guitar that leads into the hook starts in bar 4" places the guitar, not the hook).
+HOOK_NOT_SUBJECT = re.compile(r"\b(?:that|which|who|into|to|toward|towards|before|after|under|behind|from|with|of|than)\b"
+                              r"(?:(?!\bhooks?\b).)*\bhooks?\b", re.IGNORECASE)
+# Markdown emphasis and code marks are not words: "first appears in **bar 4**".
+MARKDOWN = re.compile(r"[*_`]+")
+
+
+def hook_is_subject(clause, verb_at):
+    """True when the clause says where "it" arrives, or names the hook before the arrival verb as its subject."""
+    if PRONOUN_ARRIVES.search(clause):
+        return True
+    before = clause[:verb_at]
+    return bool(re.search(r"\bhooks?\b", before, re.IGNORECASE)) and not HOOK_NOT_SUBJECT.search(before)
+
+
 def hook_bars(reply):
-    """The bars a reply gives the hook's first arrival: the bar of the arrival claim in a clause about the hook, or
-    saying where "it" arrives. A bar named in another clause or after the claim, a clause about a return, a negated one
-    or a suggestion, or a reply that never places the hook, gives none."""
+    """The bars a reply gives the hook's first arrival: the bar of the arrival claim in a clause whose subject is the
+    hook, or saying where "it" arrives. A bar named in another clause or after the claim, a claim about something else,
+    a clause about a return, a negated one or a suggestion, or a reply that never places the hook, gives none."""
+    reply = MARKDOWN.sub("", reply)
     clauses = [r for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s) for r in RETURN_BREAK.split(c)]
     placing = [c for c in clauses if (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c))
                and not RETURNS.search(c) and not NEGATED.search(c) and not SUGGESTION.search(c)]
     out = set()
     for c in placing:
-        claim = ARRIVAL.search(c) or SUBJECT_BARS.search(c)
-        if claim:
-            out |= bars_named(claim.group(1))
+        arrival = ARRIVAL.search(c)
+        if arrival and hook_is_subject(c, arrival.start()):
+            out |= bars_named(arrival.group(1))
+        elif (subject := SUBJECT_BARS.search(c)):
+            out |= bars_named(subject.group(1))
     return out
 
 

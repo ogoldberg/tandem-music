@@ -430,6 +430,18 @@ def test_a_pinned_grid_at_a_fractional_time_keeps_its_bar_lines():
     assert "The hook is first heard at bar 3, 4.46 s in." in server.craft_lines(reading, 110)
 
 
+def test_a_times_bar_and_beat_come_from_one_bar_line():
+    # 72 bpm, the grid pinned at 0.1005 s: bar 4 starts at 10.1005 s, and a syllable held there is sent as 10.1.
+    assert (server.craft_bar(10.1, 0.1005, 72), server.craft_beat(10.1, 0.1005, 72)) == (4, 1)
+    beat = 60 / 72
+    notes = [{"m": 60, "t": 10.1004, "d": beat}, {"m": 62, "t": 10.1004 + beat, "d": beat / 2}]
+    project = {"bpm": 72, "grid": {"origin": 0.1005}, "uses": ["grid"], "notes": notes, "lyrics": "a-way"}
+    craft = studio_craft(project)
+    assert craft["words"][0]["t"] == 10.1 and craft["words"][0]["kind"] == "weak-held-downbeat"
+    text = server.craft_lines(server.CraftReading.model_validate(craft), 72)
+    assert '"a" in "away" at bar 4 beat 1 (10.10 s)' in text, text
+
+
 def test_craft_advice_keeps_the_lyrics_when_a_long_melody_fills_the_project_slice():
     notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.2} for i in range(1024)]
     project = {**CRAFT_PROJECT, "notes": notes, "lyrics": "violets in the rain"}
@@ -537,6 +549,14 @@ def test_the_lift_of_a_song_without_a_melody_reaches_the_prompt():
     head = server.chat_messages(server.ChatRequest(message="Does my chorus lift?", project=project, craft=craft))[-1]["content"].split("Current project: ")[0]
     assert "Hook: none yet (no melody phrase comes back).\n" in head
     assert "Sections: Intro bar 1 (0.00 to 2.00 s); Chorus bar 2 (2.00 to 4.00 s).\nLift, section by section: " in head
+
+
+def test_a_hook_of_tiny_notes_is_still_a_reading_the_server_takes():
+    notes = [n for t in (10, 12) for n in ({"m": 60, "t": t, "d": 0.0003}, {"m": 62, "t": t + 0.0001, "d": 0.0003})]
+    craft = studio_craft({"bpm": 120, "drums": [], "notes": notes})
+    if craft is not None:
+        server.CraftReading.model_validate(craft)
+    assert all(r["to"] > r["from"] for r in (craft or {}).get("hook", {}).get("returns", []))
 
 
 def test_the_studios_craft_readings_are_ones_the_server_takes():

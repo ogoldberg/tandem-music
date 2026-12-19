@@ -397,6 +397,15 @@ test("craftSummary carries a syllable sung against its stress at its note's time
     reason: "\"away\" is stressed on \"way\", but \"a\" falls on a stronger beat." }], arrival: { hook_at: null, gaps: [] } });
 });
 
+test("craftSummary leaves out a hook return shorter than a millisecond", () => {
+  // Tiny notes make returns whose ends round onto their starts, which the server refuses (to must be after from).
+  const p = { bpm: 120, drums: [], notes: [10, 12].flatMap(t => [{ m: 60, t, d: 0.0003 }, { m: 62, t: t + 0.0001, d: 0.0003 }]) };
+  const craft = craftSummary(p);
+  for (const r of craft?.hook?.returns ?? []) assert.ok(r.to > r.from, JSON.stringify(r));
+  if (craft?.hook) assert.equal(craft.hook.heard, craft.hook.returns.length);
+  else assert.equal(craft?.arrival?.hook_at ?? null, null);
+});
+
 test("craftSummary sends a pinned grid's origin at full precision", () => {
   // 110 bpm, the grid pinned at 0.1006 s: the hook's phrase opens bar 3 at 4.4642... s, sent as 4.464.
   const bar = 240 / 110, at = 0.1006 + 2 * bar, beat = 60 / 110;

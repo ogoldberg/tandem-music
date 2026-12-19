@@ -1129,13 +1129,18 @@ CRAFT_NOTE=("When the request is about the song's craft (the hook, how a section
 # The studio sends craft times rounded to the millisecond (actions.js round3), so a bar line or beat can arrive up
 # to half a millisecond early: within CRAFT_SLACK a time is on the line; a time a whole millisecond early is not.
 CRAFT_SLACK=0.0005
+def _craft_beats(t: float, origin: float, bpm: float):
+    """The whole beats from the grid's first bar line to a time, within CRAFT_SLACK; None before it (the pickup).
+    craft_bar and craft_beat both take it, so a time's bar and beat come from one decision about where it falls."""
+    return math.floor((t-origin+CRAFT_SLACK)/(60/bpm)) if t>=origin-CRAFT_SLACK else None
 def craft_bar(t: float, origin: float, bpm: float):
     """The bar a time falls in, counting bar 1 from the grid's first bar line (4/4); 0 before it (the pickup)."""
-    return math.floor((t-origin+CRAFT_SLACK)/(240/bpm))+1 if t>=origin-CRAFT_SLACK else 0
+    n=_craft_beats(t,origin,bpm)
+    return 0 if n is None else n//4+1
 def craft_beat(t: float, origin: float, bpm: float):
     """The beat of its bar a time falls on, 1 to 4, on the same rule as craft_bar; None in the pickup."""
-    if t<origin-CRAFT_SLACK: return None
-    return min(4,math.floor(((t-origin+CRAFT_SLACK)%(240/bpm))/(60/bpm))+1)
+    n=_craft_beats(t,origin,bpm)
+    return None if n is None else n%4+1
 def _bars(a: float, b: float, origin: float, bpm: float):
     """The bars a stretch from a to b covers, in words: "bar 5" or "bars 5-6" (b itself is where the next one starts,
     so an end rounded to either side of a bar line stays out of that bar)."""
