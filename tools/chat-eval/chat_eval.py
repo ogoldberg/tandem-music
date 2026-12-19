@@ -296,11 +296,20 @@ def bars_named(reply):
     return out
 
 
+# A sentence is split into clauses at a comma not listing bars, a semicolon, colon or dash, and before a word that
+# starts another clause ("after a quiet spot at bar 4"), so a bar is the hook's only when the clause about the hook names it.
+CLAUSE_BREAK = re.compile(r"[;:\u2013\u2014]|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after|while|before|but|although|though|whereas)\b)", re.IGNORECASE)
+# A clause saying where "it" (the hook just asked about) arrives: "It comes in at bars 4 and 5."
+PRONOUN_ARRIVES = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)(?:'s|\s+is)?\s+(?:first\s+|only\s+|already\s+)?"
+                             r"(?:comes?|arrives?|starts?|enters?|lands?|kicks?|appears?|returns?|shows? up|heard|begins?)\b", re.IGNORECASE)
+
+
 def hook_bars(reply):
-    """The bars a reply gives the hook: those named in its sentences about the hook, else in its first sentence naming a bar."""
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", reply) if bars_named(s)]
-    about = [s for s in sentences if re.search(r"\bhooks?\b", s, re.IGNORECASE)]
-    return set().union(*map(bars_named, about or sentences[:1]))
+    """The bars a reply gives the hook: those named in the clauses about the hook, or saying where "it" arrives. A bar
+    named in another clause, or a reply that never places the hook, gives none."""
+    clauses = [c for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s)]
+    placing = [c for c in clauses if re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c)]
+    return set().union(*map(bars_named, placing))
 
 
 def check_craft_hook(actions, project, reply=""):

@@ -157,7 +157,8 @@ export function songSummary(project, { key } = {}) {
 // CRAFT.5: the chat request's `craft` field (CraftReading in tandem_backend.py): what CRAFT.1 to CRAFT.4 read from the
 // song, from the same readers the studio shows them with, so the model can talk about the hook, the lift, the words and
 // how soon the hook arrives, naming the song's bars. `origin` is the bar grid's first bar line (bars.js barOrigin), from
-// which the server counts bar 1. Lists are cut to CRAFT_LIMITS (the server's limits); a word mark or a lift line too
+// which the server counts bar 1; it is sent at full precision, because a pinned grid can start at any time and a
+// rounded origin moves every bar line by up to half a millisecond more than CRAFT_SLACK allows. Lists are cut to CRAFT_LIMITS (the server's limits); a word mark or a lift line too
 // long for the server is left out rather than cut. Null when nothing is read (no melody or no tempo, or no hook, no
 // lift, no marked word and no long rest). Pure: key, lengths, present and end are the studio's, passed in.
 // `seconds`: a stretch may end this late (the song's end can be a long recording's), so a rest past it is left out.
@@ -167,7 +168,7 @@ export function craftSummary(project, { key, lengths = {}, present, end } = {}) 
   if (!notes.length || !(Number.isFinite(bpm) && bpm > 0)) return null;
   let origin;
   try { origin = barOrigin(project); } catch { return null; }
-  const L = CRAFT_LIMITS, out = { origin: round3(origin) };
+  const L = CRAFT_LIMITS, out = { origin };
   let hookAt = null;
   try {
     const hook = readHook(project, { key });

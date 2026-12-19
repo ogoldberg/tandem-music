@@ -397,6 +397,15 @@ test("craftSummary carries a syllable sung against its stress at its note's time
     reason: "\"away\" is stressed on \"way\", but \"a\" falls on a stronger beat." }], arrival: { hook_at: null, gaps: [] } });
 });
 
+test("craftSummary sends a pinned grid's origin at full precision", () => {
+  // 110 bpm, the grid pinned at 0.1006 s: the hook's phrase opens bar 3 at 4.4642... s, sent as 4.464.
+  const bar = 240 / 110, at = 0.1006 + 2 * bar, beat = 60 / 110;
+  const phrase = from => [60, 62, 69, 67, 65].map((m, i) => ({ m, t: from + [0, 0.5, 1, 2, 2.5][i] * beat, d: 0.4 * beat }));
+  const craft = craftSummary({ bpm: 110, grid: { origin: 0.1006 }, uses: ["grid"], notes: [...phrase(at), ...phrase(at + 2 * bar)] });
+  assert.equal(craft.origin, 0.1006);
+  assert.equal(craft.hook.returns[0].from, 4.464);
+});
+
 test("craftSummary is null when nothing is read, and lists are cut to the server's limits", () => {
   assert.equal(craftSummary({ bpm: 120, notes: [] }), null);
   assert.equal(craftSummary({ notes: [{ m: 60, t: 0, d: 1 }] }), null);

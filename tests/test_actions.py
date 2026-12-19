@@ -422,6 +422,14 @@ def test_a_time_the_studio_rounded_to_the_millisecond_keeps_its_bar_line():
     assert "at bar 4 beat 1 (6.54 s)" in text and "at bar 4 beat 2 (7.09 s)" in text
 
 
+def test_a_pinned_grid_at_a_fractional_time_keeps_its_bar_lines():
+    # 110 bpm, the grid pinned at 0.1006 s: bar 3 starts at 4.46423... s, which the studio sends as 4.464 with the
+    # origin itself at full precision (a rounded origin, 0.101, would put it in bar 2).
+    assert server.craft_bar(4.464, 0.1006, 110) == 3 and server.craft_bar(4.464, 0.101, 110) == 2
+    reading = server.CraftReading.model_validate({"origin": 0.1006, "arrival": {"hook_at": 4.464, "gaps": []}})
+    assert "The hook is first heard at bar 3, 4.46 s in." in server.craft_lines(reading, 110)
+
+
 def test_craft_advice_keeps_the_lyrics_when_a_long_melody_fills_the_project_slice():
     notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.2} for i in range(1024)]
     project = {**CRAFT_PROJECT, "notes": notes, "lyrics": "violets in the rain"}
