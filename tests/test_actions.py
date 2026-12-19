@@ -364,3 +364,212 @@ def test_actions_js_is_served_and_precached(client):
     assert "export const HANDLERS" in js.text
     assert "from './actions.js'" in run(client("GET", "/")).text
     assert "'./actions.js'" in run(client("GET", "/sw.js")).text
+
+
+# CRAFT.5: the craft readings the studio sends (actions.js craftSummary) told in words with their bars.
+CRAFT = {"origin": 0.25,
+         "hook": {"returns": [{"from": 6, "to": 7.5, "section": "Chorus", "variations": []},
+                              {"from": 8, "to": 9.5, "section": "Chorus", "variations": ["It starts 2 semitones higher.", "The rhythm is different."]}],
+                  "heard": 3},
+         "lift": {"sections": ["Verse · C4 to E4", "Chorus · C4 to A4"], "changes": ["The Chorus sits a third higher than the Verse."]},
+         "words": [{"t": 0.45, "syllable": "way", "word": "away", "kind": "stress-weak-beat",
+                    "reason": "\"away\" is stressed on \"way\", but \"a\" falls on a stronger beat."},
+                   {"t": 0.1, "syllable": "go", "word": "go", "kind": "weak-held-downbeat", "reason": "\"go\" is unstressed, but it is held on the downbeat."}],
+         "arrival": {"hook_at": 6, "gaps": [{"from": 9.5, "to": 16}]}}
+CRAFT_PROJECT = {"bpm": 120, "notes": [{"m": 60, "t": 0, "d": 1}], "lyrics": "go a-way"}
+
+
+def test_the_craft_readings_are_told_with_their_bars_before_the_project():
+    prompt = server.chat_messages(server.ChatRequest(message="Where is my hook?", project=CRAFT_PROJECT, craft=CRAFT))[-1]["content"]
+    craft = prompt.split("Current project: ")[0]
+    # 120 bpm: a bar is 2 s, and bar 1 starts at the grid's first bar line, 0.25 s.
+    assert craft == (
+        "Craft readings by the studio (what Tandem shows the person; nothing is scored). Bars count in 4/4 from bar 1 at 0.25 s, 2.00 s a bar.\n"
+        "Hook: the melody phrase that comes back most, heard 3 times: bars 3-4 (6.00 to 7.50 s, Chorus); "
+        "bars 4-5 (8.00 to 9.50 s, Chorus): It starts 2 semitones higher. The rhythm is different; and 1 more.\n"
+        "The hook is first heard at bar 3, 6.00 s in.\n"
+        "Melody rests longer than two bars: bars 5-8 (9.50 to 16.00 s, 3.2 bars).\n"
+        "Lift, section by section: Verse · C4 to E4 | Chorus · C4 to A4\n"
+        "From each section to the next: The Chorus sits a third higher than the Verse.\n"
+        "Words: \"way\" in \"away\" at bar 1 beat 1 (0.45 s) may be sung against its stress: \"away\" is stressed on \"way\", but \"a\" falls on a stronger beat.\n"
+        "Words: \"go\" in \"go\" at the pickup (0.10 s) may be sung against its stress: \"go\" is unstressed, but it is held on the downbeat.\n"
+        + server.CRAFT_NOTE + "Lyrics: \"go a-way\"\n")
+    # Without craft readings (an older page, the evaluation's earlier cases) the prompt is exactly as before.
+    without = server.chat_messages(server.ChatRequest(message="Where is my hook?", project=CRAFT_PROJECT))[-1]["content"]
+    assert "Craft readings" not in without and prompt.endswith(without)
+
+
+def test_bars_count_from_the_grid_and_a_time_before_it_is_the_pickup():
+    assert [server.craft_bar(t, 0.25, 120) for t in (0, 0.2499999, 0.25, 2.249, 2.25, 6, 8.25)] == [0, 1, 1, 1, 2, 3, 5]
+    assert server._bars(0, 0.2, 0.25, 120) == "the pickup" and server._bars(0, 3, 0.25, 120) == "the pickup to bar 2"
+    # A stretch ending on a bar line does not reach into the next bar.
+    assert server._bars(0.25, 4.25, 0.25, 120) == "bars 1-2"
+
+
+def test_a_time_the_studio_rounded_to_the_millisecond_keeps_its_bar_line():
+    # 110 bpm: bar 4 starts at 6.5454... s, which the studio sends as 6.545 (craftSummary rounds to the ms).
+    assert server.craft_bar(6.545, 0, 110) == 4 and server.craft_bar(6.546, 0, 110) == 4
+    # A time a real millisecond or more before the bar line is still in the bar before it.
+    assert server.craft_bar(6.544, 0, 110) == 3 and server.craft_bar(6.5, 0, 110) == 3
+    # A stretch ending on the rounded bar line, either side of it, does not reach into bar 4.
+    assert server._bars(2.182, 6.545, 0, 110) == "bars 2-3" and server._bars(2.182, 6.546, 0, 110) == "bars 2-3"
+    reading = server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 6.545, "gaps": []},
+        "words": [{"t": 6.545, "syllable": "go", "word": "go", "kind": "stress-weak-beat", "reason": "r"},
+                  {"t": 7.091, "syllable": "on", "word": "on", "kind": "stress-weak-beat", "reason": "r"}]})
+    text = server.craft_lines(reading, 110)
+    assert "The hook is first heard at bar 4, 6.54 s in." in text
+    # The downbeat of bar 4, and beat 2 at 7.0909... s sent as 7.091.
+    assert "at bar 4 beat 1 (6.54 s)" in text and "at bar 4 beat 2 (7.09 s)" in text
+
+
+def test_a_pinned_grid_at_a_fractional_time_keeps_its_bar_lines():
+    # 110 bpm, the grid pinned at 0.1006 s: bar 3 starts at 4.46423... s, which the studio sends as 4.464 with the
+    # origin itself at full precision (a rounded origin, 0.101, would put it in bar 2).
+    assert server.craft_bar(4.464, 0.1006, 110) == 3 and server.craft_bar(4.464, 0.101, 110) == 2
+    reading = server.CraftReading.model_validate({"origin": 0.1006, "arrival": {"hook_at": 4.464, "gaps": []}})
+    assert "The hook is first heard at bar 3, 4.46 s in." in server.craft_lines(reading, 110)
+
+
+def test_a_times_bar_and_beat_come_from_one_bar_line():
+    # 72 bpm, the grid pinned at 0.1005 s: bar 4 starts at 10.1005 s, and a syllable held there is sent as 10.1.
+    assert (server.craft_bar(10.1, 0.1005, 72), server.craft_beat(10.1, 0.1005, 72)) == (4, 1)
+    # Review round 7: the division's rounding put the downbeat of bar 45 at 165 BPM from 0.0645 s on beat 4 of bar 44.
+    assert (server.craft_bar(64.064, 0.0645, 165), server.craft_beat(64.064, 0.0645, 165)) == (45, 1)
+    assert (server.craft_bar(64.0625, 0.0645, 165), server.craft_beat(64.0625, 0.0645, 165)) == (44, 4)
+    beat = 60 / 72
+    notes = [{"m": 60, "t": 10.1004, "d": beat}, {"m": 62, "t": 10.1004 + beat, "d": beat / 2}]
+    project = {"bpm": 72, "grid": {"origin": 0.1005}, "uses": ["grid"], "notes": notes, "lyrics": "a-way"}
+    craft = studio_craft(project)
+    assert craft["words"][0]["t"] == 10.1 and craft["words"][0]["kind"] == "weak-held-downbeat"
+    text = server.craft_lines(server.CraftReading.model_validate(craft), 72)
+    assert '"a" in "away" at bar 4 beat 1 (10.10 s)' in text, text
+
+
+def test_craft_advice_keeps_the_lyrics_when_a_long_melody_fills_the_project_slice():
+    notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.2} for i in range(1024)]
+    project = {**CRAFT_PROJECT, "notes": notes, "lyrics": "violets in the rain"}
+    prompt = server.chat_messages(server.ChatRequest(message="What images are in my lyrics?", project=project, craft=CRAFT))[-1]["content"]
+    assert "violets in the rain" not in prompt.split("Current project: ")[1]
+    assert 'Lyrics: "violets in the rain"\n' in prompt.split("Current project: ")[0]
+    # Without lyrics, or without craft readings, nothing more is said.
+    plain = server.chat_messages(server.ChatRequest(message="Where?", project={**CRAFT_PROJECT, "lyrics": ""}, craft=CRAFT))[-1]["content"]
+    assert "Lyrics:" not in plain
+
+
+def test_lyrics_cut_off_by_a_long_melody_are_kept_without_craft_readings():
+    # 650 contiguous quarter-second notes and no sections give the studio no craft readings to send, and the project
+    # slice still ends before the words.
+    notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.25} for i in range(650)]
+    project = {**CRAFT_PROJECT, "notes": notes, "lyrics": "violets in the rain"}
+    prompt = server.chat_messages(server.ChatRequest(message="What images are in my lyrics?", project=project))[-1]["content"]
+    assert "violets in the rain" not in prompt.split("Current project: ")[1]
+    assert 'Lyrics: "violets in the rain"\n' in prompt.split("Current project: ")[0]
+    # A project shown whole keeps its words in it, with no Lyrics line: the prompt is as before.
+    short = server.chat_messages(server.ChatRequest(message="Where?", project=CRAFT_PROJECT))[-1]["content"]
+    assert "Lyrics:" not in short and '"lyrics": "go a-way"' in short
+
+
+def test_lift_advice_keeps_the_sections_bars_when_a_long_melody_fills_the_project_slice():
+    # 650 notes at 120 bpm, the Chorus from 100 s: the lift lines name sections, and the project slice ends before them.
+    notes = [{"m": 60 + i % 12, "t": round(i * 0.25, 3), "d": 0.25} for i in range(650)]
+    sections = [{"name": "Verse", "from": 0, "to": 100}, {"name": "Chorus", "from": 100, "to": 160}]
+    lift = {"origin": 0, "lift": {"sections": ["Verse · C4 to B4", "Chorus · C5 to B5"], "changes": ["The Chorus sits an octave higher than the Verse."]}}
+    request = server.ChatRequest(message="Does my chorus lift?", project={"bpm": 120, "notes": notes, "sections": sections}, craft=lift)
+    head, shown = server.chat_messages(request)[-1]["content"].split("Current project: ")
+    assert '"sections"' not in shown
+    assert "Sections: Verse bars 1-50 (0.00 to 100.00 s); Chorus bars 51-80 (100.00 to 160.00 s).\nLift, section by section: " in head
+    # Without lift lines no sections line is added.
+    plain = server.craft_lines(server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 6, "gaps": []}}), 120,
+                               server.ChatProject.model_validate({"bpm": 120, "notes": [], "sections": sections}).sections)
+    assert "Sections:" not in plain
+
+
+def test_a_hook_at_zero_and_no_hook_are_said_so():
+    text = server.craft_lines(server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 0, "gaps": []}}), 100)
+    assert "Hook: none yet (no melody phrase comes back).\n" in text
+    assert "The hook is heard from the start.\n" in text
+
+
+def test_craft_readings_bring_no_new_action_and_melody_lock_still_holds(client, monkeypatch):
+    monkeypatch.setenv("TANDEM_ALLOW_OPEN_CHAT", "1")
+    async def fake(messages, config=None):
+        return json.dumps({"reply": "Moved the hook earlier.", "actions": [{"type": "replace_notes", "notes": [{"m": 60, "t": 0, "d": 1}]}, {"type": "set_tempo", "bpm": 90}]})
+    monkeypatch.setattr(server, "invoke_llm", fake)
+    r = run(client("POST", "/api/chat", json={"message": "Bring the hook in sooner", "project": {**CRAFT_PROJECT, "melody_locked": True}, "craft": CRAFT}))
+    assert r.status_code == 200
+    assert r.json()["actions"] == [{"type": "set_tempo", "bpm": 90}] and r.json()["reply"].endswith(server.LOCKED_REPLY)
+
+
+def _with(path, value):
+    out = json.loads(json.dumps(CRAFT))
+    *head, last = path
+    target = out
+    for k in head: target = target[k]
+    target[last] = value
+    return out
+
+
+@pytest.mark.parametrize("craft", [
+    {**CRAFT, "extra": 1}, _with(["origin"], float("nan")), _with(["origin"], -1),
+    _with(["hook", "returns"], CRAFT["hook"]["returns"][:1] * (server.CRAFT_MAX_RETURNS + 1)), _with(["hook", "returns"], []),
+    _with(["hook", "returns", 0, "to"], 5), _with(["hook", "returns", 0, "section"], "x" * 41),
+    _with(["hook", "returns", 0, "variations"], ["x" * 121]), _with(["hook", "heard"], 0),
+    _with(["lift", "sections"], ["only one"]), _with(["lift", "changes"], ["x" * 1001]),
+    _with(["words"], CRAFT["words"][:1] * (server.CRAFT_MAX_WORDS + 1)), _with(["words", 0, "kind"], "wrong"),
+    _with(["words", 0, "reason"], "x" * 301), _with(["words", 0, "word"], ""), _with(["words", 0, "t"], float("inf")),
+    _with(["arrival", "gaps"], [{"from": 3, "to": 2}]), _with(["arrival", "gaps"], [{"from": 1, "to": 2}] * (server.CRAFT_MAX_GAPS + 1)),
+    _with(["arrival", "hook_at"], 601)])
+def test_malformed_craft_readings_get_422(client, monkeypatch, craft):
+    monkeypatch.setenv("TANDEM_ALLOW_OPEN_CHAT", "1")
+    called = []
+    async def fake(messages, config=None):
+        called.append(1)
+        return json.dumps({"reply": "ok", "actions": []})
+    monkeypatch.setattr(server, "invoke_llm", fake)
+    # NaN and infinity are not JSON: sent as the bare tokens a careless client would write.
+    body = json.dumps({"message": "hi", "project": {}, "craft": craft})
+    r = run(client("POST", "/api/chat", content=body, headers={"content-type": "application/json"}))
+    assert r.status_code == 422 and not called
+
+
+def studio_craft(project, end=None):
+    """actions.js craftSummary of the project, as the studio sends it with the chat request."""
+    script = ("import {craftSummary} from './actions.js';"
+              "const [p, end] = JSON.parse(process.argv[1]);"
+              "process.stdout.write(JSON.stringify(craftSummary(p, {end: end ?? undefined})))")
+    done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, json.dumps([project, end])],
+                          cwd=REPO, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_the_lift_of_a_song_without_a_melody_reaches_the_prompt():
+    drums = [{"k": "snare" if i % 2 else "kick", "t": i * 0.5} for i in range(8)]
+    sections = [{"name": "Intro", "from": 0, "to": 2}, {"name": "Chorus", "from": 2, "to": 4}]
+    project = {"bpm": 120, "notes": [], "drums": drums, "sections": sections}
+    craft = studio_craft(project)
+    assert craft["lift"] and "hook" not in craft and "arrival" not in craft
+    head = server.chat_messages(server.ChatRequest(message="Does my chorus lift?", project=project, craft=craft))[-1]["content"].split("Current project: ")[0]
+    assert "Hook: none yet (no melody phrase comes back).\n" in head
+    assert "Sections: Intro bar 1 (0.00 to 2.00 s); Chorus bar 2 (2.00 to 4.00 s).\nLift, section by section: " in head
+
+
+def test_a_hook_of_tiny_notes_is_still_a_reading_the_server_takes():
+    notes = [n for t in (10, 12) for n in ({"m": 60, "t": t, "d": 0.0003}, {"m": 62, "t": t + 0.0001, "d": 0.0003})]
+    craft = studio_craft({"bpm": 120, "drums": [], "notes": notes})
+    if craft is not None:
+        server.CraftReading.model_validate(craft)
+    assert all(r["to"] > r["from"] for r in (craft or {}).get("hook", {}).get("returns", []))
+
+
+def test_the_studios_craft_readings_are_ones_the_server_takes():
+    beat = 0.5
+    def phrase(start, pitches=(60, 62, 69, 67, 65)):
+        return [{"m": m, "t": start + o * beat, "d": d * beat} for m, o, d in zip(pitches, (0, 0.5, 1, 2, 2.5), (0.4, 0.4, 0.5, 0.4, 0.5))]
+    notes = phrase(0.25, (71, 66, 63, 61)) + phrase(3, (64, 59, 56, 54)) + phrase(6) + phrase(8) + phrase(16)
+    project = {"bpm": 120, "notes": notes, "sections": [{"name": "Verse", "from": 0, "to": 6}, {"name": "Chorus", "from": 6, "to": 20}]}
+    craft = studio_craft(project, 20)
+    reading = server.CraftReading.model_validate(craft)
+    assert reading.hook.heard == 3 and reading.arrival.hook_at == 6 and len(reading.lift.sections) == 2
+    text = server.craft_lines(reading, 120)
+    assert "The hook is first heard at bar 4, 6.00 s in." in text and "bars 5-8 (9.50 to 16.00 s, 3.2 bars)" in text

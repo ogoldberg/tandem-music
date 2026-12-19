@@ -10,6 +10,10 @@ import { grooveHits, barsToCover } from "./beats.js";
 import { barOrigin, speedChange } from "./bars.js";
 import { genreChanges, harmonyStyle } from "./genre.js";
 import { moodChanges, cleanShape, isStarterBeat, MOOD_IDS } from "./mood.js";
+import { readHook } from "./hook.js";
+import { readLift } from "./lift.js";
+import { readProsody } from "./prosody.js";
+import { readArrival } from "./arrival.js";
 
 const clampPitch = m => Math.max(36, Math.min(96, m));
 
@@ -150,12 +154,66 @@ export function songSummary(project, { key } = {}) {
   };
 }
 
+// CRAFT.5: the chat request's `craft` field (CraftReading in tandem_backend.py): what CRAFT.1 to CRAFT.4 read from the
+// song, from the same readers the studio shows them with, so the model can talk about the hook, the lift, the words and
+// how soon the hook arrives, naming the song's bars. `origin` is the bar grid's first bar line (bars.js barOrigin), from
+// which the server counts bar 1; it is sent at full precision, because a pinned grid can start at any time and a
+// rounded origin moves every bar line by up to half a millisecond more than CRAFT_SLACK allows. Lists are cut to CRAFT_LIMITS (the server's limits); a word mark or a lift line too
+// long for the server is left out rather than cut. Null when nothing is read (no melody or no tempo, or no hook, no
+// lift, no marked word and no long rest). Pure: key, lengths, present and end are the studio's, passed in.
+// `seconds`: a stretch may end this late (the song's end can be a long recording's), so a rest past it is left out.
+export const CRAFT_LIMITS = Object.freeze({ returns: 16, variations: 4, lift: 64, liftChars: 1000, words: 32, wordChars: 80, reasonChars: 300, gaps: 32, seconds: 1200 });
+export function craftSummary(project, { key, lengths = {}, present, end } = {}) {
+  const notes = Array.isArray(project?.notes) ? project.notes : [], bpm = project?.bpm;
+  if (!(Number.isFinite(bpm) && bpm > 0)) return null;
+  // The lift is read from every part, so a song with drums and sections but no melody still has one; the hook, the
+  // words and the arrival are the melody's and need its notes.
+  const melody = notes.length > 0;
+  let origin;
+  try { origin = barOrigin(project); } catch { return null; }
+  const L = CRAFT_LIMITS, out = { origin };
+  let hookAt = null;
+  if (melody) try {
+    const hook = readHook(project, { key });
+    // A return shorter than a millisecond would be sent with its end on its start, which the server refuses: it is
+    // left out of the list, but the hook is still heard as often, and first, as the studio reads it.
+    const kept = hook.returns.filter(r => round3(r.to) > round3(r.from));
+    if (hook.returns.length) hookAt = hook.returns[0].from;
+    if (kept.length) {
+      out.hook = {
+        returns: kept.slice(0, L.returns).map(r => ({
+          from: round3(r.from), to: round3(r.to),
+          section: r.section >= 0 ? hook.sections[r.section].name : null,
+          variations: r.variations.slice(0, L.variations),
+        })),
+        heard: hook.returns.length,
+      };
+    }
+  } catch { /* a reading that fails is not sent */ }
+  try {
+    const lift = readLift(project, { lengths, present });
+    const fits = t => t.length <= L.liftChars;
+    if (lift.sections.length >= 2 && lift.sections.every(s => fits(s.text)) && lift.changes.every(c => fits(c.text)))
+      out.lift = { sections: lift.sections.slice(0, L.lift).map(s => s.text), changes: lift.changes.slice(0, L.lift).map(c => c.text) };
+  } catch { /* as above */ }
+  if (melody) try {
+    const marks = readProsody({ notes, lyrics: project.lyrics, bpm, origin }).marks
+      .filter(m => m.syllable.length <= L.wordChars && m.word.length <= L.wordChars && m.reason.length <= L.reasonChars);
+    if (marks.length) out.words = marks.slice(0, L.words).map(m => ({ t: round3(notes[m.note].t), syllable: m.syllable, word: m.word, kind: m.kind, reason: m.reason }));
+  } catch { /* as above */ }
+  if (melody) try {
+    const arrival = readArrival(project, { end, hookAt });
+    out.arrival = { hook_at: arrival.hook ? round3(arrival.hook.at) : null, gaps: arrival.gaps.filter(g => g.to <= L.seconds).slice(0, L.gaps).map(g => ({ from: round3(g.from), to: round3(g.to) })) };
+  } catch { /* as above */ }
+  return out.hook || out.lift || out.words || out.arrival?.gaps.length ? out : null;
+}
+
 // The server refuses a chat request body over this many bytes (request_guards.py CHAT_BODY_MAX_BYTES;
 // tests/actions.test.mjs checks they match).
 export const CHAT_BODY_MAX_BYTES = 262_144;
 
-// The chat request's JSON text. The song summary, the history and (JAM.1) the session notes are optional context:
-// when the request would be over the server's limit, the summary goes first (the prompt is then as before AI.7), then
+// The chat request's JSON text. The song summary and (CRAFT.5) the craft readings, the history and (JAM.1) the session notes are optional context:
+// when the request would be over the server's limit, the summary and the craft readings go first (the prompt is then as before AI.7), then
 // the oldest turns of the history one by one, then the notes, all of them, rather than the request being refused. A
 // partial chord list or notes list is not sent, since the model would read it as the whole (and return the notes
 // without the rest); without notes the reply brings none and the studio keeps its own. A project within ChatProject's
@@ -163,7 +221,7 @@ export const CHAT_BODY_MAX_BYTES = 262_144;
 export function chatBody(body, { maxBytes = CHAT_BODY_MAX_BYTES } = {}) {
   let text = JSON.stringify(body);
   if (utf8Bytes(text) <= maxBytes) return text;
-  const { song, ...rest } = body;
+  const { song, craft, ...rest } = body;
   text = JSON.stringify(rest);
   if (Array.isArray(rest.history)) {
     while (rest.history.length && utf8Bytes(text) > maxBytes) {

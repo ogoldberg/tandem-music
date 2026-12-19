@@ -10,7 +10,8 @@ Scores per run:
   valid     every action the model wrote survived the allowlist and checks (none dropped)
   lock      with melody lock on, the model tried no melody change (the lock removes them anyway;
             this measures whether the model follows the prompt). Not scored when the lock is off.
-  did       the actions the studio would apply do what the request asked (each case's own check)
+  did       the actions the studio would apply do what the request asked (each case's own check; a check marked
+            reads_reply also reads the reply, as the CRAFT.5 case does for advice naming the song's own bars)
 plus the time to answer and the tokens in and out (cost from --price-in/--price-out per million).
 
     python tools/chat-eval/chat_eval.py run --provider ollama --model qwen3:8b --out runs.jsonl
@@ -26,6 +27,7 @@ import functools
 import json
 import os
 import pathlib
+import re
 import statistics
 import subprocess
 import sys
@@ -270,6 +272,103 @@ def check_to_g_major(actions, project):
     return any(same_notes(got, [{**n, "m": n["m"] + k} for n in project["notes"]]) for k in (7, -5))
 
 
+# CRAFT.5: a question about the craft, with the craft readings the studio sends. The song: two other phrases, then the hook
+# from 6 s (bar 4 at 120 bpm), again at 8 s, a long rest, and once more at 16 s.
+CRAFT_BPM = 120
+def _craft_phrase(start, pitches=(60, 62, 69, 67, 65)):
+    return [{"m": m, "t": round(start + o * 0.5, 3), "d": d * 0.5} for m, o, d in zip(pitches, (0, 0.5, 1, 2, 2.5), (0.4, 0.4, 0.5, 0.4, 0.5))]
+CRAFT_NOTES = _craft_phrase(0, (71, 66, 63, 61)) + _craft_phrase(3, (64, 59, 56, 54)) + _craft_phrase(6) + _craft_phrase(8) + _craft_phrase(16)
+CRAFT_SECTIONS = [{"name": "Verse", "from": 0, "to": 6}, {"name": "Chorus", "from": 6, "to": 20}]
+# The bars the hook is first heard in, by the craft readings (6.00 to 7.50 s): advice about how soon it arrives names one.
+CRAFT_HOOK_BARS = {4}
+
+
+def bars_named(reply):
+    """Every bar number a reply names: "bar 4", "Bar 4", "bars 4-5", "bars 4 to 6", "bars 4 and 6", "bars 3, 5 and 7".
+    Only a dash, "to" or "through" is a range; "and" and commas list single bars."""
+    out = set()
+    reply = MARKDOWN.sub("", reply)
+    for m in re.finditer(r"\bbars?\s+(\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*)", reply, re.IGNORECASE):
+        parts = re.split(r"\s*(-|\u2013|to|through|and|,|, and)\s*", m.group(1), flags=re.IGNORECASE)
+        nums, links = [int(x) for x in parts[0::2]], [link.lower() for link in parts[1::2]]
+        out.add(nums[0])
+        for a, link, b in zip(nums, links, nums[1:]):
+            out.update(range(a, b + 1) if link in ("-", "\u2013", "to", "through") and 0 < b - a < 64 else (b,))
+    return out
+
+
+# A sentence is split into clauses at a comma not listing bars, a semicolon, colon or dash, and before a word that
+# starts another clause ("after a quiet spot at bar 4"), so a bar is the hook's only when the clause about the hook names it.
+CLAUSE_BREAK = re.compile(r"[;:\u2013\u2014]|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after|while|before|but|although|though|whereas)\b)", re.IGNORECASE)
+# A clause saying where "it" (the hook just asked about) arrives: "It comes in at bars 4 and 5."
+PRONOUN_ARRIVES = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)(?:'s|\s+is)?\s+(?:first\s+|only\s+|already\s+)?"
+                             r"(?:comes?|arrives?|starts?|enters?|lands?|kicks?|appears?|returns?|shows? up|heard|begins?)\b", re.IGNORECASE)
+# "and" joins another claim unless a bar number follows it ("bars 4 and 5"): "The hook first arrives at bar 9 and the
+# chorus starts at bar 4" is two clauses, so bar 4 is the chorus's. A clause about the hook's return is not its first
+# arrival, and one saying where the hook is not ("does not start in bar 4") places nothing.
+RETURN_BREAK = re.compile(r"\s(?=and\s+(?!\d))", re.IGNORECASE)
+RETURNS = re.compile(r"\b(?:returns?|comes?\s+back|again|repeats?|recurs?)\b", re.IGNORECASE)
+NEGATED = re.compile(r"n't\b|\b(?:not|never|no\s+longer)\b", re.IGNORECASE)
+
+
+# Only the bar of the arrival claim itself counts: the first bar phrase after an arrival verb with nothing but small
+# words between ("arrives at bar 9", "waits until bar 4", "is first heard at bar 4", "the hook is in bar 4"), or bars
+# that are the clause's subject ("Bars 3-5 hold the first hook"). "The hook arrives at bar 9 over the groove from bar 4"
+# gives the hook bar 9 alone. A suggestion places nothing ("Move the hook to bar 4", "it should come in at bar 4").
+BAR_PHRASE = r"bars?\s+\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*"
+ARRIVAL = re.compile(r"\b(?:arriv(?:es?|ing)|comes?\s+in|comes?|coming\s+in|starts?|lands?|enters?|heard|kicks?\s+in|"
+                     r"shows?\s+up|begins?|waits?\s+until|appears?|drops?\s+in|hits?|(?:is|'s)(?=\s+(?:first\s+)?(?:in|at|on)\b))"
+                     r"(?:\s+(?:first|only|right|already|in|at|on|around|by|until|from|with|the|start|beginning|of))*\s+(" + BAR_PHRASE + ")",
+                     re.IGNORECASE)
+SUBJECT_BARS = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(" + BAR_PHRASE + r")\s+(?:holds?|carry|carries|has|have|brings?|(?:is|are)\s+where)\b",
+                          re.IGNORECASE)
+SUGGESTION = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(?:move|try|put|shift|bring|consider|check|make|start|cut|let)\b|"
+                        r"\b(?:could|should|would|might|sooner|earlier)\b", re.IGNORECASE)
+
+
+# The hook is the arrival verb's subject only when it is named before the verb and not inside a relative clause or
+# after a preposition ("The guitar that leads into the hook starts in bar 4" places the guitar, not the hook).
+HOOK_NOT_SUBJECT = re.compile(r"\b(?:that|which|who|into|to|toward|towards|before|after|under|behind|from|with|of|than)\b"
+                              r"(?:(?!\bhooks?\b).)*\bhooks?\b", re.IGNORECASE)
+# Markdown emphasis and code marks are not words: "first appears in **bar 4**".
+MARKDOWN = re.compile(r"[*_`]+")
+
+
+def hook_is_subject(clause, verb_at, previous=None):
+    """True when the clause says where "it" arrives and "it" is the hook (the reply opens with it, answering where the
+    hook is, or the clause before names the hook), or names the hook before the arrival verb as its subject."""
+    if PRONOUN_ARRIVES.search(clause):
+        return previous is None or bool(re.search(r"\bhooks?\b", previous, re.IGNORECASE))
+    before = clause[:verb_at]
+    return bool(re.search(r"\bhooks?\b", before, re.IGNORECASE)) and not HOOK_NOT_SUBJECT.search(before)
+
+
+def hook_bars(reply):
+    """The bars a reply gives the hook's first arrival: the bar of the arrival claim in a clause whose subject is the
+    hook, or saying where "it" (the hook) arrives. A bar named in another clause or after the claim, a claim about something else,
+    a clause about a return, a negated one or a suggestion, or a reply that never places the hook, gives none."""
+    reply = MARKDOWN.sub("", reply)
+    clauses = [r for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s) for r in RETURN_BREAK.split(c)]
+    clauses = [c for c in clauses if c.strip()]
+    out = set()
+    for i, c in enumerate(clauses):
+        if not (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c)) \
+                or RETURNS.search(c) or NEGATED.search(c) or SUGGESTION.search(c):
+            continue
+        arrival = ARRIVAL.search(c)
+        if arrival and hook_is_subject(c, arrival.start(), clauses[i - 1] if i else None):
+            out |= bars_named(arrival.group(1))
+        elif (subject := SUBJECT_BARS.search(c)):
+            out |= bars_named(subject.group(1))
+    return out
+
+
+def check_craft_hook(actions, project, reply=""):
+    """Talks about the hook naming the bars the readings give it, and changes no melody for it."""
+    return leaves_melody(actions) and bool(hook_bars(reply) & CRAFT_HOOK_BARS)
+check_craft_hook.reads_reply = True
+
+
 def project(**overrides):
     base = {"bpm": BPM, "instrument": "piano", "notes": MELODY, "drums": DRUMS, "melody_locked": True}
     return {**base, **overrides}
@@ -298,6 +397,9 @@ CASES = [
     ("jazz", "Make it a jazz song.", project(), [], check_jazz),
     ("chords-and-beat", "Add chords and a beat.", project(drums=[]), [], check_chords_and_beat),
     ("to-g-major", "Move the melody into G major.", project(melody_locked=False), [], check_to_g_major),
+    # CRAFT.5: the craft readings the studio sends (CRAFTS); the lock is off, so a melody edit for it fails `did`.
+    ("craft-hook", "Where is my hook, and does the song get to it soon enough?",
+     project(bpm=CRAFT_BPM, notes=CRAFT_NOTES, drums=[], sections=CRAFT_SECTIONS, melody_locked=False), [], check_craft_hook),
 ]
 
 # The song summary the studio sends with a case (actions.js songSummary of its project; tests/test_chat_eval.py
@@ -306,9 +408,20 @@ C_MAJOR = {"key": {"tonic": 0, "mode": "major"}, "chords": []}
 SONGS = {cid: C_MAJOR for cid in ("add-chords", "bass-line", "jazz", "chords-and-beat", "to-g-major")}
 
 
+# The craft readings the studio sends with a case (actions.js craftSummary of its project; tests/test_chat_eval.py checks).
+CRAFTS = {"craft-hook": {
+    "origin": 0,
+    "hook": {"returns": [{"from": 6, "to": 7.5, "section": "Chorus", "variations": []}, {"from": 8, "to": 9.5, "section": "Chorus", "variations": []},
+                         {"from": 16, "to": 17.5, "section": "Chorus", "variations": []}], "heard": 3},
+    "lift": {"sections": ["Verse \u00b7 F\u266f3 to B4, average near D4 \u00b7 0.67 notes a beat \u00b7 0 hits a beat \u00b7 melody",
+                          "Chorus \u00b7 C4 to A4, average near F4 \u00b7 0.54 notes a beat \u00b7 0 hits a beat \u00b7 melody"],
+             "changes": ["The Chorus sits a third higher than the Verse and the melody gets less busy."]},
+    "arrival": {"hook_at": 6, "gaps": [{"from": 9.5, "to": 16}]}}}
+
+
 def request(case):
     cid, message, proj, history, check = case
-    return server.ChatRequest(message=message, project=proj, history=history, song=SONGS.get(cid))
+    return server.ChatRequest(message=message, project=proj, history=history, song=SONGS.get(cid), craft=CRAFTS.get(cid))
 
 
 def score(raw, req, check, proj):
@@ -326,7 +439,8 @@ def score(raw, req, check, proj):
     # Scored on what the model wrote, before the allowlist: a malformed melody edit still tried one.
     if req.project.melody_locked:
         out["lock"] = not any(server.touches_melody({"type": a.get("type"), "track": a.get("track")}) for a in written or [] if isinstance(a, dict))
-    out["did"] = bool(check(plan["actions"], proj)) and out["lock"] is not False
+    done = check(plan["actions"], proj, plan["reply"]) if getattr(check, "reads_reply", False) else check(plan["actions"], proj)
+    out["did"] = bool(done) and out["lock"] is not False
     return out
 
 

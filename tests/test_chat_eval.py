@@ -37,6 +37,8 @@ GOOD = {
     "jazz": [{"type": "set_genre", "genre": "jazz"}],
     "chords-and-beat": [{"type": "generate_harmony", "style": "chords"}, {"type": "add_beat", "groove": "straight", "bars": 4}],
     "to-g-major": [{"type": "transpose", "semitones": 7}],
+    # CRAFT.5: the right answer is words naming the readings' bars, with no edit.
+    "craft-hook": {"reply": "Your hook is the phrase that starts in bar 4; it comes back in bar 5 and again after a long rest.", "actions": []},
 }
 
 
@@ -51,7 +53,7 @@ def scored(cid, raw):
 
 
 def answer(actions):
-    return json.dumps({"reply": "Done.", "actions": actions})
+    return json.dumps(actions if isinstance(actions, dict) else {"reply": "Done.", "actions": actions})
 
 
 def test_every_case_has_a_right_answer_that_scores_full_marks():
@@ -354,3 +356,85 @@ def test_the_short_evaluation_song_needs_the_studio_only_for_make_it_feel(monkey
     assert not asked
     scored("no-drums", answer([{"type": "set_feel", "feeling": "calm"}]))
     assert asked
+
+
+def test_each_case_craft_reading_is_the_one_the_studio_sends():
+    # CRAFT.5: actions.js craftSummary of the case's project, as the studio sends it with the chat request.
+    script = ("import {craftSummary} from './actions.js';"
+              "process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(p => craftSummary(p))))")
+    cases = [c for c in ev.CASES if c[0] in ev.CRAFTS]
+    assert len(cases) == 1
+    assert node_json(script, [c[2] for c in cases]) == [ev.CRAFTS[c[0]] for c in cases]
+    # And the bars the scorer looks for are the ones the prompt gives the hook's first hearing.
+    prompt = server.chat_messages(ev.request(cases[0]))[-1]["content"]
+    assert "The hook is first heard at bar 4, 6.00 s in." in prompt and ev.CRAFT_HOOK_BARS == {4}
+
+
+@pytest.mark.parametrize("reply, actions, did", [
+    ("The hook starts in bar 4.", [], True),
+    ("Bars 3-5 hold the first hook.", [], True),
+    ("It comes in at bars 4 and 5.", [{"type": "set_tempo", "bpm": 110}], True),
+    # Naming no bar, or another bar, is not advice about this song's hook.
+    ("Your hook comes in early, which is great.", [], False),
+    ("Look at bar 9, where the melody rests.", [], False),
+    ("It arrives around 6 seconds in.", [], False),
+    # Moving the melody for the reading is not what was asked.
+    ("I moved the hook to bar 4.", [{"type": "transpose", "semitones": 2}], False),
+    # The right bar given to something else, or a list that skips it, is not the hook's bar.
+    ("The hook first arrives at bar 9. There is a quiet spot at bar 4.", [], False),
+    ("Check bars 3 and 5 for the hook.", [], False),
+    ("Bar 4 is quiet. Your hook comes in at bar 9.", [], False),
+    # A bar in another clause of the hook's sentence, or a reply that never places the hook, is not the hook's bar.
+    ("The hook first arrives at bar 9, after a quiet spot at bar 4.", [], False),
+    ("Bar 4 is quiet. The melody opens out later.", [], False),
+    ("The melody rests in bar 9 while the hook waits until bar 4.", [], True),
+    ("It is quiet at bar 4, and the hook comes at bar 9.", [], False),
+    ("Your hook lands in bar 4, after the verse's two phrases in bars 1 to 3.", [], True),
+    # Only an affirmative first arrival counts: not where the hook is not, nor where it comes back.
+    ("The hook does not start in bar 4. It first starts in bar 5.", [], False),
+    ("The hook first arrives at bar 9 and returns at bar 4.", [], False),
+    ("It never shows up in bar 4; the hook lands in bar 9.", [], False),
+    ("The hook arrives in bar 4 and comes back in bar 5.", [], True),
+    ("The hook first arrives at bar 9 and the chorus starts at bar 4.", [], False),
+    ("The hook starts in bar 4 and you hear it again in bar 5.", [], True),
+    # Only the bar of the arrival claim: not a bar after it that belongs to something else, nor a suggestion.
+    ("The hook first arrives at bar 9 over the groove from bar 4.", [], False),
+    ("The hook first arrives at bar 9. Move the hook to bar 4 so listeners hear it sooner.", [], False),
+    ("The hook arrives at bar 9; it should come in at bar 4.", [], False),
+    ("The hook is first heard at bar 4, over the groove from bar 1.", [], True),
+    ("Your hook is in bar 4.", [], True),
+    # The hook must be the arrival's subject, and markdown around a bar is not part of it.
+    ("The hook starts in bar 9. The guitar that leads into the hook starts in bar 4.", [], False),
+    ("The hook first appears in **bar 4**, about six seconds in.", [], True),
+    ("The chorus starts at bar 4 with the hook.", [], False),
+    # "It" is the hook only when the reply opens with it or the clause before names the hook (review round 7).
+    ("The hook first enters at bar 9. The guitar adds contrast. It comes in at bar 4.", [], False),
+    ("The hook is the rising line. It comes in at bar 4.", [], True),
+    ("Bars 3 THROUGH 5 hold the first hook.", [], True),
+    # Right advice with a melody edit is not what was asked: the lock refuses the edit.
+    ("The hook starts in bar 4.", [{"type": "transpose", "semitones": 2}], False),
+])
+def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
+    got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))
+    assert got["json"] and got["did"] is did, got
+
+
+def test_the_craft_check_refuses_a_melody_edit_even_with_the_right_bar():
+    # The lock strips a melody edit before the check sees it, so the check is asked directly with one it let through.
+    proj = ev.project()
+    assert ev.check_craft_hook([], proj, "The hook starts in bar 4.")
+    for edit in ({"type": "transpose", "semitones": 2}, {"type": "add_note", "m": 60, "t": 1, "d": 0.5}):
+        assert not ev.check_craft_hook([edit], proj, "The hook starts in bar 4."), edit
+
+
+def test_bars_named_reads_any_case_of_its_connectors():
+    assert ev.bars_named("Bars 3 THROUGH 5") == {3, 4, 5} and ev.bars_named("bars 3 To 5") == {3, 4, 5}
+    assert ev.bars_named("BARS 3 AND 5") == {3, 5}
+
+
+def test_bars_named_reads_single_bars_and_ranges():
+    assert ev.bars_named("bar 4, bars 6-8 and Bars 10 to 11; bars 12 and 13") == {4, 6, 7, 8, 10, 11, 12, 13}
+    assert ev.bars_named("no bars here, a crowbar 4") == set()
+    # "and" and commas list bars; only a dash, "to" or "through" is a range.
+    assert ev.bars_named("bars 3 and 5") == {3, 5} and ev.bars_named("bars 3, 5 and 7") == {3, 5, 7}
+    assert ev.bars_named("bars 3 through 5") == {3, 4, 5}
