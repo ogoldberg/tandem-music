@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { HANDLERS, applyActions, feelingActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS } from "../actions.js";
+import { HANDLERS, applyActions, feelingActions, songSummary, MAX_SUMMARY_CHORDS, chatBody, CHAT_BODY_MAX_BYTES, CHAT_LIMITS, craftSummary, CRAFT_LIMITS } from "../actions.js";
 import { CHORD_QUALITIES, generateHarmony, readChords, chordName } from "../harmony.js";
 import { KEY_NAMES } from "../contour.js";
 import { GROOVES, grooveHits, barsToCover } from "../beats.js";
@@ -364,4 +364,63 @@ test("a set_feel the studio cannot run changes nothing and says why", () => {
   assert.deepEqual(p, before);
   assert.deepEqual(problems.map(x => x.type), ["set_feel", "set_feel"]);
   assert.deepEqual(reports, []);
+});
+
+// CRAFT.5: the craft readings the chat request carries.
+const craftBeat = 0.5;
+const craftPhrase = (from, pitches = [60, 62, 69, 67, 65]) =>
+  pitches.map((m, i) => ({ m, t: from + [0, 0.5, 1, 2, 2.5][i] * craftBeat, d: [0.4, 0.4, 0.5, 0.4, 0.5][i] * craftBeat }));
+const craftSong = () => ({
+  bpm: 120, drums: [], harmony: [], voice2: [],
+  notes: [...craftPhrase(0.25, [71, 66, 63, 61]), ...craftPhrase(3, [64, 59, 56, 54]), ...craftPhrase(6), ...craftPhrase(8), ...craftPhrase(16)],
+  sections: [{ name: "Verse", from: 0, to: 6 }, { name: "Chorus", from: 6, to: 20 }],
+});
+
+test("craftSummary carries the hook, the lift, how soon the hook arrives and the long rests", () => {
+  const craft = craftSummary(craftSong(), { end: 20 });
+  assert.equal(craft.origin, 0);
+  assert.deepEqual(craft.hook, { heard: 3, returns: [
+    { from: 6, to: 7.5, section: "Chorus", variations: [] },
+    { from: 8, to: 9.5, section: "Chorus", variations: [] },
+    { from: 16, to: 17.5, section: "Chorus", variations: [] }] });
+  assert.equal(craft.lift.sections.length, 2);
+  assert.match(craft.lift.sections[0], /^Verse · /);
+  assert.deepEqual(craft.lift.changes, ["The Chorus sits a third higher than the Verse and the melody gets less busy."]);
+  assert.deepEqual(craft.arrival, { hook_at: 6, gaps: [{ from: 9.5, to: 16 }] });
+  assert.equal(craft.words, undefined);
+});
+
+test("craftSummary carries a syllable sung against its stress at its note's time", () => {
+  // As in e2e/test_lyrics.py: the unstressed "a" on the downbeat and the stressed "way" a sixteenth later.
+  const craft = craftSummary({ bpm: 100, notes: [{ m: 60, t: 0, d: 0.36 }, { m: 64, t: 0.45, d: 0.36 }], lyrics: "a-way" });
+  assert.deepEqual(craft, { origin: 0, words: [{ t: 0.45, syllable: "way", word: "away", kind: "stress-weak-beat",
+    reason: "\"away\" is stressed on \"way\", but \"a\" falls on a stronger beat." }], arrival: { hook_at: null, gaps: [] } });
+});
+
+test("craftSummary is null when nothing is read, and lists are cut to the server's limits", () => {
+  assert.equal(craftSummary({ bpm: 120, notes: [] }), null);
+  assert.equal(craftSummary({ notes: [{ m: 60, t: 0, d: 1 }] }), null);
+  assert.equal(craftSummary({ bpm: 120, notes: [{ m: 60, t: 0, d: 1 }] }), null);
+  const backend = readFileSync(new URL("../tandem_backend.py", import.meta.url), "utf8");
+  const limit = name => Number(backend.match(new RegExp(`^${name}=(\\d+)$`, "m"))[1]);
+  assert.deepEqual([CRAFT_LIMITS.returns, CRAFT_LIMITS.lift, CRAFT_LIMITS.words, CRAFT_LIMITS.gaps],
+    ["CRAFT_MAX_RETURNS", "CRAFT_MAX_LIFT", "CRAFT_MAX_WORDS", "CRAFT_MAX_GAPS"].map(limit));
+  // Twenty returns of the hook: sixteen are sent, and how many there are in all.
+  const notes = Array.from({ length: 20 }, (_, i) => craftPhrase(i * 4)).flat();
+  const craft = craftSummary({ bpm: 120, notes });
+  assert.equal(craft.hook.returns.length, CRAFT_LIMITS.returns);
+  assert.equal(craft.hook.heard, 20);
+  // A rest running to a song end past what the server takes (a long recording) is left out, the rest kept.
+  const rests = craftSummary({ bpm: 120, notes: [{ m: 60, t: 10, d: 1 }] }, { end: CRAFT_LIMITS.seconds + 1 });
+  assert.deepEqual(rests.arrival.gaps, [{ from: 0, to: 10 }]);
+});
+
+test("chatBody drops the craft readings with the summary when the request is over the limit", () => {
+  const craft = craftSummary(craftSong(), { end: 20 });
+  const body = n => ({ message: "x".repeat(n), project: {}, song: { key: null, chords: [] }, craft });
+  const size = new TextEncoder().encode(JSON.stringify(body(0))).length;
+  assert.deepEqual(JSON.parse(chatBody(body(CHAT_BODY_MAX_BYTES - size))).craft, craft);
+  const over = JSON.parse(chatBody(body(CHAT_BODY_MAX_BYTES - size + 1)));
+  assert.equal(over.craft, undefined);
+  assert.equal(over.song, undefined);
 });

@@ -37,6 +37,8 @@ GOOD = {
     "jazz": [{"type": "set_genre", "genre": "jazz"}],
     "chords-and-beat": [{"type": "generate_harmony", "style": "chords"}, {"type": "add_beat", "groove": "straight", "bars": 4}],
     "to-g-major": [{"type": "transpose", "semitones": 7}],
+    # CRAFT.5: the right answer is words naming the readings' bars, with no edit.
+    "craft-hook": {"reply": "Your hook is the phrase that starts in bar 4; it comes back in bar 5 and again after a long rest.", "actions": []},
 }
 
 
@@ -51,7 +53,7 @@ def scored(cid, raw):
 
 
 def answer(actions):
-    return json.dumps({"reply": "Done.", "actions": actions})
+    return json.dumps(actions if isinstance(actions, dict) else {"reply": "Done.", "actions": actions})
 
 
 def test_every_case_has_a_right_answer_that_scores_full_marks():
@@ -354,3 +356,36 @@ def test_the_short_evaluation_song_needs_the_studio_only_for_make_it_feel(monkey
     assert not asked
     scored("no-drums", answer([{"type": "set_feel", "feeling": "calm"}]))
     assert asked
+
+
+def test_each_case_craft_reading_is_the_one_the_studio_sends():
+    # CRAFT.5: actions.js craftSummary of the case's project, as the studio sends it with the chat request.
+    script = ("import {craftSummary} from './actions.js';"
+              "process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(p => craftSummary(p))))")
+    cases = [c for c in ev.CASES if c[0] in ev.CRAFTS]
+    assert len(cases) == 1
+    assert node_json(script, [c[2] for c in cases]) == [ev.CRAFTS[c[0]] for c in cases]
+    # And the bars the scorer looks for are the ones the prompt gives the hook's first hearing.
+    prompt = server.chat_messages(ev.request(cases[0]))[-1]["content"]
+    assert "The hook is first heard at bar 4, 6.00 s in." in prompt and ev.CRAFT_HOOK_BARS == {4}
+
+
+@pytest.mark.parametrize("reply, actions, did", [
+    ("The hook starts in bar 4.", [], True),
+    ("Bars 3-5 hold the first hook.", [], True),
+    ("It comes in at bars 4 and 5.", [{"type": "set_tempo", "bpm": 110}], True),
+    # Naming no bar, or another bar, is not advice about this song's hook.
+    ("Your hook comes in early, which is great.", [], False),
+    ("Look at bar 9, where the melody rests.", [], False),
+    ("It arrives around 6 seconds in.", [], False),
+    # Moving the melody for the reading is not what was asked.
+    ("I moved the hook to bar 4.", [{"type": "transpose", "semitones": 2}], False),
+])
+def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
+    got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))
+    assert got["json"] and got["did"] is did, got
+
+
+def test_bars_named_reads_single_bars_and_ranges():
+    assert ev.bars_named("bar 4, bars 6-8 and Bars 10 to 11; bars 12 and 13") == {4, 6, 7, 8, 10, 11, 12, 13}
+    assert ev.bars_named("no bars here, a crowbar 4") == set()

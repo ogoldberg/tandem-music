@@ -850,6 +850,55 @@ class FeelMade(BaseModel):
     beat: Literal[("none",)+GROOVES] | None = None
     drums_level: float | None = Field(default=None,ge=-30,le=6,allow_inf_nan=False)
     room: float | None = Field(default=None,ge=0,le=1,allow_inf_nan=False)
+# CRAFT.5: what CRAFT.1 to CRAFT.4 read from the song (actions.js craftSummary, CRAFT_LIMITS), sent with a chat message
+# so the model can talk about the craft naming the song's bars. Readings only: nothing in them is scored.
+CRAFT_MAX_RETURNS=16
+CRAFT_MAX_LIFT=64
+CRAFT_MAX_WORDS=32
+CRAFT_MAX_GAPS=32
+PROSODY_KINDS=("stress-weak-beat","stress-short-low","weak-held-downbeat")
+class _Stretch(BaseModel):
+    model_config=ConfigDict(extra="forbid",populate_by_name=True)
+    from_: float = Field(alias="from",ge=0,le=1200,allow_inf_nan=False)
+    to: float = Field(gt=0,le=1200,allow_inf_nan=False)
+    @model_validator(mode="after")
+    def _order(self):
+        if self.to<=self.from_: raise ValueError("A stretch ends after it starts")
+        return self
+class CraftReturn(_Stretch):
+    """CRAFT.1: one time the hook is heard (hook.js readHook), the marked section it starts in and how it differs."""
+    section: str | None = Field(default=None,min_length=1,max_length=40)
+    variations: list[Annotated[str,Field(min_length=1,max_length=120)]] = Field(default_factory=list,max_length=4)
+class CraftHook(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    returns: list[CraftReturn] = Field(min_length=1,max_length=CRAFT_MAX_RETURNS)
+    heard: int = Field(ge=1,le=4096)
+class CraftLift(BaseModel):
+    """CRAFT.2: lift.js readLift's line for each marked section and for each change from one to the next."""
+    model_config=ConfigDict(extra="forbid")
+    sections: list[Annotated[str,Field(min_length=1,max_length=1000)]] = Field(min_length=2,max_length=CRAFT_MAX_LIFT)
+    changes: list[Annotated[str,Field(min_length=1,max_length=1000)]] = Field(default_factory=list,max_length=CRAFT_MAX_LIFT)
+class CraftWord(BaseModel):
+    """CRAFT.3: a syllable sung against its stress (prosody.js readProsody's mark) and its note's start."""
+    model_config=ConfigDict(extra="forbid")
+    t: float = Field(ge=0,le=600,allow_inf_nan=False)
+    syllable: str = Field(min_length=1,max_length=80)
+    word: str = Field(min_length=1,max_length=80)
+    kind: Literal[PROSODY_KINDS]
+    reason: str = Field(min_length=1,max_length=300)
+class CraftArrival(BaseModel):
+    """CRAFT.4: when the hook is first heard (arrival.js readArrival) and the melody's rests longer than two bars."""
+    model_config=ConfigDict(extra="forbid")
+    hook_at: float | None = Field(default=None,ge=0,le=600,allow_inf_nan=False)
+    gaps: list[_Stretch] = Field(default_factory=list,max_length=CRAFT_MAX_GAPS)
+class CraftReading(BaseModel):
+    """CRAFT.5: the craft readings; `origin` is the bar grid's first bar line (bars.js barOrigin), bar 1's start."""
+    model_config=ConfigDict(extra="forbid")
+    origin: float = Field(ge=0,le=600,allow_inf_nan=False)
+    hook: CraftHook | None = None
+    lift: CraftLift | None = None
+    words: list[CraftWord] = Field(default_factory=list,max_length=CRAFT_MAX_WORDS)
+    arrival: CraftArrival | None = None
 # JAM.1: the session notes the model keeps up to date and the person can edit (conversation.js NOTES_MAX, NOTE_CHARS).
 NOTES_MAX=12
 NOTE_CHARS=160
@@ -878,6 +927,8 @@ class ChatRequest(BaseModel):
     song: SongSummary | None = None
     # MOOD.2: the feeling Make it feel last made on this song, so "darker" has something to be darker than.
     feel: FeelMade | None = None
+    # CRAFT.5: the hook, the lift, the words' stress and how soon the hook arrives, as the studio reads them.
+    craft: CraftReading | None = None
     # JAM.1: the song's session notes, sent by the studio with every message (an empty list before there are any).
     notes: list[SessionNote] | None = Field(default=None,max_length=NOTES_MAX)
 
@@ -1070,6 +1121,45 @@ def song_lines(song: SongSummary, project: ChatProject):
         _note_part("harmony voice",project.voice2,project.voice2_instrument),
         (f"drums: {len(project.drums)} hit{'s' if len(project.drums)>1 else ''} ("+", ".join(f"{n} {k}" for k in DRUMS if (n:=sum(h.k==k for h in project.drums)))+"), "+_span(project.drums,lambda h:0)) if project.drums else "drums: none")))
     return "\n".join(out)+"\n"
+CRAFT_NOTE=("When the request is about the song's craft (the hook, how a section lifts, the words and the tune, how soon "
+    "the hook arrives), talk about these readings in plain words and name the bars, and about what the words say (the "
+    "feeling at their core, the concrete images) when the project has lyrics. They are readings, not scores: nothing in "
+    "them is good or bad, and the person decides. Do not change the melody because of them; suggest, and change the song "
+    "only when asked.\n")
+def craft_bar(t: float, origin: float, bpm: float):
+    """The bar a time falls in, counting bar 1 from the grid's first bar line (4/4); 0 before it (the pickup)."""
+    return math.floor((t-origin)/(240/bpm)+1e-6)+1 if t>=origin-1e-6 else 0
+def _bars(a: float, b: float, origin: float, bpm: float):
+    """The bars a stretch from a to b covers, in words: "bar 5" or "bars 5-6" (b itself is where the next one starts)."""
+    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-1e-3),origin,bpm))
+    name=lambda n:"the pickup" if n==0 else str(n)
+    if first==last: return "the pickup" if first==0 else f"bar {first}"
+    return f"bars {name(first)}-{last}" if first else f"the pickup to bar {last}"
+def craft_lines(craft: CraftReading, bpm: float):
+    """CRAFT.5: the craft readings in words for the prompt, every time with its bars."""
+    bar=240/bpm; o=craft.origin
+    out=[f"Craft readings by the studio (what Tandem shows the person; nothing is scored). Bars count in 4/4 from bar 1 at {o:.2f} s, {bar:.2f} s a bar."]
+    if craft.hook:
+        heard=[]
+        for r in craft.hook.returns:
+            words=f"{_bars(r.from_,r.to,o,bpm)} ({r.from_:.2f} to {r.to:.2f} s"+(f", {r.section}" if r.section else "")+")"
+            if r.variations: words+=": "+" ".join(r.variations).rstrip(".")
+            heard.append(words)
+        more=craft.hook.heard-len(craft.hook.returns)
+        out.append(f"Hook: the melody phrase that comes back most, heard {craft.hook.heard} time{'s' if craft.hook.heard!=1 else ''}: "+"; ".join(heard)+(f"; and {more} more" if more>0 else "")+".")
+    else: out.append("Hook: none yet (no melody phrase comes back).")
+    if craft.arrival:
+        at=craft.arrival.hook_at
+        if at is not None: out.append("The hook is heard from the start." if at<0.05 else f"The hook is first heard at {_bars(at,at,o,bpm)}, {at:.2f} s in.")
+        if craft.arrival.gaps: out.append("Melody rests longer than two bars: "+"; ".join(f"{_bars(g.from_,g.to,o,bpm)} ({g.from_:.2f} to {g.to:.2f} s, {(g.to-g.from_)/bar:.1f} bars)" for g in craft.arrival.gaps)+".")
+    if craft.lift:
+        out.append("Lift, section by section: "+" | ".join(craft.lift.sections))
+        if craft.lift.changes: out.append("From each section to the next: "+" ".join(craft.lift.changes))
+    for w in craft.words:
+        beat=math.floor(((w.t-o)%bar)/(60/bpm)+1e-6)+1 if w.t>=o-1e-6 else None
+        where=f"bar {craft_bar(w.t,o,bpm)} beat {beat}" if beat else "the pickup"
+        out.append(f"Words: \"{w.syllable}\" in \"{w.word}\" at {where} ({w.t:.2f} s) may be sung against its stress: {w.reason}")
+    return "\n".join(out)+"\n"+CRAFT_NOTE
 def chat_messages(req: ChatRequest):
     """The messages /api/chat sends the model after the system prompt (also used by the AI.5 evaluation)."""
     project=req.project.model_dump()
@@ -1099,11 +1189,13 @@ def chat_messages(req: ChatRequest):
     practice=practice_lines(req.practice,req.project.bpm)+PRACTICE_NOTE if req.practice else ""
     # AI.7: the studio's reading of the song, only when the page sent it; without it the prompt is as before.
     summary=song_lines(req.song,req.project) if req.song else ""
+    # CRAFT.5: the craft readings, only when the studio sent them; without them the prompt is as before.
+    craft=craft_lines(req.craft,req.project.bpm) if req.craft else ""
     # MOOD.2: the feeling last made, only when the studio sent one; without it the prompt is as before.
     feel=("Feel: the arrangement was last made "+json.dumps(req.feel.model_dump(exclude_none=True),separators=(",",":"))+" with set_feel.\n") if req.feel else ""
     # JAM.1: the session notes and how to keep them, only when the studio sent them; without them the prompt is as before.
     notes=notes_lines(req.notes)+NOTES_NOTE if req.notes is not None else ""
-    return prior+[{"role":"user","content":genre+feel+notes+summary+"Current project: "+json.dumps(project)[:18000]+"\n"+lock+practice+"Request: "+req.message}]
+    return prior+[{"role":"user","content":genre+feel+notes+summary+craft+"Current project: "+json.dumps(project)[:18000]+"\n"+lock+practice+"Request: "+req.message}]
 def chat_plan(raw, req: ChatRequest):
     """The reply and the allowed actions from the model's text: parsed, allowlisted and clamped, and
     with melody lock on, every melody change left out. Raises ValueError when the text is not JSON."""
