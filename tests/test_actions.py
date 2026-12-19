@@ -528,6 +528,17 @@ def studio_craft(project, end=None):
     return json.loads(done.stdout)
 
 
+def test_the_lift_of_a_song_without_a_melody_reaches_the_prompt():
+    drums = [{"k": "snare" if i % 2 else "kick", "t": i * 0.5} for i in range(8)]
+    sections = [{"name": "Intro", "from": 0, "to": 2}, {"name": "Chorus", "from": 2, "to": 4}]
+    project = {"bpm": 120, "notes": [], "drums": drums, "sections": sections}
+    craft = studio_craft(project)
+    assert craft["lift"] and "hook" not in craft and "arrival" not in craft
+    head = server.chat_messages(server.ChatRequest(message="Does my chorus lift?", project=project, craft=craft))[-1]["content"].split("Current project: ")[0]
+    assert "Hook: none yet (no melody phrase comes back).\n" in head
+    assert "Sections: Intro bar 1 (0.00 to 2.00 s); Chorus bar 2 (2.00 to 4.00 s).\nLift, section by section: " in head
+
+
 def test_the_studios_craft_readings_are_ones_the_server_takes():
     beat = 0.5
     def phrase(start, pitches=(60, 62, 69, 67, 65)):

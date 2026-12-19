@@ -165,12 +165,15 @@ export function songSummary(project, { key } = {}) {
 export const CRAFT_LIMITS = Object.freeze({ returns: 16, variations: 4, lift: 64, liftChars: 1000, words: 32, wordChars: 80, reasonChars: 300, gaps: 32, seconds: 1200 });
 export function craftSummary(project, { key, lengths = {}, present, end } = {}) {
   const notes = Array.isArray(project?.notes) ? project.notes : [], bpm = project?.bpm;
-  if (!notes.length || !(Number.isFinite(bpm) && bpm > 0)) return null;
+  if (!(Number.isFinite(bpm) && bpm > 0)) return null;
+  // The lift is read from every part, so a song with drums and sections but no melody still has one; the hook, the
+  // words and the arrival are the melody's and need its notes.
+  const melody = notes.length > 0;
   let origin;
   try { origin = barOrigin(project); } catch { return null; }
   const L = CRAFT_LIMITS, out = { origin };
   let hookAt = null;
-  try {
+  if (melody) try {
     const hook = readHook(project, { key });
     if (hook.returns.length) {
       hookAt = hook.returns[0].from;
@@ -190,12 +193,12 @@ export function craftSummary(project, { key, lengths = {}, present, end } = {}) 
     if (lift.sections.length >= 2 && lift.sections.every(s => fits(s.text)) && lift.changes.every(c => fits(c.text)))
       out.lift = { sections: lift.sections.slice(0, L.lift).map(s => s.text), changes: lift.changes.slice(0, L.lift).map(c => c.text) };
   } catch { /* as above */ }
-  try {
+  if (melody) try {
     const marks = readProsody({ notes, lyrics: project.lyrics, bpm, origin }).marks
       .filter(m => m.syllable.length <= L.wordChars && m.word.length <= L.wordChars && m.reason.length <= L.reasonChars);
     if (marks.length) out.words = marks.slice(0, L.words).map(m => ({ t: round3(notes[m.note].t), syllable: m.syllable, word: m.word, kind: m.kind, reason: m.reason }));
   } catch { /* as above */ }
-  try {
+  if (melody) try {
     const arrival = readArrival(project, { end, hookAt });
     out.arrival = { hook_at: arrival.hook ? round3(arrival.hook.at) : null, gaps: arrival.gaps.filter(g => g.to <= L.seconds).slice(0, L.gaps).map(g => ({ from: round3(g.from), to: round3(g.to) })) };
   } catch { /* as above */ }

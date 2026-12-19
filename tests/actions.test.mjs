@@ -406,6 +406,17 @@ test("craftSummary sends a pinned grid's origin at full precision", () => {
   assert.equal(craft.hook.returns[0].from, 4.464);
 });
 
+test("craftSummary reads the lift of a song with sections and drums but no melody", () => {
+  // Song shape shows this song's lift, so the chat gets it too; the hook, words and arrival need a melody.
+  const drums = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5].map((t, i) => ({ k: i % 2 ? "snare" : "kick", t }));
+  const craft = craftSummary({ bpm: 120, notes: [], drums, sections: [{ name: "Intro", from: 0, to: 2 }, { name: "Chorus", from: 2, to: 4 }] });
+  assert.ok(craft && craft.lift, JSON.stringify(craft));
+  assert.equal(craft.lift.sections.length, 2);
+  assert.equal(craft.hook, undefined);
+  assert.equal(craft.words, undefined);
+  assert.equal(craft.arrival, undefined);
+});
+
 test("craftSummary is null when nothing is read, and lists are cut to the server's limits", () => {
   assert.equal(craftSummary({ bpm: 120, notes: [] }), null);
   assert.equal(craftSummary({ notes: [{ m: 60, t: 0, d: 1 }] }), null);

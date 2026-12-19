@@ -397,6 +397,12 @@ def test_each_case_craft_reading_is_the_one_the_studio_sends():
     ("The hook arrives in bar 4 and comes back in bar 5.", [], True),
     ("The hook first arrives at bar 9 and the chorus starts at bar 4.", [], False),
     ("The hook starts in bar 4 and you hear it again in bar 5.", [], True),
+    # Only the bar of the arrival claim: not a bar after it that belongs to something else, nor a suggestion.
+    ("The hook first arrives at bar 9 over the groove from bar 4.", [], False),
+    ("The hook first arrives at bar 9. Move the hook to bar 4 so listeners hear it sooner.", [], False),
+    ("The hook arrives at bar 9; it should come in at bar 4.", [], False),
+    ("The hook is first heard at bar 4, over the groove from bar 1.", [], True),
+    ("Your hook is in bar 4.", [], True),
 ])
 def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
     got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))

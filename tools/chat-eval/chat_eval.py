@@ -310,14 +310,34 @@ RETURNS = re.compile(r"\b(?:returns?|comes?\s+back|again|repeats?|recurs?)\b", r
 NEGATED = re.compile(r"n't\b|\b(?:not|never|no\s+longer)\b", re.IGNORECASE)
 
 
+# Only the bar of the arrival claim itself counts: the first bar phrase after an arrival verb with nothing but small
+# words between ("arrives at bar 9", "waits until bar 4", "is first heard at bar 4", "the hook is in bar 4"), or bars
+# that are the clause's subject ("Bars 3-5 hold the first hook"). "The hook arrives at bar 9 over the groove from bar 4"
+# gives the hook bar 9 alone. A suggestion places nothing ("Move the hook to bar 4", "it should come in at bar 4").
+BAR_PHRASE = r"bars?\s+\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*"
+ARRIVAL = re.compile(r"\b(?:arriv(?:es?|ing)|comes?\s+in|comes?|coming\s+in|starts?|lands?|enters?|heard|kicks?\s+in|"
+                     r"shows?\s+up|begins?|waits?\s+until|appears?|drops?\s+in|hits?|(?:is|'s)(?=\s+(?:first\s+)?(?:in|at|on)\b))"
+                     r"(?:\s+(?:first|only|right|already|in|at|on|around|by|until|from|with|the|start|beginning|of))*\s+(" + BAR_PHRASE + ")",
+                     re.IGNORECASE)
+SUBJECT_BARS = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(" + BAR_PHRASE + r")\s+(?:holds?|carry|carries|has|have|brings?|(?:is|are)\s+where)\b",
+                          re.IGNORECASE)
+SUGGESTION = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(?:move|try|put|shift|bring|consider|check|make|start|cut|let)\b|"
+                        r"\b(?:could|should|would|might|sooner|earlier)\b", re.IGNORECASE)
+
+
 def hook_bars(reply):
-    """The bars a reply gives the hook's first arrival: those named in the clauses about the hook, or saying where "it"
-    arrives. A bar named in another clause, a clause about a return or a negated one, or a reply that never places the
-    hook, gives none."""
+    """The bars a reply gives the hook's first arrival: the bar of the arrival claim in a clause about the hook, or
+    saying where "it" arrives. A bar named in another clause or after the claim, a clause about a return, a negated one
+    or a suggestion, or a reply that never places the hook, gives none."""
     clauses = [r for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s) for r in RETURN_BREAK.split(c)]
     placing = [c for c in clauses if (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c))
-               and not RETURNS.search(c) and not NEGATED.search(c)]
-    return set().union(*map(bars_named, placing))
+               and not RETURNS.search(c) and not NEGATED.search(c) and not SUGGESTION.search(c)]
+    out = set()
+    for c in placing:
+        claim = ARRIVAL.search(c) or SUBJECT_BARS.search(c)
+        if claim:
+            out |= bars_named(claim.group(1))
+    return out
 
 
 def check_craft_hook(actions, project, reply=""):
