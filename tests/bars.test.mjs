@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as bars from "../bars.js";
-import { BEATS_PER_BAR, barSeconds, beatSeconds, barOrigin, barGrid, barNumber, cleanGrid, snapToBar, barsBetween, pickup, songBars, pinnedSpeeds, pinnedSpeedText, speedChange } from "../bars.js";
+import { BEATS_PER_BAR, barSeconds, beatSeconds, barOrigin, barGrid, barNumber, cleanGrid, snapToBar, barsBetween, pickup, songBars, pinnedSpeeds, pinnedSpeedText, speedChange, fileTempo, fileGrid } from "../bars.js";
 import * as groove from "../groove.js";
 import * as beats from "../beats.js";
 import * as harmony from "../harmony.js";
@@ -143,6 +143,25 @@ test("cleanGrid takes an origin inside the first bar only", () => {
     assert.throws(() => cleanGrid(bad, BPM), /bar grid/, JSON.stringify(bad));
   }
   assert.throws(() => barOrigin({ bpm: BPM, notes: [], drums: [], grid: { origin: 5 } }), /within the first bar/);
+});
+
+test("a file's grid is checked at the tempo it will play at (FIX.12)", () => {
+  assert.deepEqual([20, 45, 100, 220, 400, "90", undefined, "x"].map(fileTempo), [45, 45, 100, 220, 220, 90, 100, 100]);
+  // At 20 beats a minute a bar is 12 s, but the song plays at 45, where it is 5.33 s.
+  assert.throws(() => fileGrid({ origin: 7 }, 20), e => e.message === "This song's bars are set for 20 beats a minute, and Tandem "
+    + "plays 45 to 220. At 45 they would not start within the first bar.");
+  assert.deepEqual(fileGrid({ origin: 5 }, 20), { origin: 5 });
+  // At 400 a bar is 0.6 s; the song plays at 220, where it is 1.09 s.
+  assert.deepEqual(fileGrid({ origin: 0.8 }, 400), { origin: 0.8 });
+  assert.throws(() => fileGrid({ origin: 1.2 }, 400), /within the first bar/);
+  // Inside the range, and for a grid that is wrong at any tempo, the message is cleanGrid's.
+  assert.throws(() => fileGrid({ origin: 2.4 }, 100), e => e.message === "The bar grid must start within the first bar");
+  assert.throws(() => fileGrid({ origin: -1 }, 20), e => e.message === "The bar grid must start at 0 seconds or later");
+  assert.equal(fileGrid(null, 20), null);
+  // What is accepted, barOrigin reads at the tempo the song then has.
+  for (const [origin, bpm] of [[5, 20], [0.8, 400], [1.37, 100]]) {
+    assert.equal(barOrigin({ bpm: fileTempo(bpm), notes: [], drums: [], grid: fileGrid({ origin }, bpm) }), origin);
+  }
 });
 
 test("with the grid pinned the speed can only be doubled or halved", () => {
