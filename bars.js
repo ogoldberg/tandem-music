@@ -255,10 +255,29 @@ export function songBars(project, end) {
   return { start: round6(start), bars };
 }
 
+// The speeds the studio plays, in beats a minute.
+export const TEMPO_LIMITS = Object.freeze([45, 220]);
+
+// FIX.12: the tempo a project with `bpm` plays at: inside TEMPO_LIMITS, 100 when it has none.
+export function fileTempo(bpm) {
+  return Math.max(TEMPO_LIMITS[0], Math.min(TEMPO_LIMITS[1], Number(bpm) || 100));
+}
+
+// FIX.12: the `grid` of a project being opened, checked (cleanGrid) at the tempo it will play at, not at the file's own
+// `bpm`: a hand-made file at 20 has a longer first bar than the song has at 45. A grid that only fits at the file's
+// tempo is refused with the reason; its origin is never moved to fit.
+export function fileGrid(grid, bpm) {
+  const plays = fileTempo(bpm), own = Number(bpm) || 100;
+  if (grid != null && own > 0 && own < plays && cleanGrid(grid, own).origin >= barSeconds(plays) - EPS) {
+    throw Error(`This song's bars are set for ${own} beats a minute, and Tandem plays ${TEMPO_LIMITS.join(" to ")}. `
+      + `At ${plays} they would not start within the first bar.`);
+  }
+  return cleanGrid(grid, plays);
+}
+
 // GROW.1: once the grid is pinned the speed can only be doubled or halved, so bar lines stay bar lines (a bar at the
 // new speed is half or twice as long and starts on the same lines). The speeds the song can go to, inside the studio's
 // range: every speed when the grid is not pinned (null).
-export const TEMPO_LIMITS = Object.freeze([45, 220]);
 export function pinnedSpeeds(project) {
   if (project?.grid == null) return null;
   const bpm = Number(project.bpm);

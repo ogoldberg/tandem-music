@@ -212,3 +212,38 @@ def test_with_the_grid_pinned_detect_tempo_says_why_it_keeps_the_speed(studio, t
     expect(page.locator("#status")).to_have_text("Detected tempo: 100 bpm. The song's bars are pinned, so its speed can "
                                                  "only be doubled or halved: 60 beats a minute.")
     expect(page.locator("#bpm")).to_have_value("120")
+
+
+def test_a_file_whose_grid_does_not_fit_the_speed_it_will_play_at_is_refused(studio, tmp_path):
+    page = studio
+    open_song(page, tmp_path, notes=LATER, grid=PINNED, uses=["grid"])
+    show_part(page, "song")
+    page.fill("#chatnotes", "Keep the bridge quiet")
+    page.dispatch_event("#chatnotes", "change")
+    expect(page.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
+    # FIX.12: at 20 beats a minute the grid is inside the first bar (12 s), at the 45 it would play at it is not (5.33 s).
+    project = tmp_path / "slow.json"
+    slow = {"format": "tandem-project", "version": 1, "bpm": 20, "instrument": "piano", "melody_locked": True,
+            "drums": [], "notes": LATER[:3], "grid": {"origin": 7}, "uses": ["grid"]}
+    project.write_text(json.dumps(slow))
+    page.set_input_files("#projectfile", str(project))
+    expect(page.locator("#status")).to_contain_text(
+        "This song's bars are set for 20 beats a minute, and Tandem plays 45 to 220. At 45 they would not start within "
+        "the first bar.")
+    # The song that was open is as it was, its conversation too: the file is refused before the open song is put away.
+    expect(page.locator("#chatnotes")).to_have_value("Keep the bridge quiet")
+    expect(page.locator("#melodyroll .note")).to_have_count(len(LATER))
+    expect(page.locator("#bpm")).to_have_value(str(BPM))
+    with page.expect_download() as dl:
+        page.click("#save")
+    saved = json.loads(open(dl.value.path()).read())
+    assert (saved["bpm"], saved["grid"], len(saved["notes"])) == (BPM, PINNED, len(LATER))
+    # One that fits at 45 opens there, with its grid where the file put it.
+    project.write_text(json.dumps({**slow, "grid": {"origin": 5}}))
+    page.set_input_files("#projectfile", str(project))
+    expect(page.locator("#status")).to_have_text("Project opened")
+    expect(page.locator("#bpm")).to_have_value("45")
+    with page.expect_download() as dl:
+        page.click("#save")
+    saved = json.loads(open(dl.value.path()).read())
+    assert (saved["bpm"], saved["grid"]) == (45, {"origin": 5})
