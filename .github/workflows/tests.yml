@@ -20,7 +20,13 @@ jobs:
       - run: |
           for lock in requirements.txt requirements-dev.txt requirements-e2e.txt requirements-desktop.txt requirements-models.txt; do
             echo "== $lock"
-            python -m pip_audit -r "$lock" --require-hashes --disable-pip --progress-spinner off
+            # pillow's ImageMath divide crash has no fixed release; only the test locks have pillow
+            # (through matplotlib) and nothing calls ImageMath. tests/test_locks.py holds this exception.
+            ignore=""
+            case "$lock" in
+              requirements-dev.txt|requirements-e2e.txt) ignore="--ignore-vuln GHSA-rr9w-vmjp-9cg9" ;;
+            esac
+            python -m pip_audit -r "$lock" --require-hashes --disable-pip --progress-spinner off $ignore
           done
   backend:
     runs-on: ubuntu-24.04
