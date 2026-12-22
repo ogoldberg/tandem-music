@@ -60,6 +60,9 @@ export function draftDigest(draft) {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
 }
+// JAM.1b: {song, digest}: the song id migrateLegacy gave the legacy draft it last brought in, and that draft's digest,
+// written with them, so a second tab bringing in the same draft at the same time takes that song and writes nothing.
+export const DRAFT_LEGACY_KEY = "draft-legacy";
 // Where versions before STORE.2a kept the draft and versions.
 export const LEGACY_DRAFT_KEY = "tandem-draft";
 export const LEGACY_VERSIONS_KEY = "tandem-versions";
@@ -193,17 +196,18 @@ export async function migrateLegacy(kv, local) {
   } catch {
     return report; // localStorage itself is unavailable: nothing to bring in.
   }
-  const writes = [], clear = [];
+  // JAM.1b: each with the text read here: one an older app wrote again meanwhile is left for the next start.
+  const clear = [];
+  let legacyDraft = null;
 
   if (rawDraft !== null) {
     let draft;
     try { draft = JSON.parse(rawDraft); } catch { draft = undefined; }
     if (draft && typeof draft === "object" && Array.isArray(draft.notes) && Array.isArray(draft.drums)) {
-      writes.push([DRAFT_KEY, draft], [DRAFT_SONG_KEY, newSongId()], [DRAFT_DIGEST_KEY, draftDigest(draft)]);
-      report.draft = true;
+      legacyDraft = draft;
     }
     // A draft the app could never open is dropped, as the old start-up code ignored it.
-    clear.push(LEGACY_DRAFT_KEY);
+    clear.push([LEGACY_DRAFT_KEY, rawDraft]);
   }
 
   let legacyVersions = null;
@@ -234,11 +238,23 @@ export async function migrateLegacy(kv, local) {
       report.problems.push(err.message);
       return 0;
     });
-    if (versionsMoved) clear.push(LEGACY_VERSIONS_KEY);
+    if (versionsMoved) clear.push([LEGACY_VERSIONS_KEY, rawVersions]);
   }
   // #214 review round 22: with the draft's time as it is now beside its song id (DRAFT_STAMP_KEY), read in the same write.
-  if (writes.length) await kv.updateMany([DRAFT_TIME_KEY], ([time]) => [[...writes, ...stampWrites(time)], null]);
-  for (const key of clear) { try { local.removeItem(key); } catch { /* keep going */ } }
+  // JAM.1b: another tab may have brought the same draft in since it was read above. Either it has removed the draft from
+  // localStorage by now (the stored draft may have changed since), or the stored draft is still the one it wrote, under
+  // the song id it gave it (DRAFT_LEGACY_KEY): then nothing is written, so the draft keeps that one song.
+  if (legacyDraft) {
+    const digest = draftDigest(legacyDraft), song = newSongId();
+    report.draft = await kv.updateMany([DRAFT_TIME_KEY, DRAFT_KEY, DRAFT_SONG_KEY, DRAFT_STAMP_KEY, DRAFT_LEGACY_KEY], ([time, nowDraft, nowSong, stamp, brought]) => {
+      let raw = rawDraft;
+      try { raw = local.getItem(LEGACY_DRAFT_KEY); } catch { /* as read above */ }
+      const same = !!nowSong && brought?.song === nowSong && brought.digest === digest && draftDigest(nowDraft) === digest && stamp === draftStamp(time);
+      if (raw !== rawDraft || same) return [[], false];
+      return [[[DRAFT_KEY, legacyDraft], [DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest], [DRAFT_LEGACY_KEY, { song, digest }], ...stampWrites(time)], true];
+    });
+  }
+  for (const [key, raw] of clear) { try { if (local.getItem(key) === raw) local.removeItem(key); } catch { /* keep going */ } }
   return report;
 }
 
