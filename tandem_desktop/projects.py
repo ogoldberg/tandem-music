@@ -1060,6 +1060,10 @@ def read_folder(folder):
     layers = sorted(p.name for p in folder.iterdir() if _extra(p.name))
     for name in sorted(NAMES) + layers:
         path = folder / name
+        if name == CONVERSATION and not _saved_conversation(folder):
+            # JAM.1b: tandem.json does not say Tandem saved one here, so a file at this name is the person's own. It is not
+            # opened, so one Tandem may not read does not stop the project, nor does one still in iCloud (#214 round 5).
+            continue
         if name == CONVERSATION and (path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size > MAX_CONVERSATION))):
             # #214 review round 2: past what Tandem writes, so the person's own file; it stays where it is. Round 3: so is
             # a link, a folder or anything else that is not a plain file at this name: the folder opens without it, as
@@ -1069,10 +1073,8 @@ def read_folder(folder):
         if path.is_symlink():
             raise ProjectError(f"{name} in {folder.name} is a link, not a file; put the file itself in the folder.")
         if not path.exists():
-            # An iCloud Drive file not downloaded to this Mac is a placeholder named .<name>.icloud. #214 review round 5:
-            # for conversation.json only when tandem.json says Tandem saved one here; else it may be the person's own
-            # file, and the folder opens without it, as it did before JAM.1.
-            if (folder / f".{name}.icloud").exists() and (name != CONVERSATION or _saved_conversation(folder)):
+            # An iCloud Drive file not downloaded to this Mac is a placeholder named .<name>.icloud.
+            if (folder / f".{name}.icloud").exists():
                 raise ProjectError(f"{name} is still in iCloud and not on this Mac yet; download the folder in Finder, then open it again.")
             continue
         data = _read_plain(path, folder.name, MAX_BYTES - total)

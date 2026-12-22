@@ -38,7 +38,8 @@ export const MAX_CONVERSATION_BYTES = 1024 * 1024;
 
 // #214 review round 33: a lone surrogate anywhere (a hand-made or damaged file) as the replacement character, as
 // String.prototype.toWellFormed does: the server refuses one, so a kept turn or note with one would fail every request.
-const wellFormed = s => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+// JAM.1b: a whole pair is matched first and kept, so no lookbehind is needed (Safari before 16.4 cannot parse one).
+const wellFormed = s => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, m => m.length === 2 ? m : "\uFFFD");
 
 // Text made well formed and cut to at most n UTF-16 units, without leaving half of a two-unit character at the end
 // (the server refuses a lone surrogate).

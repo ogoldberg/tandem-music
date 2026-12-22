@@ -1827,6 +1827,49 @@ def test_a_full_disk_at_tandem_json_never_leaves_the_project_without_its_convers
         assert got.get("conversation.json") == talks[after]
 
 
+def refuse_to_open(monkeypatch, path):
+    """Opening `path` fails as a file this person may not read does (chmod 0 does not stop root)."""
+    real = os.open
+
+    def refuse(name, *args, **kwargs):
+        if str(name) == str(path):
+            raise OSError(errno.EACCES, "Permission denied")
+        return real(name, *args, **kwargs)
+    monkeypatch.setattr(pj.os, "open", refuse)
+
+
+def test_an_unreadable_conversation_json_stops_open_only_when_tandem_saved_one(tmp_path, monkeypatch):
+    # JAM.1b: a project saved before JAM.1 beside the person's own conversation.json, which Tandem may not read, opens
+    # without it; one tandem.json names is the song's, so Open says why it cannot be read.
+    older = tmp_path / "Older"
+    older.mkdir()
+    pj.write_folder(older, pj.files_from_bundle(bundle({"original.wav": wav_bytes()})))
+    (older / "conversation.json").write_bytes(TALK)
+    refuse_to_open(monkeypatch, older / "conversation.json")
+    files = pj.read_folder(older)
+    assert json.loads(files["project.json"]) == PROJECT and "original.wav" in files and "conversation.json" not in files
+    assert "conversation" not in json.loads(files["tandem.json"])
+    monkeypatch.undo()
+    assert (older / "conversation.json").read_bytes() == TALK
+
+    saved = tmp_path / "Saved"
+    saved.mkdir()
+    pj.write_folder(saved, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    refuse_to_open(monkeypatch, saved / "conversation.json")
+    with pytest.raises(pj.ProjectError, match="conversation.json in Saved could not be read: Permission denied"):
+        pj.read_folder(saved)
+    monkeypatch.undo()
+    # A save stopped before its tandem.json was finished names it as pending only.
+    meta = json.loads((saved / "tandem.json").read_bytes())
+    pending = {"project": meta.pop("conversation_project"), "sha": meta.pop("conversation_sha")}
+    del meta["conversation"]
+    (saved / "tandem.json").write_text(json.dumps({**meta, "conversation_pending": pending}))
+    assert pj.read_folder(saved)["conversation.json"] == TALK
+    refuse_to_open(monkeypatch, saved / "conversation.json")
+    with pytest.raises(pj.ProjectError, match="conversation.json in Saved could not be read: Permission denied"):
+        pj.read_folder(saved)
+
+
 def test_a_conversation_still_in_icloud_is_asked_for_only_when_tandem_saved_one(tmp_path):
     # #214 review round 5: a folder whose conversation.json is still in iCloud opens without it unless its tandem.json
     # says Tandem saved one there (an older folder's placeholder may be the person's own file).

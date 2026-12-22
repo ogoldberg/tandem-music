@@ -1,6 +1,6 @@
 // JAM.1: the conversation belongs to the song (conversation.js), and its request stays under the server's body cap.
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
 import * as conversation from "../conversation.js";
 import {
@@ -40,6 +40,26 @@ test("a lone surrogate in a turn or a note is kept as the replacement character,
   const [turn] = cleanTurns([{ role: "user", content: "old " + hi + " lyric " + lo + lo + hi }]);
   assert.equal(turn.content, "old \uFFFD lyric \uFFFD\uFFFD\uFFFD");
   assert.ok(turn.content.isWellFormed());
+});
+
+// JAM.1b: every order of a high half, a low half and a letter, five long, against the engine's own toWellFormed.
+test("lone surrogates are replaced exactly as toWellFormed replaces them", () => {
+  const units = [String.fromCharCode(0xd83c), String.fromCharCode(0xdfb8), "a"];
+  let texts = [""];
+  for (let n = 0; n < 5; n++) {
+    texts = texts.flatMap(t => units.map(u => t + u));
+    for (const t of texts) assert.equal(cleanNote(t), t.toWellFormed(), JSON.stringify(t));
+  }
+  assert.equal(texts.length, 243);
+});
+
+// JAM.1b: Safari and iOS WebKit before 16.4 cannot parse a regular-expression lookbehind, and one anywhere in a module a
+// page imports stops the whole page.
+test("no page or module the studio ships has a regular-expression lookbehind", () => {
+  const root = new URL("../", import.meta.url);
+  const shipped = readdirSync(root).filter(name => /\.(js|html)$/.test(name));
+  for (const name of ["index.html", "capture.html", "conversation.js", "sw.js"]) assert.ok(shipped.includes(name), name);
+  for (const name of shipped) assert.doesNotMatch(readFileSync(new URL(name, root), "utf8"), /\(\?<[=!]/, name);
 });
 
 test("an imported conversation with a lone surrogate in a turn is sent as well-formed text", async () => {
