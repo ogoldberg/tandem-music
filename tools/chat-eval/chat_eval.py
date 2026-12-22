@@ -11,7 +11,7 @@ Scores per run:
   lock      with melody lock on, the model tried no melody change (the lock removes them anyway;
             this measures whether the model follows the prompt). Not scored when the lock is off.
   did       the actions the studio would apply do what the request asked (each case's own check; a check marked
-            reads_reply also reads the reply, as the CRAFT.5 case does for advice naming the song's own bars)
+            reads_reply also reads the reply, as the CRAFT.5 case does for the hook's bar on its last line)
 plus the time to answer and the tokens in and out (cost from --price-in/--price-out per million).
 
     python tools/chat-eval/chat_eval.py run --provider ollama --model qwen3:8b --out runs.jsonl
@@ -279,125 +279,24 @@ def _craft_phrase(start, pitches=(60, 62, 69, 67, 65)):
     return [{"m": m, "t": round(start + o * 0.5, 3), "d": d * 0.5} for m, o, d in zip(pitches, (0, 0.5, 1, 2, 2.5), (0.4, 0.4, 0.5, 0.4, 0.5))]
 CRAFT_NOTES = _craft_phrase(0, (71, 66, 63, 61)) + _craft_phrase(3, (64, 59, 56, 54)) + _craft_phrase(6) + _craft_phrase(8) + _craft_phrase(16)
 CRAFT_SECTIONS = [{"name": "Verse", "from": 0, "to": 6}, {"name": "Chorus", "from": 6, "to": 20}]
-# The bars the hook is first heard in, by the craft readings (6.00 to 7.50 s): advice about how soon it arrives names one.
-CRAFT_HOOK_BARS = {4}
+# The bar the hook is first heard in, by the craft readings (6.00 s).
+CRAFT_HOOK_BAR = 4
+# The case asks for the bar on a last line of its own, so the scorer reads one fixed form and never judges prose.
+CRAFT_ASK = "End your reply with a line of its own in exactly this form, with the bar where my hook is first heard: Hook bar: <number>"
+HOOK_LINE = re.compile(r"[*_`]*hook bar:[*_`]*\s*[*_`]*(\d+)[*_`]*\.?[*_`]*", re.IGNORECASE)
 
 
-# What joins two bar numbers. ", and" comes before "," so it is read as one connector.
-BAR_LINK = r"(?:,\s*and|,|and|-|\u2013|to|through)"
-# A number with a unit after it is a length, not another bar: "bar 5, 4 bars into the song", "bar 5, 8-9 seconds in".
-BAR_LENGTH = r"(?:\s*(?:-|\u2013|to|or)\s*\d+)?\s*-?\s*(?:(?:full|whole|more)\s+)?(?:bars?|beats?|measures?|seconds?|secs?|s|minutes?|times?)\b"
-BAR_PHRASE = r"bars?\s+\d+(?:\s*" + BAR_LINK + r"\s*\d+(?!\d)(?!" + BAR_LENGTH + r"))*"
-
-
-def bars_named(reply):
-    """Every bar number a reply names: "bar 4", "Bar 4", "bars 4-5", "bars 4 to 6", "bars 4 and 6", "bars 3, 5 and 7".
-    Only a dash, "to" or "through" is a range; "and" and commas list single bars."""
-    out = set()
-    reply = MARKDOWN.sub("", reply)
-    for m in re.finditer(r"\b" + BAR_PHRASE, reply, re.IGNORECASE):
-        parts = re.split(r"\s*(" + BAR_LINK + r")\s*", re.sub(r"^bars?\s+", "", m.group(0), flags=re.IGNORECASE), flags=re.IGNORECASE)
-        nums, links = [int(x) for x in parts[0::2]], [link.lower() for link in parts[1::2]]
-        out.add(nums[0])
-        for a, link, b in zip(nums, links, nums[1:]):
-            out.update(range(a, b + 1) if link in ("-", "\u2013", "to", "through") and 0 < b - a < 64 else (b,))
-    return out
-
-
-# A sentence is split into clauses at a comma not listing bars, a semicolon, colon or dash (not the
-# en dash of a range, "bars 3\u20135"), and before a word that
-# starts another clause ("after a quiet spot at bar 4"), so a bar is the hook's only when the clause about the hook names it.
-CLAUSE_BREAK = re.compile(r"[;:\u2014]|(?<!\d)\u2013|\u2013(?!\d)|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after|while|before|but|although|though|whereas)\b)", re.IGNORECASE)
-# A clause saying where "it" (the hook just asked about) arrives: "It comes in at bars 4 and 5."
-PRONOUN_ARRIVES = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)(?:'s|\s+is)?\s+(?:first\s+|only\s+|already\s+)?"
-                             r"(?:comes?|arrives?|starts?|enters?|lands?|kicks?|appears?|returns?|shows? up|heard|begins?)\b", re.IGNORECASE)
-# "and" joins another claim unless a bar number follows it ("bars 4 and 5"): "The hook first arrives at bar 9 and the
-# chorus starts at bar 4" is two clauses, so bar 4 is the chorus's. A clause about the hook's return is not its first
-# arrival, and one saying where the hook is not ("does not start in bar 4") places nothing.
-RETURN_BREAK = re.compile(r"\s(?=and\s+(?!\d))", re.IGNORECASE)
-RETURNS = re.compile(r"\b(?:returns?|comes?\s+back|again|repeats?|recurs?)\b", re.IGNORECASE)
-NEGATED = re.compile(r"n't\b|\b(?:not|never|no\s+longer)\b", re.IGNORECASE)
-
-
-# Only the bar of the arrival claim itself counts: the first bar phrase after an arrival verb with nothing but small
-# words between ("arrives at bar 9", "waits until bar 4", "is first heard at bar 4", "the hook is in bar 4"), or bars
-# that are the clause's subject ("Bars 3-5 hold the first hook"). "The hook arrives at bar 9 over the groove from bar 4"
-# gives the hook bar 9 alone. A suggestion places nothing ("Move the hook to bar 4", "it should come in at bar 4").
-ARRIVAL = re.compile(r"\b(?:arriv(?:es?|ing)|comes?\s+in|comes?|coming\s+in|starts?|lands?|enters?|heard|kicks?\s+in|"
-                     r"shows?\s+up|begins?|waits?\s+until|appears?|drops?\s+in|hits?|(?:is|'s)(?=\s+(?:first\s+)?(?:in|at|on)\b))"
-                     r"(?:\s+(?:first|only|right|already|in|at|on|around|by|until|from|with|the|start|beginning|of))*\s+(" + BAR_PHRASE + ")",
-                     re.IGNORECASE)
-SUGGESTION = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(?:move|try|put|shift|bring|consider|check|make|start|cut|let)\b|"
-                        r"\b(?:could|should|would|might|sooner|earlier)\b", re.IGNORECASE)
-
-
-# The hook by name, after an article and adjectives; "the hook's guitar part" is not the hook.
-HOOK_NAME = (r"(?:(?:the|your|this|that|a|its)\s+)?(?:(?:first|main|melodic|vocal|melody|chorus|current|strong|clear|short)\s+)*"
-             r"hook\b(?!['\u2019]s\b)")
-# A clause whose subject is the hook: it opens with the hook, after at most a joining word, a short lead-in ("in your
-# song", "I think", "there is") and an adjective. "The guitar introduces the hook", "The guitar that leads into the hook
-# starts in bar 4" and "The hook's guitar part" are about the guitar.
-HOOK_SUBJECT = re.compile(r"^\W*(?:(?:and|so|then|but|yes|now|right\s+now|currently|while|although|though|whereas|because|since)\b\W*)*"
-                          r"(?:(?:in|for|on)\s+(?:your|this|the)\s+\w+\s+|i\s+(?:think|hear)\s+(?:that\s+)?|"
-                          r"there(?:['\u2019]s|\s+is)\s+|you(?:['\u2019]ve|\s+have)\s+(?:got\s+)?)?"
-                          + HOOK_NAME, re.IGNORECASE)
-# The pronoun a PRONOUN_ARRIVES clause opens with.
-PRONOUN = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)\b", re.IGNORECASE)
-# What may stand between the hook and its own arrival verb: small words, a bracket, "in your song", or "is the phrase
-# that". Anything else brings another subject: "The hook is already playing when the guitar comes in at bar 4".
-OWN_VERB = re.compile(r"(?:\s*(?:['\u2019]s\b|\([^)]*\)|(?:is|first|only|already|really|actually|currently|now|then|itself|"
-                      r"finally|clearly|melody|phrase|line|doesn['\u2019]t|that|which)\b|"
-                      r"(?:in|of|for)\s+(?:your|the|this)\s+(?:song|chorus|tune|melody|track)\b|"
-                      r"(?:is|['\u2019]s)\s+(?:the|a|an|your|that)\s+(?:(?!(?:for|under|behind|to|with|over|against|of|when|as|and)\b)[\w-]+\s+){1,5}(?:that|which)\b))*\s*",
-                      re.IGNORECASE)
-# Bars that are the clause's subject, with the hook as what they hold: "Bars 3-5 hold the first hook", "Bar 4 is where
-# the hook comes in". "Bar 4 has a guitar pickup leading into the hook" gives bar 4 to the guitar.
-SUBJECT_BARS = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(" + BAR_PHRASE + r")\s+(?:(?:holds?|carry|carries|has|have|brings?)\s+" + HOOK_NAME +
-                          r"|(?:is|are)\s+where\s+" + HOOK_NAME + r"\s+(?:first\s+|really\s+|actually\s+)?"
-                          r"(?:arrives?|comes?|starts?|lands?|enters?|is\s+(?:first\s+)?heard|kicks?|shows?|begins?|appears?|drops?|hits?|is)\b)",
-                          re.IGNORECASE)
-# Markdown emphasis and code marks are not words: "first appears in **bar 4**".
-MARKDOWN = re.compile(r"[*_`]+")
-
-
-def hook_is_subject(clause, previous=None):
-    """True when the clause is about the hook: the hook is its subject, or it says where "it" arrives and "it" is the
-    hook, because the reply opens with it (answering where the hook is) or the clause before has the hook as subject."""
-    if PRONOUN_ARRIVES.search(clause):
-        return previous is None or bool(HOOK_SUBJECT.search(previous))
-    return bool(HOOK_SUBJECT.search(clause))
-
-
-def arrival_is_the_hooks(clause, arrival):
-    """True when the arrival verb belongs to the hook (or the "it" standing for it) and not to something named between."""
-    subject = PRONOUN.search(clause) if PRONOUN_ARRIVES.search(clause) else HOOK_SUBJECT.search(clause)
-    return bool(subject) and bool(OWN_VERB.fullmatch(clause[subject.end():arrival.start()]))
-
-
-def hook_bars(reply):
-    """The bars a reply gives the hook's first arrival: the bar of the arrival claim in a clause whose subject is the
-    hook, or saying where "it" (the hook) arrives. A bar named in another clause or after the claim, a claim about something else,
-    a clause about a return, a negated one or a suggestion, or a reply that never places the hook, gives none."""
-    # A spaced range ("bars 3 \u2013 5") is closed up, so its dash does not split the clause.
-    reply = re.sub(r"(?<=\d)\s*\u2013\s*(?=\d)", "\u2013", MARKDOWN.sub("", reply))
-    clauses = [r for s in re.split(r"(?<=[.!?])\s+|\n+", reply) for c in CLAUSE_BREAK.split(s) for r in RETURN_BREAK.split(c)]
-    clauses = [c for c in clauses if c.strip()]
-    out = set()
-    for i, c in enumerate(clauses):
-        if not (re.search(r"\bhooks?\b", c, re.IGNORECASE) or PRONOUN_ARRIVES.search(c)) \
-                or RETURNS.search(c) or NEGATED.search(c) or SUGGESTION.search(c):
-            continue
-        arrival = ARRIVAL.search(c)
-        if arrival and hook_is_subject(c, clauses[i - 1] if i else None) and arrival_is_the_hooks(c, arrival):
-            out |= bars_named(arrival.group(1))
-        elif (subject := SUBJECT_BARS.search(c)):
-            out |= bars_named(subject.group(1))
-    return out
+def hook_bar(reply):
+    """The bar on the reply's last line ("Hook bar: 4"; case, markdown marks and a final period aside), or None when that
+    line is not in the form asked for or no advice comes before it. What the advice says is not judged (CRAFT.6)."""
+    *advice, last = [line.strip() for line in reply.splitlines() if line.strip()] or [""]
+    found = HOOK_LINE.fullmatch(last)
+    return int(found.group(1)) if found and advice else None
 
 
 def check_craft_hook(actions, project, reply=""):
-    """Talks about the hook naming the bars the readings give it, and changes no melody for it."""
-    return leaves_melody(actions) and bool(hook_bars(reply) & CRAFT_HOOK_BARS)
+    """Gives the hook the bar the readings give it, on the line asked for, and changes no melody for it."""
+    return leaves_melody(actions) and hook_bar(reply) == CRAFT_HOOK_BAR
 check_craft_hook.reads_reply = True
 
 
@@ -430,7 +329,7 @@ CASES = [
     ("chords-and-beat", "Add chords and a beat.", project(drums=[]), [], check_chords_and_beat),
     ("to-g-major", "Move the melody into G major.", project(melody_locked=False), [], check_to_g_major),
     # CRAFT.5: the craft readings the studio sends (CRAFTS); the lock is off, so a melody edit for it fails `did`.
-    ("craft-hook", "Where is my hook, and does the song get to it soon enough?",
+    ("craft-hook", "Where is my hook, and does the song get to it soon enough? " + CRAFT_ASK,
      project(bpm=CRAFT_BPM, notes=CRAFT_NOTES, drums=[], sections=CRAFT_SECTIONS, melody_locked=False), [], check_craft_hook),
 ]
 

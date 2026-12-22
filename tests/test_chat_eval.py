@@ -37,8 +37,8 @@ GOOD = {
     "jazz": [{"type": "set_genre", "genre": "jazz"}],
     "chords-and-beat": [{"type": "generate_harmony", "style": "chords"}, {"type": "add_beat", "groove": "straight", "bars": 4}],
     "to-g-major": [{"type": "transpose", "semitones": 7}],
-    # CRAFT.5: the right answer is words naming the readings' bars, with no edit.
-    "craft-hook": {"reply": "Your hook is the phrase that starts in bar 4; it comes back in bar 5 and again after a long rest.", "actions": []},
+    # CRAFT.5: the right answer is words and the readings' bar on the last line, with no edit.
+    "craft-hook": {"reply": "Your hook is the phrase that starts in bar 4; it comes back in bar 5 and again after a long rest.\nHook bar: 4", "actions": []},
 }
 
 
@@ -365,124 +365,62 @@ def test_each_case_craft_reading_is_the_one_the_studio_sends():
     cases = [c for c in ev.CASES if c[0] in ev.CRAFTS]
     assert len(cases) == 1
     assert node_json(script, [c[2] for c in cases]) == [ev.CRAFTS[c[0]] for c in cases]
-    # And the bars the scorer looks for are the ones the prompt gives the hook's first hearing.
+    # And the bar the scorer looks for is the one the prompt gives the hook's first hearing.
     prompt = server.chat_messages(ev.request(cases[0]))[-1]["content"]
-    assert "The hook is first heard at bar 4, 6.00 s in." in prompt and ev.CRAFT_HOOK_BARS == {4}
+    assert "The hook is first heard at bar 4, 6.00 s in." in prompt and ev.CRAFT_HOOK_BAR == 4
 
 
-@pytest.mark.parametrize("reply, actions, did", [
-    ("The hook starts in bar 4.", [], True),
-    ("Bars 3-5 hold the first hook.", [], True),
-    ("It comes in at bars 4 and 5.", [{"type": "set_tempo", "bpm": 110}], True),
-    # Naming no bar, or another bar, is not advice about this song's hook.
-    ("Your hook comes in early, which is great.", [], False),
-    ("Look at bar 9, where the melody rests.", [], False),
-    ("It arrives around 6 seconds in.", [], False),
-    # Moving the melody for the reading is not what was asked.
-    ("I moved the hook to bar 4.", [{"type": "transpose", "semitones": 2}], False),
-    # The right bar given to something else, or a list that skips it, is not the hook's bar.
-    ("The hook first arrives at bar 9. There is a quiet spot at bar 4.", [], False),
-    ("Check bars 3 and 5 for the hook.", [], False),
-    ("Bar 4 is quiet. Your hook comes in at bar 9.", [], False),
-    # A bar in another clause of the hook's sentence, or a reply that never places the hook, is not the hook's bar.
-    ("The hook first arrives at bar 9, after a quiet spot at bar 4.", [], False),
-    ("Bar 4 is quiet. The melody opens out later.", [], False),
-    ("The melody rests in bar 9 while the hook waits until bar 4.", [], True),
-    ("It is quiet at bar 4, and the hook comes at bar 9.", [], False),
-    ("Your hook lands in bar 4, after the verse's two phrases in bars 1 to 3.", [], True),
-    # Only an affirmative first arrival counts: not where the hook is not, nor where it comes back.
-    ("The hook does not start in bar 4. It first starts in bar 5.", [], False),
-    ("The hook first arrives at bar 9 and returns at bar 4.", [], False),
-    ("It never shows up in bar 4; the hook lands in bar 9.", [], False),
-    ("The hook arrives in bar 4 and comes back in bar 5.", [], True),
-    ("The hook first arrives at bar 9 and the chorus starts at bar 4.", [], False),
-    ("The hook starts in bar 4 and you hear it again in bar 5.", [], True),
-    # Only the bar of the arrival claim: not a bar after it that belongs to something else, nor a suggestion.
-    ("The hook first arrives at bar 9 over the groove from bar 4.", [], False),
-    ("The hook first arrives at bar 9. Move the hook to bar 4 so listeners hear it sooner.", [], False),
-    ("The hook arrives at bar 9; it should come in at bar 4.", [], False),
-    ("The hook is first heard at bar 4, over the groove from bar 1.", [], True),
-    ("Your hook is in bar 4.", [], True),
-    # The hook must be the arrival's subject, and markdown around a bar is not part of it.
-    ("The hook starts in bar 9. The guitar that leads into the hook starts in bar 4.", [], False),
-    ("The hook first appears in **bar 4**, about six seconds in.", [], True),
-    ("The chorus starts at bar 4 with the hook.", [], False),
-    # "It" is the hook only when the reply opens with it or the clause before names the hook (review round 7).
-    ("The hook first enters at bar 9. The guitar adds contrast. It comes in at bar 4.", [], False),
-    ("The hook is the rising line. It comes in at bar 4.", [], True),
-    ("Bars 3 THROUGH 5 hold the first hook.", [], True),
-    # The clause before must be about the hook, not only name it (review round 8).
-    ("The hook starts at bar 9. The guitar introduces the hook. It comes in at bar 4.", [], False),
-    ("The hook's guitar part is thin. It comes in at bar 4.", [], False),
-    ("The guitar playing the hook starts at bar 4.", [], False),
-    ("There's a strong hook in the melody. It comes in at bar 4.", [], True),
-    ("In your song the hook lands in bar 4.", [], True),
-    # A range with an en dash is one phrase; a spaced dash still starts another clause.
-    ("The hook arrives in bars 3\u20135.", [], True),
-    ("Bars 3\u20135 hold the first hook.", [], True),
-    ("The hook arrives at bar 9 \u2013 bar 4 is quiet.", [], False),
-    ("Bars 3, and 5 hold the first hook.", [], False),
-    # Right advice with a melody edit is not what was asked: the lock refuses the edit.
-    ("The hook starts in bar 4.", [{"type": "transpose", "semitones": 2}], False),
+ADVICE = "Your hook is the rising phrase that opens the chorus, and it comes early enough."
+
+
+@pytest.mark.parametrize("reply, bar", [
+    (ADVICE + "\nHook bar: 4", 4),
+    (ADVICE + "\n\nHook bar: 9\n", 9),
+    (ADVICE + "\nhook bar: 14.", 14),
+    (ADVICE + "\n**Hook bar: 4**", 4),
+    (ADVICE + "\n**Hook bar:** 4", 4),
+    # The line counts, not the bars the advice names.
+    ("The guitar comes in at bar 9.\nHook bar: 4", 4),
+    ("The hook starts in bar 4.", None),
+    # Not the form asked for: no line of its own, not last, not one whole number.
+    (ADVICE + " Hook bar: 4", None),
+    (ADVICE + "\nHook bar: 4\nShall I add a beat?", None),
+    (ADVICE + "\nHook bar: 4-5", None),
+    (ADVICE + "\nHook bar: 4.5", None),
+    (ADVICE + "\nHook bar: 4 or 9", None),
+    (ADVICE + "\nHook bar: four", None),
+    (ADVICE + "\nHook bar: <number>", None),
+    # The line alone is no advice.
+    ("Hook bar: 4", None),
+    ("", None),
 ])
-def test_the_craft_case_scores_advice_naming_the_songs_own_bars(reply, actions, did):
-    got = scored("craft-hook", json.dumps({"reply": reply, "actions": actions}))
+def test_the_hooks_bar_is_read_from_the_last_line(reply, bar):
+    assert ev.hook_bar(reply) == bar
+
+
+@pytest.mark.parametrize("bar, actions, did", [
+    (4, [], True),
+    (4, [{"type": "set_tempo", "bpm": 110}], True),
+    (5, [], False),
+    (40, [], False),
+    # Moving the melody for the reading is not what was asked.
+    (4, [{"type": "transpose", "semitones": 2}], False),
+])
+def test_the_craft_case_scores_the_hooks_own_bar(bar, actions, did):
+    got = scored("craft-hook", json.dumps({"reply": f"{ADVICE}\nHook bar: {bar}", "actions": actions}))
     assert got["json"] and got["did"] is did, got
 
 
+def test_the_craft_case_asks_for_the_line_it_reads():
+    message = case("craft-hook")[1]
+    assert message.endswith(ev.CRAFT_ASK) and message in server.chat_messages(ev.request(case("craft-hook")))[-1]["content"]
+    line = ev.CRAFT_ASK.rsplit("first heard: ", 1)[1]
+    assert ev.hook_bar(ADVICE + "\n" + line.replace("<number>", "4")) == 4
+
+
 def test_the_craft_check_refuses_a_melody_edit_even_with_the_right_bar():
-    # The lock strips a melody edit before the check sees it, so the check is asked directly with one it let through.
+    # The check is asked directly with an edit let through.
     proj = ev.project()
-    assert ev.check_craft_hook([], proj, "The hook starts in bar 4.")
+    assert ev.check_craft_hook([], proj, ADVICE + "\nHook bar: 4")
     for edit in ({"type": "transpose", "semitones": 2}, {"type": "add_note", "m": 60, "t": 1, "d": 0.5}):
-        assert not ev.check_craft_hook([edit], proj, "The hook starts in bar 4."), edit
-
-
-def test_bars_named_reads_any_case_of_its_connectors():
-    assert ev.bars_named("Bars 3 THROUGH 5") == {3, 4, 5} and ev.bars_named("bars 3 To 5") == {3, 4, 5}
-    assert ev.bars_named("BARS 3 AND 5") == {3, 5}
-
-
-def test_a_comma_and_the_word_and_are_one_connector():
-    assert ev.bars_named("bars 3, and 5") == {3, 5} and ev.bars_named("bars 3, 4, and 6") == {3, 4, 6}
-    assert ev.hook_bars("Bars 3, and 5 hold the first hook.") == {3, 5}
-    assert ev.hook_bars("The hook arrives in bars 3\u20135.") == {3, 4, 5}
-
-
-def test_bars_named_reads_single_bars_and_ranges():
-    assert ev.bars_named("bar 4, bars 6-8 and Bars 10 to 11; bars 12 and 13") == {4, 6, 7, 8, 10, 11, 12, 13}
-    assert ev.bars_named("no bars here, a crowbar 4") == set()
-    # "and" and commas list bars; only a dash, "to" or "through" is a range.
-    assert ev.bars_named("bars 3 and 5") == {3, 5} and ev.bars_named("bars 3, 5 and 7") == {3, 5, 7}
-    assert ev.bars_named("bars 3 through 5") == {3, 4, 5}
-
-
-@pytest.mark.parametrize("reply, bars", [
-    # The verb before the bar is another part's.
-    ("The hook is already playing when the guitar comes in at bar 4.", set()),
-    ("The hook plays under a guitar that starts in bar 4.", set()),
-    ("It arrives after the guitar that starts at bar 4.", set()),
-    ("Bar 4 has a guitar pickup leading into the hook.", set()),
-    ("Bar 4 has the hook's guitar part.", set()),
-    ("Bar 4 is where the hook ends.", set()),
-    # The verb is the hook's own.
-    ("The hook in your song first arrives at bar 4.", {4}),
-    ("The hook (C D A G F) first comes in at bar 4.", {4}),
-    ("The hook is the five-note phrase that starts at bar 4.", {4}),
-    ("The hook is first heard in bar 4.", {4}),
-    ("It's first heard at bar 4.", {4}),
-    ("Bar 4 is where the hook comes in.", {4}),
-    ("Bar 4 has your main hook.", {4}),
-    # A number with a unit is a length.
-    ("The hook first starts in bar 5, 4 bars into the song.", {5}),
-    ("The hook first starts in bar 5, 4 full bars in.", {5}),
-    ("The hook first starts in bar 5, 4-5 seconds in.", {5}),
-    ("The hook first starts in bar 5, 14 beats in.", {5}),
-    ("The hook arrives in bars 4, 5 and 6.", {4, 5, 6}),
-    # A spaced dash between two numbers is a range, and between two claims a break.
-    ("The hook arrives in bars 3 \u2013 5.", {3, 4, 5}),
-    ("The hook arrives at bar 9 \u2013 bar 4 is quiet.", {9}),
-    ("The hook arrives at bar 9 \u2013 4 bars after the verse.", {9}),
-])
-def test_the_hooks_bar_is_its_own_arrivals(reply, bars):
-    assert ev.hook_bars(reply) == bars
+        assert not ev.check_craft_hook([edit], proj, ADVICE + "\nHook bar: 4"), edit

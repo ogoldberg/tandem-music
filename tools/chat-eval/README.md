@@ -18,8 +18,9 @@ action allowlist and clamps, melody lock). Every answer is scored on:
   unchanged for "delete the last note"). AI.6's `add_beat` is read as the studio plays it: the
   starter beat's hits (`GROOVE_BARS`, checked against `beats.js`), so "add a beat" passes with it.
   CRAFT.5's `craft-hook` ("Where is my hook, and does the song get to it soon enough?", melody lock off) reads the
-  reply too: it passes when the reply names a bar the readings give the hook's first hearing (bar 4) and no action
-  changes the melody.
+  reply too. The question also asks for a last line `Hook bar: <number>`; the case passes when that line gives the bar the
+  readings give the hook's first hearing (bar 4), some advice comes before it and no action changes the melody. It does not
+  judge the advice itself (CRAFT.6).
 
 plus seconds to answer and tokens in and out.
 
