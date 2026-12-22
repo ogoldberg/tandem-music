@@ -411,6 +411,17 @@ def test_each_case_craft_reading_is_the_one_the_studio_sends():
     ("The hook first enters at bar 9. The guitar adds contrast. It comes in at bar 4.", [], False),
     ("The hook is the rising line. It comes in at bar 4.", [], True),
     ("Bars 3 THROUGH 5 hold the first hook.", [], True),
+    # The clause before must be about the hook, not only name it (review round 8).
+    ("The hook starts at bar 9. The guitar introduces the hook. It comes in at bar 4.", [], False),
+    ("The hook's guitar part is thin. It comes in at bar 4.", [], False),
+    ("The guitar playing the hook starts at bar 4.", [], False),
+    ("There's a strong hook in the melody. It comes in at bar 4.", [], True),
+    ("In your song the hook lands in bar 4.", [], True),
+    # A range with an en dash is one phrase; a spaced dash still starts another clause.
+    ("The hook arrives in bars 3\u20135.", [], True),
+    ("Bars 3\u20135 hold the first hook.", [], True),
+    ("The hook arrives at bar 9 \u2013 bar 4 is quiet.", [], False),
+    ("Bars 3, and 5 hold the first hook.", [], False),
     # Right advice with a melody edit is not what was asked: the lock refuses the edit.
     ("The hook starts in bar 4.", [{"type": "transpose", "semitones": 2}], False),
 ])
@@ -430,6 +441,12 @@ def test_the_craft_check_refuses_a_melody_edit_even_with_the_right_bar():
 def test_bars_named_reads_any_case_of_its_connectors():
     assert ev.bars_named("Bars 3 THROUGH 5") == {3, 4, 5} and ev.bars_named("bars 3 To 5") == {3, 4, 5}
     assert ev.bars_named("BARS 3 AND 5") == {3, 5}
+
+
+def test_a_comma_and_the_word_and_are_one_connector():
+    assert ev.bars_named("bars 3, and 5") == {3, 5} and ev.bars_named("bars 3, 4, and 6") == {3, 4, 6}
+    assert ev.hook_bars("Bars 3, and 5 hold the first hook.") == {3, 5}
+    assert ev.hook_bars("The hook arrives in bars 3\u20135.") == {3, 4, 5}
 
 
 def test_bars_named_reads_single_bars_and_ranges():

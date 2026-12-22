@@ -400,13 +400,16 @@ test("craftSummary carries a syllable sung against its stress at its note's time
     reason: "\"away\" is stressed on \"way\", but \"a\" falls on a stronger beat." }], arrival: { hook_at: null, gaps: [] } });
 });
 
-test("craftSummary leaves out a hook return shorter than a millisecond", () => {
+test("craftSummary sends a hook return shorter than a millisecond as one millisecond", () => {
   // Tiny notes make returns whose ends round onto their starts, which the server refuses (to must be after from).
-  const p = { bpm: 120, drums: [], notes: [10, 12].flatMap(t => [{ m: 60, t, d: 0.0003 }, { m: 62, t: t + 0.0001, d: 0.0003 }]) };
-  const craft = craftSummary(p);
-  for (const r of craft?.hook?.returns ?? []) assert.ok(r.to > r.from, JSON.stringify(r));
-  // The arrival is still the studio's first hook, whether or not its return could be listed.
-  assert.equal(craft?.arrival?.hook_at ?? null, readArrival(p).hook ? round(readArrival(p).hook.at) : null);
+  // With the hook from 0.25 s there is no long rest either, so the hook alone has to carry the readings.
+  for (const starts of [[10, 12], [0.25, 2.25]]) {
+    const p = { bpm: 120, drums: [], notes: starts.flatMap(t => [{ m: 60, t, d: 0.0003 }, { m: 62, t: t + 0.0001, d: 0.0003 }]) };
+    const craft = craftSummary(p);
+    assert.deepEqual(craft.hook.returns.map(r => [r.from, r.to]), starts.map(t => [t, round(t + 0.001)]));
+    assert.equal(craft.hook.heard, readHook(p).returns.length);
+    assert.equal(craft.arrival.hook_at, round(readArrival(p).hook.at));
+  }
 });
 
 test("craftSummary keeps the hook's first arrival and count when only its first return collapses", () => {
@@ -416,7 +419,7 @@ test("craftSummary keeps the hook's first arrival and count when only its first 
   assert.ok(studio, "the studio reads a hook");
   assert.equal(craft.arrival.hook_at, round(studio.at));
   assert.equal(craft.hook.heard, readHook(p).returns.length);
-  assert.ok(craft.hook.returns.length < craft.hook.heard);
+  assert.equal(craft.hook.returns.length, craft.hook.heard);
   for (const r of craft.hook.returns) assert.ok(r.to > r.from, JSON.stringify(r));
 });
 

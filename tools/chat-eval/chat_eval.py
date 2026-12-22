@@ -283,13 +283,18 @@ CRAFT_SECTIONS = [{"name": "Verse", "from": 0, "to": 6}, {"name": "Chorus", "fro
 CRAFT_HOOK_BARS = {4}
 
 
+# What joins two bar numbers. ", and" comes before "," so it is read as one connector.
+BAR_LINK = r"(?:,\s*and|,|and|-|\u2013|to|through)"
+BAR_PHRASE = r"bars?\s+\d+(?:\s*" + BAR_LINK + r"\s*\d+)*"
+
+
 def bars_named(reply):
     """Every bar number a reply names: "bar 4", "Bar 4", "bars 4-5", "bars 4 to 6", "bars 4 and 6", "bars 3, 5 and 7".
     Only a dash, "to" or "through" is a range; "and" and commas list single bars."""
     out = set()
     reply = MARKDOWN.sub("", reply)
-    for m in re.finditer(r"\bbars?\s+(\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*)", reply, re.IGNORECASE):
-        parts = re.split(r"\s*(-|\u2013|to|through|and|,|, and)\s*", m.group(1), flags=re.IGNORECASE)
+    for m in re.finditer(r"\b" + BAR_PHRASE, reply, re.IGNORECASE):
+        parts = re.split(r"\s*(" + BAR_LINK + r")\s*", re.sub(r"^bars?\s+", "", m.group(0), flags=re.IGNORECASE), flags=re.IGNORECASE)
         nums, links = [int(x) for x in parts[0::2]], [link.lower() for link in parts[1::2]]
         out.add(nums[0])
         for a, link, b in zip(nums, links, nums[1:]):
@@ -297,9 +302,10 @@ def bars_named(reply):
     return out
 
 
-# A sentence is split into clauses at a comma not listing bars, a semicolon, colon or dash, and before a word that
+# A sentence is split into clauses at a comma not listing bars, a semicolon, colon or dash (not the
+# en dash of a range, "bars 3\u20135"), and before a word that
 # starts another clause ("after a quiet spot at bar 4"), so a bar is the hook's only when the clause about the hook names it.
-CLAUSE_BREAK = re.compile(r"[;:\u2013\u2014]|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after|while|before|but|although|though|whereas)\b)", re.IGNORECASE)
+CLAUSE_BREAK = re.compile(r"[;:\u2014]|(?<!\d)\u2013|\u2013(?!\d)|,(?!\s*(?:and\s+)?\d)|\s(?=(?:after|while|before|but|although|though|whereas)\b)", re.IGNORECASE)
 # A clause saying where "it" (the hook just asked about) arrives: "It comes in at bars 4 and 5."
 PRONOUN_ARRIVES = re.compile(r"^\s*(?:and\s+|then\s+|so\s+)?(?:it|this|that)(?:'s|\s+is)?\s+(?:first\s+|only\s+|already\s+)?"
                              r"(?:comes?|arrives?|starts?|enters?|lands?|kicks?|appears?|returns?|shows? up|heard|begins?)\b", re.IGNORECASE)
@@ -315,7 +321,6 @@ NEGATED = re.compile(r"n't\b|\b(?:not|never|no\s+longer)\b", re.IGNORECASE)
 # words between ("arrives at bar 9", "waits until bar 4", "is first heard at bar 4", "the hook is in bar 4"), or bars
 # that are the clause's subject ("Bars 3-5 hold the first hook"). "The hook arrives at bar 9 over the groove from bar 4"
 # gives the hook bar 9 alone. A suggestion places nothing ("Move the hook to bar 4", "it should come in at bar 4").
-BAR_PHRASE = r"bars?\s+\d+(?:\s*(?:-|\u2013|to|through|and|,|, and)\s*\d+)*"
 ARRIVAL = re.compile(r"\b(?:arriv(?:es?|ing)|comes?\s+in|comes?|coming\s+in|starts?|lands?|enters?|heard|kicks?\s+in|"
                      r"shows?\s+up|begins?|waits?\s+until|appears?|drops?\s+in|hits?|(?:is|'s)(?=\s+(?:first\s+)?(?:in|at|on)\b))"
                      r"(?:\s+(?:first|only|right|already|in|at|on|around|by|until|from|with|the|start|beginning|of))*\s+(" + BAR_PHRASE + ")",
@@ -326,21 +331,24 @@ SUGGESTION = re.compile(r"^\s*(?:and\s+|so\s+|then\s+)?(?:move|try|put|shift|bri
                         r"\b(?:could|should|would|might|sooner|earlier)\b", re.IGNORECASE)
 
 
-# The hook is the arrival verb's subject only when it is named before the verb and not inside a relative clause or
-# after a preposition ("The guitar that leads into the hook starts in bar 4" places the guitar, not the hook).
-HOOK_NOT_SUBJECT = re.compile(r"\b(?:that|which|who|into|to|toward|towards|before|after|under|behind|from|with|of|than)\b"
-                              r"(?:(?!\bhooks?\b).)*\bhooks?\b", re.IGNORECASE)
+# A clause whose subject is the hook: it opens with the hook, after at most a joining word, a short lead-in ("in your
+# song", "I think", "there is") and an adjective. "The guitar introduces the hook", "The guitar that leads into the hook
+# starts in bar 4" and "The hook's guitar part" are about the guitar.
+HOOK_SUBJECT = re.compile(r"^\W*(?:(?:and|so|then|but|yes|now|right\s+now|currently|while|although|though|whereas|because|since)\b\W*)*"
+                          r"(?:(?:in|for|on)\s+(?:your|this|the)\s+\w+\s+|i\s+(?:think|hear)\s+(?:that\s+)?|"
+                          r"there(?:['\u2019]s|\s+is)\s+|you(?:['\u2019]ve|\s+have)\s+(?:got\s+)?)?"
+                          r"(?:(?:the|your|this|that|a|its)\s+)?(?:(?:first|main|melodic|vocal|melody|chorus|current|strong|clear|short)\s+)*"
+                          r"hook\b(?!['\u2019]s\b)", re.IGNORECASE)
 # Markdown emphasis and code marks are not words: "first appears in **bar 4**".
 MARKDOWN = re.compile(r"[*_`]+")
 
 
-def hook_is_subject(clause, verb_at, previous=None):
-    """True when the clause says where "it" arrives and "it" is the hook (the reply opens with it, answering where the
-    hook is, or the clause before names the hook), or names the hook before the arrival verb as its subject."""
+def hook_is_subject(clause, previous=None):
+    """True when the clause is about the hook: the hook is its subject, or it says where "it" arrives and "it" is the
+    hook, because the reply opens with it (answering where the hook is) or the clause before has the hook as subject."""
     if PRONOUN_ARRIVES.search(clause):
-        return previous is None or bool(re.search(r"\bhooks?\b", previous, re.IGNORECASE))
-    before = clause[:verb_at]
-    return bool(re.search(r"\bhooks?\b", before, re.IGNORECASE)) and not HOOK_NOT_SUBJECT.search(before)
+        return previous is None or bool(HOOK_SUBJECT.search(previous))
+    return bool(HOOK_SUBJECT.search(clause))
 
 
 def hook_bars(reply):
@@ -356,7 +364,7 @@ def hook_bars(reply):
                 or RETURNS.search(c) or NEGATED.search(c) or SUGGESTION.search(c):
             continue
         arrival = ARRIVAL.search(c)
-        if arrival and hook_is_subject(c, arrival.start(), clauses[i - 1] if i else None):
+        if arrival and hook_is_subject(c, clauses[i - 1] if i else None):
             out |= bars_named(arrival.group(1))
         elif (subject := SUBJECT_BARS.search(c)):
             out |= bars_named(subject.group(1))

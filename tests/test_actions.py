@@ -555,11 +555,11 @@ def test_the_lift_of_a_song_without_a_melody_reaches_the_prompt():
 
 
 def test_a_hook_of_tiny_notes_is_still_a_reading_the_server_takes():
-    notes = [n for t in (10, 12) for n in ({"m": 60, "t": t, "d": 0.0003}, {"m": 62, "t": t + 0.0001, "d": 0.0003})]
-    craft = studio_craft({"bpm": 120, "drums": [], "notes": notes})
-    if craft is not None:
-        server.CraftReading.model_validate(craft)
-    assert all(r["to"] > r["from"] for r in (craft or {}).get("hook", {}).get("returns", []))
+    # The prompt gives the hook's count and arrival together, with a long rest before it (10 s) and without one (0.25 s).
+    for starts, arrives in (((10, 12), "bar 6, 10.00 s"), ((0.25, 2.25), "bar 1, 0.25 s")):
+        notes = [n for t in starts for n in ({"m": 60, "t": t, "d": 0.0003}, {"m": 62, "t": t + 0.0001, "d": 0.0003})]
+        text = server.craft_lines(server.CraftReading.model_validate(studio_craft({"bpm": 120, "drums": [], "notes": notes})), 120)
+        assert "heard 2 times: " in text and f"The hook is first heard at {arrives} in." in text and "none yet" not in text
 
 
 def test_the_studios_craft_readings_are_ones_the_server_takes():

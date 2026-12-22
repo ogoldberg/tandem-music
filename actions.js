@@ -176,13 +176,12 @@ export function craftSummary(project, { key, lengths = {}, present, end } = {}) 
   if (melody) try {
     const hook = readHook(project, { key });
     // A return shorter than a millisecond would be sent with its end on its start, which the server refuses: it is
-    // left out of the list, but the hook is still heard as often, and first, as the studio reads it.
-    const kept = hook.returns.filter(r => round3(r.to) > round3(r.from));
-    if (hook.returns.length) hookAt = hook.returns[0].from;
-    if (kept.length) {
+    // sent a millisecond long, so the list, the count and the arrival are always the studio's.
+    if (hook.returns.length) {
+      hookAt = hook.returns[0].from;
       out.hook = {
-        returns: kept.slice(0, L.returns).map(r => ({
-          from: round3(r.from), to: round3(r.to),
+        returns: hook.returns.slice(0, L.returns).map(r => ({
+          from: round3(r.from), to: Math.max(round3(r.to), round3(round3(r.from) + 0.001)),
           section: r.section >= 0 ? hook.sections[r.section].name : null,
           variations: r.variations.slice(0, L.variations),
         })),
