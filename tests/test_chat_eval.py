@@ -455,3 +455,34 @@ def test_bars_named_reads_single_bars_and_ranges():
     # "and" and commas list bars; only a dash, "to" or "through" is a range.
     assert ev.bars_named("bars 3 and 5") == {3, 5} and ev.bars_named("bars 3, 5 and 7") == {3, 5, 7}
     assert ev.bars_named("bars 3 through 5") == {3, 4, 5}
+
+
+@pytest.mark.parametrize("reply, bars", [
+    # The verb before the bar is another part's.
+    ("The hook is already playing when the guitar comes in at bar 4.", set()),
+    ("The hook plays under a guitar that starts in bar 4.", set()),
+    ("It arrives after the guitar that starts at bar 4.", set()),
+    ("Bar 4 has a guitar pickup leading into the hook.", set()),
+    ("Bar 4 has the hook's guitar part.", set()),
+    ("Bar 4 is where the hook ends.", set()),
+    # The verb is the hook's own.
+    ("The hook in your song first arrives at bar 4.", {4}),
+    ("The hook (C D A G F) first comes in at bar 4.", {4}),
+    ("The hook is the five-note phrase that starts at bar 4.", {4}),
+    ("The hook is first heard in bar 4.", {4}),
+    ("It's first heard at bar 4.", {4}),
+    ("Bar 4 is where the hook comes in.", {4}),
+    ("Bar 4 has your main hook.", {4}),
+    # A number with a unit is a length.
+    ("The hook first starts in bar 5, 4 bars into the song.", {5}),
+    ("The hook first starts in bar 5, 4 full bars in.", {5}),
+    ("The hook first starts in bar 5, 4-5 seconds in.", {5}),
+    ("The hook first starts in bar 5, 14 beats in.", {5}),
+    ("The hook arrives in bars 4, 5 and 6.", {4, 5, 6}),
+    # A spaced dash between two numbers is a range, and between two claims a break.
+    ("The hook arrives in bars 3 \u2013 5.", {3, 4, 5}),
+    ("The hook arrives at bar 9 \u2013 bar 4 is quiet.", {9}),
+    ("The hook arrives at bar 9 \u2013 4 bars after the verse.", {9}),
+])
+def test_the_hooks_bar_is_its_own_arrivals(reply, bars):
+    assert ev.hook_bars(reply) == bars
