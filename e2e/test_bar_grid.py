@@ -217,6 +217,10 @@ def test_with_the_grid_pinned_detect_tempo_says_why_it_keeps_the_speed(studio, t
 def test_a_file_whose_grid_does_not_fit_the_speed_it_will_play_at_is_refused(studio, tmp_path):
     page = studio
     open_song(page, tmp_path, notes=LATER, grid=PINNED, uses=["grid"])
+    show_part(page, "song")
+    page.fill("#chatnotes", "Keep the bridge quiet")
+    page.dispatch_event("#chatnotes", "change")
+    expect(page.locator("#status")).to_have_text("Kept what Tandem remembers about this song.")
     # FIX.12: at 20 beats a minute the grid is inside the first bar (12 s), at the 45 it would play at it is not (5.33 s).
     project = tmp_path / "slow.json"
     slow = {"format": "tandem-project", "version": 1, "bpm": 20, "instrument": "piano", "melody_locked": True,
@@ -226,7 +230,8 @@ def test_a_file_whose_grid_does_not_fit_the_speed_it_will_play_at_is_refused(stu
     expect(page.locator("#status")).to_contain_text(
         "This song's bars are set for 20 beats a minute, and Tandem plays 45 to 220. At 45 they would not start within "
         "the first bar.")
-    # The song that was open is as it was.
+    # The song that was open is as it was, its conversation too: the file is refused before the open song is put away.
+    expect(page.locator("#chatnotes")).to_have_value("Keep the bridge quiet")
     expect(page.locator("#melodyroll .note")).to_have_count(len(LATER))
     expect(page.locator("#bpm")).to_have_value(str(BPM))
     with page.expect_download() as dl:
