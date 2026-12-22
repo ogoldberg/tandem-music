@@ -117,6 +117,21 @@ def test_ci_audits_every_lock_and_installs_the_auditor_from_its_lock():
     assert "pip_audit" in audit and "--require-hashes" in audit
 
 
+def test_the_only_audit_exception_is_pillows_unfixed_advisory_in_the_test_locks():
+    """GHSA-rr9w-vmjp-9cg9 (ImageMath divide on a crafted TIFF) has no fixed pillow. Only the dev and e2e
+    locks have pillow (matplotlib brings it) and nothing here calls ImageMath. When pillow moves past
+    13.0.0 this fails: remove the exception from the audit job, or check that it is still needed."""
+    text = (ROOT / ".github" / "workflows" / "tests.yml").read_text()
+    audit = text[text.index("\n  audit:"):text.index("\n  backend:")]
+    assert re.findall(r"--ignore-vuln[ =]+([\w-]+)", text) == ["GHSA-rr9w-vmjp-9cg9"]
+    assert re.search(
+        r'ignore=""\n\s*case "\$lock" in\n'
+        r'\s*requirements-dev\.txt\|requirements-e2e\.txt\) ignore="--ignore-vuln GHSA-rr9w-vmjp-9cg9" ;;\n'
+        r"\s*esac\n", audit), "the exception is for the dev and e2e locks only"
+    pillow = {lock: lock_entries(ROOT / lock)["pillow"][0] for lock in LOCKS if "pillow" in lock_entries(ROOT / lock)}
+    assert pillow == {"requirements-dev.txt": "13.0.0", "requirements-e2e.txt": "13.0.0"}
+
+
 def test_ci_installs_the_backend_and_e2e_jobs_from_the_locks():
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text()
     assert "pip install -r requirements-dev.txt" in text
