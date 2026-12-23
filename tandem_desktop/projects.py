@@ -1108,7 +1108,10 @@ def read_folder(folder):
     meta = _folder_meta(folder)
     found = _sidecar(folder) if _names_conversation(meta) else None
     talk = _opened_conversation(folder, meta, _sha256(files[FILES["project"]]), found)
-    if talk is not None and total + len(talk) <= MAX_BYTES:
+    if talk is not None:
+        # #225 review round 2: never opened without it, or the next save here would remove it.
+        if total + len(talk) > MAX_BYTES:
+            raise ProjectError("The project is too large to open.")
         files[CONVERSATION] = talk
     _check(files)
     # #214 review round 11: the Tandem file says it holds the conversation read here, so the studio keeps it.
