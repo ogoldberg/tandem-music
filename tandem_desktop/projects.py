@@ -91,6 +91,8 @@ def _recordings(names):
 MAX_BYTES = 512 * 1024 * 1024
 MAX_NAME = 60
 DEFAULT_NAME = "Tandem project"
+# #225 review round 3: how many times Open reads a folder whose files change while it reads them.
+OPEN_TRIES = 5
 # Files a folder may hold that do not make it "someone else's folder" when saving into it.
 IGNORABLE = frozenset({".DS_Store", "Icon\r", ".localized"})
 
@@ -1072,10 +1074,22 @@ def _sidecar(folder):
 
 
 def read_folder(folder):
-    """A project folder's files, checked as a project, with tandem.json naming it after the folder."""
+    """A project folder's files, checked as a project, with tandem.json naming it after the folder. #225 review round 3:
+    a sync can replace the song's files between two reads, and one song's project.json or tandem.json beside another's
+    conversation.json opened without the conversation, which the next save then removed. So the folder is read again
+    when either is no longer what was read, and refused when it keeps changing."""
     folder = Path(folder)
     if not folder.is_dir():
         raise ProjectError(f"{folder.name} is not a folder.")
+    for _ in range(OPEN_TRIES):
+        files = _read_folder_once(folder)
+        if files is not None:
+            return files
+    raise ProjectError(f"{folder.name} kept changing while it was being opened (it may still be syncing); open it again in a moment.")
+
+
+def _read_folder_once(folder):
+    """`read_folder`'s files from one pass over the folder; None when project.json or tandem.json changed during it."""
     files = {}
     total = 0
     layers = sorted(p.name for p in folder.iterdir() if _extra(p.name))
@@ -1108,6 +1122,8 @@ def read_folder(folder):
     meta = _folder_meta(folder)
     found = _sidecar(folder) if _names_conversation(meta) else None
     talk = _opened_conversation(folder, meta, _sha256(files[FILES["project"]]), found)
+    if _folder_meta(folder) != meta or not _still_holds(folder, FILES["project"], files[FILES["project"]]):
+        return None
     if talk is not None:
         # #225 review round 2: never opened without it, or the next save here would remove it.
         if total + len(talk) > MAX_BYTES:
@@ -1117,6 +1133,14 @@ def read_folder(folder):
     # #214 review round 11: the Tandem file says it holds the conversation read here, so the studio keeps it.
     files[FILES["meta"]] = _meta(files, folder.name, talk=CONVERSATION in files)
     return files
+
+
+def _still_holds(folder, name, data):
+    """Whether the folder's file of this name still has these bytes."""
+    try:
+        return _read_plain(folder / name, folder.name, MAX_BYTES) == data
+    except ProjectError:
+        return False
 
 
 def bundle_from_files(files):
