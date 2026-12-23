@@ -1945,6 +1945,71 @@ def test_a_conversation_whose_tandem_json_arrives_during_open_is_opened_and_kept
     assert pj.read_folder(folder)["conversation.json"] == talk
 
 
+@pytest.mark.parametrize("after", ["project.json", "tandem.json"])
+@pytest.mark.parametrize("other_project", [False, True])
+def test_a_song_synced_while_its_folder_opens_is_opened_whole_and_kept(tmp_path, monkeypatch, after, other_project):
+    # #225 review round 3: a sync that replaces the song's files between Open's reads paired one song's tandem.json (or
+    # project.json) with the other's conversation.json. The song opened without it, and the next save removed the file.
+    folder, incoming = tmp_path / "Song", tmp_path / "Incoming"
+    draft = {"project.json": b'{"notes":[],"drums":[]}'}
+    synced = {"project.json": b'{"notes":[],"drums":[],"bpm":90}'} if other_project else draft
+    note = lambda text: json.dumps({"format": "tandem-conversation", "version": 1, "notes": [text]}).encode()
+    for at, files in ((folder, {**draft, "conversation.json": note("old")}),
+                      (incoming, {**synced, "conversation.json": note("synced")})):
+        at.mkdir()
+        pj.write_folder(at, files)
+    read, read_meta = pj._read_plain, pj._folder_meta
+
+    def sync():
+        if (incoming / "tandem.json").exists():
+            for name in ("project.json", "conversation.json", "tandem.json"):
+                (incoming / name).replace(folder / name)
+
+    def plain(path, *args):
+        data = read(path, *args)
+        if path.name == after == "project.json":
+            sync()
+        return data
+
+    def meta(at):
+        # The reading that decides whether the conversation is this project's, not the earlier one among the song's files.
+        found = read_meta(at)
+        if after == "tandem.json":
+            sync()
+        return found
+
+    monkeypatch.setattr(pj, "_read_plain", plain)
+    monkeypatch.setattr(pj, "_folder_meta", meta)
+    opened = pj.read_folder(folder)
+    monkeypatch.undo()
+    assert not (incoming / "tandem.json").exists()
+    assert opened["project.json"] == synced["project.json"]
+    assert opened["conversation.json"] == note("synced")
+    pj.write_folder(folder, pj.files_from_bundle(pj.bundle_from_files(opened)))
+    assert (folder / "conversation.json").read_bytes() == note("synced")
+
+
+def test_a_folder_that_keeps_changing_while_it_opens_is_refused(tmp_path, monkeypatch):
+    # #225 review round 3: never opened from files of different songs; Open says to try again and changes nothing.
+    pj.write_folder(tmp_path, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    read, count = pj._read_plain, 0
+
+    def sync(path, *args):
+        nonlocal count
+        data = read(path, *args)
+        if path.name == "tandem.json":
+            count += 1
+            path.write_text(json.dumps({**json.loads(data), "synced": count}))
+        return data
+
+    monkeypatch.setattr(pj, "_read_plain", sync)
+    with pytest.raises(pj.ProjectError, match="kept changing while it was being opened"):
+        pj.read_folder(tmp_path)
+    monkeypatch.undo()
+    assert (tmp_path / "conversation.json").read_bytes() == TALK
+    assert pj.read_folder(tmp_path)["conversation.json"] == TALK
+
+
 def test_a_conversation_beside_a_project_saved_without_one_is_not_read(tmp_path):
     # #214 review round 6: the last song's conversation.json coming back (from iCloud, or put back by hand) beside a
     # project whose save wrote none is not that project's: tandem.json says no conversation was saved.
