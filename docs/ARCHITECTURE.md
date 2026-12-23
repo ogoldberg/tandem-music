@@ -479,3 +479,5 @@ The assistant is currently **text only** and uses symbolic notes/drums, not dire
 | tests/ | Python and Node checks |
 | .github/workflows/tests.yml | GitHub Actions tests (audit, backend, transcription, e2e, separation), actions pinned to commit SHAs |
 | e2e/ | Playwright browser end-to-end tests against the real app |
+
+**PROV.1b folder-save races.** Project stages are removed only while both their descriptor identity and bytes still match Tandem's write. A file system without an atomic no-replace move makes `_move_new` fail with the source intact; it does not rename over an `O_EXCL` reservation. Restoring edited credits tries that atomic move first and retains the aside after a hard-link fallback. Before publishing `project.json`, Tandem checks staged bytes and leaves a hidden copy of the prior project available if publication fails its post-check.

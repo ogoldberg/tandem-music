@@ -1173,7 +1173,7 @@ def test_a_replacement_put_in_place_while_the_exclusive_copy_fails_is_kept(tmp_p
         pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"New generated credits"})))
     monkeypatch.undo()
     assert error.value.errno == errno.ENOSPC
-    assert copying and restored == [folder / "made.txt"], "the fault must reach the exclusive copy's put-back branch"
+    assert copying and restored == [], "without an atomic move, recovery must leave the replacement where it is"
     credits = [p.read_bytes() for p in folder.iterdir() if p.name == "made.txt" or p.name.startswith("made-kept-")]
     assert human in credits
 
@@ -1393,6 +1393,11 @@ def test_a_hidden_name_an_earlier_save_left_is_never_overwritten(tmp_path, monke
         monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
     token, calls = pj.secrets.token_hex, iter(["01234567"] * 4)
     monkeypatch.setattr(pj.secrets, "token_hex", lambda size: next(calls, None) or token(size))
+    if not native:
+        with pytest.raises(OSError, match="atomic move"):
+            pj.write_folder(folder, {**files, "made.txt": b"New credits"})
+        assert earlier.read_bytes() == edit and (folder / "made.txt").read_bytes() == b"Old credits"
+        return
     pj.write_folder(folder, {**files, "made.txt": b"New credits"})
     monkeypatch.undo()
     assert earlier.read_bytes() == edit
@@ -1413,9 +1418,16 @@ def test_a_move_to_a_new_name_skips_names_taken_and_replaces_nothing(tmp_path, m
     (tmp_path / "taken").write_bytes(b"Kept")
     (tmp_path / "file").write_bytes(b"Moved")
     names = iter([tmp_path / "taken", tmp_path / "taken", tmp_path / "free"])
-    assert pj._move_new(tmp_path / "file", lambda: next(names)) == tmp_path / "free"
-    assert (tmp_path / "taken").read_bytes() == b"Kept" and (tmp_path / "free").read_bytes() == b"Moved"
-    assert not (tmp_path / "file").exists()
+    if native:
+        assert pj._move_new(tmp_path / "file", lambda: next(names)) == tmp_path / "free"
+        assert (tmp_path / "taken").read_bytes() == b"Kept" and (tmp_path / "free").read_bytes() == b"Moved"
+        assert not (tmp_path / "file").exists()
+    else:
+        with pytest.raises(OSError, match="atomic move"):
+            pj._move_new(tmp_path / "file", lambda: next(names))
+        assert (tmp_path / "taken").read_bytes() == b"Kept" and not (tmp_path / "free").exists()
+        assert (tmp_path / "file").read_bytes() == b"Moved"
+        return
     with pytest.raises(FileNotFoundError):
         pj._move_new(tmp_path / "gone", lambda: tmp_path / "spare")
     assert not (tmp_path / "spare").exists()
@@ -1499,7 +1511,6 @@ def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(
         raise OSError(errno.ENOTSUP, "no hard links or move without replace")
 
     monkeypatch.setattr(pj.os, "link", unsupported)
-    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
     monkeypatch.setattr(pj.os, "write", short)
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": credits})))
     assert (folder / "made.txt").read_bytes() == credits
@@ -1507,6 +1518,123 @@ def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(
     pj.write_folder(folder, pj.files_from_bundle(bundle({"original.wav": wav, "made.txt": b"Newer credits"})))
     monkeypatch.undo()
     assert (folder / "made.txt").read_bytes() == b"Newer credits"
+
+
+def test_move_fallback_leaves_a_replaced_reservation_and_its_source(tmp_path, monkeypatch):
+    """With no atomic no-replace move, a sync replacing the O_EXCL reservation keeps its copy."""
+    source, target = tmp_path / "aside", tmp_path / "reserved"
+    source.write_bytes(b"edited credits")
+    real_open = pj.os.open
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "no atomic no-replace move")
+
+    def replace_reservation(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if flags & os.O_EXCL:
+            replacement = tmp_path / "sync-copy"
+            replacement.write_bytes(b"synced credits")
+            replacement.replace(path)
+        return fd
+
+    monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
+    monkeypatch.setattr(pj.os, "open", replace_reservation)
+    with pytest.raises(OSError, match="atomic move"):
+        pj._move_new(source, lambda: target)
+    assert source.read_bytes() == b"edited credits"
+    assert target.read_bytes() == b"synced credits"
+
+
+def test_link_restore_keeps_edited_credits_aside_if_restored_name_is_removed(tmp_path, monkeypatch):
+    """The hard-link fallback keeps the aside when an editor removes made.txt immediately after link."""
+    aside, target = tmp_path / ".made.txt.aside", tmp_path / "made.txt"
+    aside.write_bytes(b"edited credits")
+
+    def no_move(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "no atomic move")
+
+    link = pj.os.link
+
+    def remove_restored(source, dest, **kwargs):
+        link(source, dest, **kwargs)
+        Path(dest).unlink()
+
+    monkeypatch.setattr(pj, "_rename_noreplace", no_move)
+    monkeypatch.setattr(pj.os, "link", remove_restored)
+    pj._put_back(aside, target)
+    assert not target.exists()
+    assert aside.read_bytes() == b"edited credits"
+
+
+def test_stage_replaced_before_failing_fsync_survives_cleanup(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    fsync = pj.os.fsync
+
+    def replace_then_fail(fd):
+        stage = next(folder.glob(".made.txt.*.tmp"))
+        replacement = folder / "sync-copy"
+        replacement.write_bytes(b"synced stage")
+        replacement.replace(stage)
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(pj.os, "fsync", replace_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        pj._stage_file(folder, "made.txt", b"Tandem credits")
+    assert [path.read_bytes() for path in folder.glob(".made.txt.*.tmp")] == [b"synced stage"]
+
+
+def test_in_place_edit_of_staged_credits_fails_and_keeps_editor_bytes(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    pj.write_folder(folder, {"project.json": b'{"notes":[],"drums":[]}', "made.txt": b"old"})
+    stage = pj._stage_file
+
+    def edit_stage(where, name, data):
+        staged = stage(where, name, data)
+        if name == "made.txt":
+            with staged.open("wb") as editor:
+                editor.write(b"editor credits")
+        return staged
+
+    monkeypatch.setattr(pj, "_stage_file", edit_stage)
+    with pytest.raises(pj.ProjectError, match="changed by another app"):
+        pj.write_folder(folder, {"project.json": b'{"notes":[],"drums":[]}', "made.txt": b"new"})
+    assert any(path.read_bytes() == b"editor credits" for path in folder.glob(".made.txt.*.tmp"))
+
+
+def test_project_stage_edits_are_rejected_and_previous_project_is_recoverable(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = b'{"notes":[{"m":60}],"drums":[]}'
+    pj.write_folder(folder, {"project.json": old})
+    stage, replace = pj._stage_file, pj.os.replace
+
+    def edit_project(where, name, data):
+        staged = stage(where, name, data)
+        if name == "project.json":
+            with staged.open("wb") as editor:
+                editor.write(b'{"notes":[],"drums":[]}')
+        return staged
+
+    monkeypatch.setattr(pj, "_stage_file", edit_project)
+    with pytest.raises(pj.ProjectError, match="changed by another app"):
+        pj.write_folder(folder, {"project.json": b'{"notes":[{"m":62}],"drums":[]}'})
+    monkeypatch.setattr(pj, "_stage_file", stage)
+    assert (folder / "project.json").read_bytes() == old
+
+    def replace_stage_then_publish(source, target):
+        if Path(target).name == "project.json" and str(source).endswith(".tmp"):
+            replacement = folder / "project-sync"
+            replacement.write_bytes(b'{"notes":[],"drums":[]}')
+            replacement.replace(source)
+        return replace(source, target)
+
+    monkeypatch.setattr(pj.os, "replace", replace_stage_then_publish)
+    with pytest.raises(pj.ProjectError, match="changed by another app"):
+        pj.write_folder(folder, {"project.json": b'{"notes":[{"m":64}],"drums":[]}'})
+    assert (folder / "project.json").read_bytes() == b'{"notes":[],"drums":[]}'
+    assert any(path.read_bytes() == old for path in folder.glob(".project.json.*.project-backup"))
 
 
 TALK = json.dumps({"format": "tandem-conversation", "version": 1,
@@ -2224,7 +2352,7 @@ def test_a_first_save_that_could_not_write_its_project_can_be_saved_again_in_the
         pj.write_folder(folder, song)
     assert error.value.errno == errno.ENOSPC
     monkeypatch.undo()
-    assert [p.name for p in folder.iterdir()] == []
+    assert sorted(p.name for p in folder.iterdir()) == []
     pj.write_folder(pj.prepare_save_folder(folder), song)
     got = pj.read_folder(folder)
     assert {name: got.get(name) for name in song} == song
@@ -2306,7 +2434,7 @@ def test_a_failed_first_save_is_taken_back_where_rename_cannot_refuse_to_replace
     monkeypatch.setattr(pj, "_rename_noreplace", unsupported)
     with pytest.raises(OSError):
         pj.write_folder(folder, {**_blank_song("first"), "original.wav": wav_bytes(0.2)})
-    assert [p.name for p in folder.iterdir()] == []
+    assert sorted(p.name for p in folder.iterdir()) == ["conversation.json", "original.wav", "tandem.json"]
 
 
 def test_a_failed_first_save_never_replaces_a_file_at_its_private_name_where_rename_cannot_refuse(tmp_path, monkeypatch):
@@ -2341,7 +2469,7 @@ def test_a_failed_first_save_never_replaces_a_file_at_its_private_name_where_ren
     assert error.value.errno == errno.ENOSPC
     monkeypatch.undo()
     assert {path: path.read_bytes() for path in taken} == taken
-    assert sorted(p.name for p in folder.iterdir()) == sorted(path.name for path in taken)
+    assert sorted(p.name for p in folder.iterdir()) == sorted([*(path.name for path in taken), "conversation.json", "original.wav", "tandem.json"])
 
 
 def test_a_first_save_with_no_spare_descriptor_leaves_nothing_behind(tmp_path, monkeypatch):

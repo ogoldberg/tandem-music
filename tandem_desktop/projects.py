@@ -410,7 +410,7 @@ def _drop_staged(staged):
     """Remove the staging name only while it still names Tandem's file (a file put there meanwhile stays), and close
     the descriptor."""
     try:
-        if _same_file(staged.fd, staged):
+        if _staged_is_ours(staged):
             staged.unlink(missing_ok=True)
     finally:
         os.close(staged.fd)
@@ -438,16 +438,30 @@ def _write_file(folder, name, data):
             # #214 review round 19: the descriptor the rollback needs is taken before the file is put in place, so a
             # save that cannot take one (no spare descriptor) stops with nothing published.
             held = os.dup(tmp.fd)
-        if not _same_file(tmp.fd, tmp):
+        if not _staged_is_ours(tmp):
             raise _changed_while_saved(folder, name)
+        backup = None
+        backup_identity = None
+        if name == FILES["project"] and (folder / name).is_file() and not (folder / name).is_symlink():
+            backup = _hidden(folder, "project-backup", name=name)()
+            _copy_new(folder / name, backup)
+            info = os.lstat(backup)
+            backup_identity = (info.st_dev, info.st_ino)
         os.replace(tmp, folder / name)
         if published is not None:
             old = published.pop(name, None)
             published[name], held = held, None
             if old is not None:
                 os.close(old)
-        if not _same_file(tmp.fd, folder / name):
+        if not _staged_is_ours(tmp, folder / name):
             raise _changed_while_saved(folder, name)
+        if backup is not None:
+            try:
+                info = os.lstat(backup)
+                if (info.st_dev, info.st_ino) == backup_identity:
+                    os.unlink(backup)
+            except FileNotFoundError:
+                pass
     finally:
         if held is not None:
             os.close(held)
@@ -458,12 +472,14 @@ def _stage_file(folder, name, data):
     """Write data beside its final name and sync it; the temporary file's path, a `_Staged` holding its descriptor,
     which `_drop_staged` closes."""
     tmp, fd = _new_tmp(folder, name)
+    progress = []
     try:
-        _write_all(fd, data)
+        _write_all(fd, data, progress)
         os.fsync(fd)
     except BaseException:
-        os.close(fd)
-        tmp.unlink(missing_ok=True)
+        staged = _Staged(tmp)
+        staged.fd, staged.data = fd, bytes(data[:sum(progress)])
+        _drop_staged(staged)
         raise
     staged = _Staged(tmp)
     staged.fd, staged.data = fd, bytes(data)
@@ -555,15 +571,13 @@ def _move_new(path, name):
         except FileExistsError:
             continue
         try:
-            try:
-                os.rename(path, target)
-            except BaseException:
-                if _same_file(fd, target) and os.fstat(fd).st_size == 0:
-                    os.unlink(target)
-                raise
+            # A reservation followed by rename is not a no-replace operation: another process can
+            # replace the reservation between these calls. Leave the source in place on such volumes.
+            raise OSError(errno.ENOTSUP, "no atomic move without replace", str(target))
         finally:
+            if _same_file(fd, target):
+                os.unlink(target)
             os.close(fd)
-        return target
 
 
 def _hidden(folder, kind, size=4, name=MADE):
@@ -640,12 +654,20 @@ def _put_back(aside, target):
     """Put a moved-aside file back at target, or keep it as made-kept-<hex>.txt when that fails; it is never deleted,
     and it stays the same file (an editor's open handle still reaches it)."""
     try:
-        linked = _link_or_move(aside, target, keep_inode=True)
+        try:
+            _rename_noreplace(aside, target)
+            return
+        except FileExistsError:
+            raise
+        except OSError as error:
+            if error.errno != errno.ENOTSUP:
+                raise
+        os.link(aside, target, follow_symlinks=False)
+        # Keep the aside: a concurrent unlink of the restored name must not remove the only name.
+        return
     except OSError:
         _keep(Path(target).parent, aside, Path(target).name)
         return
-    if linked:
-        aside.unlink(missing_ok=True)
 
 
 def _keep_aside(folder, aside, name=MADE):
