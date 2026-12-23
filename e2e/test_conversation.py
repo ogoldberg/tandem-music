@@ -1289,3 +1289,44 @@ def test_a_claim_that_keeps_failing_is_said_and_the_draft_still_opens(studio):
     show_part(a, "song")
     keep_notes(a, "Kept after all")
     assert stored_notes(a, ["Kept after all"]) == ["Kept after all"]
+
+
+def test_a_claim_another_tab_makes_after_the_last_failed_try_is_kept(studio):
+    # #226 review round 2: when this tab's fifth claim aborted, start-up went on with an id of its own without reading the
+    # draft again, so a claim another tab committed next was replaced and that song's notes were left behind.
+    a = studio
+    draft = a.evaluate("async () => (await (" + IDB_GET + ")('draft'))")
+    draft["bpm"] = 113
+    assert a.evaluate(DRAFT_ALONE, draft)
+    # What the other tab commits: its claim of the same draft, and a note kept under its song.
+    claim = a.evaluate("""async draft => {
+      const c = await import('/conversation.js'), time = await (GET)('draft-changed');
+      return [...c.claimWrites(draft, undefined, draft, undefined, 'winner', time ?? null),
+        [c.conversationKey('winner'), c.storedConversation({notes: ['Kept by the other tab'], turns: []}, 'winner')]];
+    }""".replace("GET", IDB_GET), draft)
+    a.add_init_script("""(() => {
+      const claim = CLAIM, put = IDBObjectStore.prototype.put;
+      let left = 5;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const req = put.call(this, value, key);
+        if (key === 'draft-song' && left > 0) {
+          left--;
+          const db = this.transaction.db;
+          this.transaction.abort();
+          if (!left) {
+            window.otherClaimed = true;
+            const s = db.transaction('kv', 'readwrite').objectStore('kv');
+            for (const [k, v] of claim) put.call(s, v, k);
+          }
+        }
+        return req;
+      };
+    })()""".replace("CLAIM", json.dumps(claim)))
+    a.reload()
+    a.wait_for_function(STARTED)
+    assert a.evaluate("window.otherClaimed") is True
+    expect(a.locator("#bpm")).to_have_value("113")
+    expect(a.locator("#status")).not_to_contain_text("Could not save which song")
+    show_part(a, "song")
+    expect(a.locator("#chatnotes")).to_have_value("Kept by the other tab")
+    assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-song'))") == "winner"
