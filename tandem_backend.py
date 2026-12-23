@@ -1126,15 +1126,19 @@ CRAFT_NOTE=("When the request is about the song's craft (the hook, how a section
     "feeling at their core, the concrete images) when the project has lyrics. They are readings, not scores: nothing in "
     "them is good or bad, and the person decides. Do not change the melody because of them; suggest, and change the song "
     "only when asked.\n")
-# The studio sends craft times rounded to the millisecond (actions.js round3), so a bar line or beat can arrive up
-# to half a millisecond early: within CRAFT_SLACK a time is on the line; a time a whole millisecond early is not.
-CRAFT_SLACK=0.0005
+# How far before a beat a time still counts as on it, in beats: a thirty-second note, as the scores (bars.js fromBarLine)
+# and the word stresses (prosody.js beatWeight) have it. The studio keeps times to the millisecond and Section Repeat adds
+# a block's rounded length each time, so in a song of 32 sections a bar line can be some 31 ms early; a thirty-second note
+# is at least 34 ms (220 BPM, the fastest a song can be).
+CRAFT_SLACK=1/8
 def _craft_beats(t: float, origin: float, bpm: float):
-    """The whole beats from the grid's first bar line to a time, within CRAFT_SLACK; None before it (the pickup).
+    """The whole beats from the grid's first bar line to a time, a time up to CRAFT_SLACK
+    before a beat being on it; None before the first bar line (the pickup).
     craft_bar and craft_beat both take it, so a time's bar and beat come from one decision about where it falls."""
     # The division's own rounding can land a beat line a hair under a whole number (175.99999999999997 beats at 165 BPM
     # from 0.0645 s), so a billionth of a beat is added before the floor: far below the slack, it moves only that drift.
-    return math.floor((t-origin+CRAFT_SLACK)/(60/bpm)+1e-9) if t>=origin-CRAFT_SLACK else None
+    n=math.floor((t-origin)/(60/bpm)+CRAFT_SLACK+1e-9)
+    return n if n>=0 else None
 def craft_bar(t: float, origin: float, bpm: float):
     """The bar a time falls in, counting bar 1 from the grid's first bar line (4/4); 0 before it (the pickup)."""
     n=_craft_beats(t,origin,bpm)
@@ -1145,8 +1149,8 @@ def craft_beat(t: float, origin: float, bpm: float):
     return None if n is None else n%4+1
 def _bars(a: float, b: float, origin: float, bpm: float):
     """The bars a stretch from a to b covers, in words: "bar 5" or "bars 5-6" (b itself is where the next one starts,
-    so an end rounded to either side of a bar line stays out of that bar)."""
-    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-3*CRAFT_SLACK),origin,bpm))
+    so an end up to CRAFT_SLACK either side of a bar line stays out of that bar)."""
+    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-2*CRAFT_SLACK*60/bpm-1e-6),origin,bpm))
     name=lambda n:"the pickup" if n==0 else str(n)
     if first==last: return "the pickup" if first==0 else f"bar {first}"
     return f"bars {name(first)}-{last}" if first else f"the pickup to bar {last}"
