@@ -410,7 +410,7 @@ def _drop_staged(staged):
     """Remove the staging name only while it still names Tandem's file (a file put there meanwhile stays), and close
     the descriptor."""
     try:
-        if _same_file(staged.fd, staged):
+        if _staged_is_ours(staged):
             staged.unlink(missing_ok=True)
     finally:
         os.close(staged.fd)
@@ -423,13 +423,14 @@ def _changed_while_saved(folder, name):
 # #214 review round 17: the files a `write_folder` call put in place, by name, so a failed first save takes back only
 # those (`_undo_first_save`), never a file that arrived at one of Tandem's names meanwhile. Round 18: each as an open
 # descriptor of the file, held until the save ends, so its inode cannot be given to a file put there meanwhile (Linux
-# reuses a freed inode at once); `write_folder` closes them.
+# reuses a freed inode at once); `write_folder` closes them. Keep the staged bytes too, to detect in-place edits.
 _PUBLISHED = contextvars.ContextVar("tandem_published", default=None)
 
 
 def _write_file(folder, name, data):
     """Write one file beside its final name and move it into place. #198 review round 29: only while the staging name
-    still holds the file Tandem wrote; a file put there meanwhile stops the save and is left as it is."""
+    still holds the file Tandem wrote; a file put there meanwhile stops the save and is left as it is. Record the
+    published descriptor and staged bytes for first-save rollback."""
     tmp = _stage_file(folder, name, data)
     held = None
     try:
@@ -438,16 +439,37 @@ def _write_file(folder, name, data):
             # #214 review round 19: the descriptor the rollback needs is taken before the file is put in place, so a
             # save that cannot take one (no spare descriptor) stops with nothing published.
             held = os.dup(tmp.fd)
-        if not _same_file(tmp.fd, tmp):
+        if not _staged_is_ours(tmp):
             raise _changed_while_saved(folder, name)
-        os.replace(tmp, folder / name)
+        backup = None
+        backup_identity = None
+        backup_data = None
+        if name == FILES["project"] and (folder / name).is_file() and not (folder / name).is_symlink():
+            backup_data = _read_plain(folder / name, folder.name, MAX_BYTES)
+            backup = _hidden(folder, "project-backup", name=name)()
+            _copy_new(folder / name, backup)
+            info = os.lstat(backup)
+            backup_identity = (info.st_dev, info.st_ino)
+            if _read_plain(backup, folder.name, MAX_BYTES) != backup_data:
+                raise _changed_while_saved(folder, name)
+        try:
+            os.replace(tmp, folder / name)
+        except BaseException:
+            if backup is not None and _path_is(backup, backup_identity, backup_data):
+                backup.unlink(missing_ok=True)
+            raise
         if published is not None:
             old = published.pop(name, None)
-            published[name], held = held, None
+            published[name], held = (held, tmp.data), None
             if old is not None:
-                os.close(old)
-        if not _same_file(tmp.fd, folder / name):
+                os.close(old[0])
+        if not _staged_is_ours(tmp, folder / name):
+            if backup is not None:
+                raise ProjectError(f"{name} in {folder.name} was changed by another app while Tandem saved it; the previous project is kept at {backup.name}; save again.")
             raise _changed_while_saved(folder, name)
+        if backup is not None:
+            if _path_is(backup, backup_identity, backup_data):
+                backup.unlink(missing_ok=True)
     finally:
         if held is not None:
             os.close(held)
@@ -458,12 +480,14 @@ def _stage_file(folder, name, data):
     """Write data beside its final name and sync it; the temporary file's path, a `_Staged` holding its descriptor,
     which `_drop_staged` closes."""
     tmp, fd = _new_tmp(folder, name)
+    progress = []
     try:
-        _write_all(fd, data)
+        _write_all(fd, data, progress)
         os.fsync(fd)
     except BaseException:
-        os.close(fd)
-        tmp.unlink(missing_ok=True)
+        staged = _Staged(tmp)
+        staged.fd, staged.data = fd, bytes(data[:sum(progress)])
+        _drop_staged(staged)
         raise
     staged = _Staged(tmp)
     staged.fd, staged.data = fd, bytes(data)
@@ -532,12 +556,23 @@ def _same_file(fd, path):
     return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
 
 
+def _path_is(path, identity, data):
+    """Whether a path still names the given inode and holds the given bytes."""
+    try:
+        info = os.lstat(path)
+        return stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == identity and Path(path).read_bytes() == data
+    except OSError:
+        return False
+
+
 def _move_new(path, name):
     """Move path to a new name that no file has, never replacing one, and return that name; `name()` gives a fresh
-    candidate each call (#198 review round 27: a short random suffix can repeat, and a hidden name an earlier save left,
-    such as a late edit under `.made.txt.<hex>.aside`, must never be overwritten). A move without replace where the
-    system has one; else the candidate is reserved first as a new empty file created with O_EXCL, and the move replaces
-    only that reservation. A candidate taken is skipped for the next one. FileNotFoundError when path is gone."""
+    candidate each call, and a taken one is skipped (#198 review round 27: a short random suffix can repeat, and a
+    hidden name an earlier save left, such as a late edit under `.made.txt.<hex>.aside`, must never be overwritten). A
+    move without replace where the system has one. Else (exFAT) a plain rename to a name that is free: the names carry
+    128 random bits and nothing shows one before the rename, so no other process can put a file there in between. The
+    file stays the same file either way (an open handle still reaches it) and no space is needed, so this works on a
+    full disk. FileNotFoundError when path is gone."""
     while True:
         target = name()
         try:
@@ -548,55 +583,41 @@ def _move_new(path, name):
         except OSError as error:
             if error.errno != errno.ENOTSUP:
                 raise
-        if not os.path.lexists(path):
-            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
-        try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        except FileExistsError:
+        if os.path.lexists(target):
             continue
-        try:
-            try:
-                os.rename(path, target)
-            except BaseException:
-                if _same_file(fd, target) and os.fstat(fd).st_size == 0:
-                    os.unlink(target)
-                raise
-        finally:
-            os.close(fd)
+        os.rename(path, target)
         return target
 
 
-def _hidden(folder, kind, size=4, name=MADE):
+def _hidden(folder, kind, size=16, name=MADE):
     """A candidate hidden name `.made.txt.<hex>.<kind>` (`.<name>.<hex>.<kind>`) in the folder, for `_move_new`."""
     return lambda: Path(folder) / f".{name}.{secrets.token_hex(size)}.{kind}"
 
 
 def _copy_new(source, target):
     """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced. #198
-    review round 22: every byte is written before it counts; when the copy fails, whatever is at target then is moved
-    aside in one step, and anything else (a file an editor put there meanwhile) is put back, or kept as
-    made-kept-<hex>.txt, never deleted. Round 23: the file this copy made is retired through `_retire_aside`, which
-    treats it as Tandem's only while it holds nothing but Tandem's own bytes (a part of them, when the write stopped
-    short), so an editor's in-place write to it is kept as made-kept-<hex>.txt. Round 24: Tandem's bytes are exactly the
-    ones this copy wrote (every byte once the write returned), so an editor's truncation to a first part of them is kept
-    too. Round 26: Tandem's own bytes stay under a hidden hold name, never unlinked, since an editor may hold the file."""
+    review round 22: every byte is written before it counts; when the copy fails, its held descriptor and the bytes
+    written so far identify its own target. On failure the target is moved to an unannounced random name, then retired
+    only while it still names this copy and holds exactly the bytes written so far; changed bytes or a replacement are
+    preserved. The move needs no space and keeps open handles attached to the same file."""
     data = Path(source).read_bytes()
     target = Path(target)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    fd = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     progress = []
     try:
         _write_all(fd, data, progress)
         os.fsync(fd)
     except BaseException:
+        mine = data[:sum(progress)]
         try:
-            aside = _move_new(target, lambda: target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade"))
-        except OSError:
-            aside = None
-        try:
+            try:
+                ours = _same_file(fd, target) and _read_fd(fd) == mine
+                aside = None if not ours else _move_new(target, _hidden(target.parent, "unmade", name=target.name))
+            except OSError:
+                aside = None
             if aside is not None:
                 if _same_file(fd, aside):
-                    mine = data[: sum(progress)]
-                    _retire_aside(target.parent, aside, lambda got: got == mine)
+                    _retire_aside(target.parent, aside, lambda got: got == mine, target.name)
                 else:
                     _put_back(aside, target)
         finally:
@@ -633,19 +654,38 @@ def _keep(folder, path, name=MADE):
     """Keep the file at path as a new made-kept-<hex>.txt in the folder (#198 review round 27: moved without replacing
     any file, so a kept edit is never overwritten by the next); for conversation.json, conversation-kept-<hex>.json."""
     stem, suffix = os.path.splitext(name)
-    return _move_new(path, lambda: Path(folder) / f"{stem}-kept-{secrets.token_hex(4)}{suffix}")
+    return _move_new(path, lambda: Path(folder) / f"{stem}-kept-{secrets.token_hex(16)}{suffix}")
 
 
 def _put_back(aside, target):
-    """Put a moved-aside file back at target, or keep it as made-kept-<hex>.txt when that fails; it is never deleted,
-    and it stays the same file (an editor's open handle still reaches it)."""
+    """Restore an aside with an exclusive rename, then a hard link where available. If neither works for conversation,
+    copy it into an exclusive target and retire the aside only after checking its bytes; a later write through an old
+    handle is lost in that copy fallback. Otherwise keep the aside under a fresh kept name. A plain rename to an
+    unannounced 128-bit random name is safe because no reservation can be replaced before the rename."""
     try:
-        linked = _link_or_move(aside, target, keep_inode=True)
+        try:
+            _rename_noreplace(aside, target)
+            return
+        except FileExistsError:
+            raise
+        except OSError as error:
+            if error.errno != errno.ENOTSUP:
+                raise
+        try:
+            os.link(aside, target, follow_symlinks=False)
+        except FileExistsError:
+            raise
+        except OSError:
+            if Path(target).name != CONVERSATION:
+                raise
+            before = _sha256(Path(aside).read_bytes())
+            _copy_new(aside, target)
+            _retire_aside(Path(target).parent, aside, before, CONVERSATION)
+        # Keep the aside: a concurrent unlink of the restored name must not remove the only name.
+        return
     except OSError:
         _keep(Path(target).parent, aside, Path(target).name)
         return
-    if linked:
-        aside.unlink(missing_ok=True)
 
 
 def _keep_aside(folder, aside, name=MADE):
@@ -662,23 +702,11 @@ def _read_fd(fd):
 
 
 def _retire_aside(folder, aside, ours, name=MADE):
-    """Retire a moved-aside made.txt that holds only Tandem's own bytes: `ours` is their SHA-256, or a test that, given
-    the bytes, says whether they are Tandem's.
-    #198 review round 20: bytes an editor wrote meanwhile through a handle it already held are kept. Round 21: the file
-    is read through an open handle while it still has its name; changed bytes keep the file itself, renamed to
-    made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Round 24: the file gets a hidden name
-    (`.made.txt.<hex>.hold`), and it is read again through the handle once it has it: a change seen there keeps the held
-    file itself as made-kept-<hex>.txt, every byte, with no copy. Round 26:
-    the hold, the file's last name, is never unlinked, on any volume: an editor that still holds the file open writes
-    into a file that is still in the folder, so no edit is lost however late it lands, however large, and however full
-    the disk (no clone, reserve or copy is needed to recover it). Tandem's old credits stay under the hidden `.hold`
-    name, one such small file for each save that changed the credits (a save whose credits are unchanged moves
-    nothing). Round 27: the aside is moved to its hold in one step, without replacing any file (`_move_new`), in place
-    of a second hard-linked name and an unlink of the first: the file has exactly one name throughout, on every volume,
-    so nothing that removes a name meanwhile can leave it with none, and nothing here is ever unlinked.
-    #214 review round 2: a conversation.json (up to MAX_CONVERSATION, written on every save that changes the chat) is
-    unlinked once its hold is checked as Tandem's own, so old conversations do not pile up in the folder; it is the
-    file Tandem wrote, which the person has no reason to hold open in an editor."""
+    """Retire old credits or chat. `ours` is the expected SHA-256 or a predicate on the bytes.
+    Keep changed bytes under a kept name. Old credits stay under a hidden hold for late edits through an open
+    handle (#198 round 26). Where a hold requires a copy, `_move_new` verifies it before removing the source.
+    Old conversations are removed after checking a hidden hold. `_move_new` uses an exclusive rename when available,
+    or a plain rename to an unannounced 128-bit random name when not; no reservation exists to replace."""
     if isinstance(ours, str):
         expected = ours
 
@@ -691,12 +719,18 @@ def _retire_aside(folder, aside, ours, name=MADE):
             _keep(folder, aside, name)
             return
         try:
+            ours_now = _same_file(fd, aside) and ours(_read_fd(fd))
+            if not ours_now:
+                _keep(folder, aside, name)
+                return
             hold = _move_new(aside, _hidden(folder, "hold", name=name))
         except OSError:
             return
-        if not _same_file(fd, hold) or not ours(_read_fd(fd)):
+        if not _same_file(fd, hold):
+            _put_back(hold, aside)
+        elif not ours(_read_fd(fd)):
             _keep(folder, hold, name)
-        elif name != MADE:
+        elif name != MADE and _same_file(fd, hold):
             hold.unlink(missing_ok=True)
     finally:
         os.close(fd)
@@ -704,14 +738,11 @@ def _retire_aside(folder, aside, ours, name=MADE):
 
 def _swap_made(folder, expected, data, name=MADE, hold=None):
     """Put data in place of made.txt (None removes it) only while made.txt is what Tandem checked: the bytes whose hash
-    is `expected`, or no file when `expected` is None. #198 review round 19: the new file is staged first; then made.txt
-    is moved aside in one step and the bytes moved are checked, and the new file is linked in, which never replaces a
-    file put there meanwhile. A made.txt that changed is put back, or kept beside it as made-kept-<hex>.txt when that
-    fails; round 20: Tandem's own moved-aside file is read once more as it is dropped (`_retire_aside`), and a failure
-    part way puts it back. Round 21: no step replaces a file by name (`_link_or_move`). Whether the change was made.
-    #214 review round 2: conversation.json is put in place the same way (`name`). Round 5: with a `hold` list, Tandem's
-    own moved-aside file is appended to it instead of retired, so the caller can still put it back without writing a
-    byte (a full disk cannot strand the new file); the caller retires it (`_retire_aside`) once its save commits."""
+    is `expected`, or no file when `expected` is None. The original is moved aside and checked by identity and bytes;
+    staged data is published without replacing a file put there meanwhile. A changed original is kept under a
+    `made-kept-<hex>.txt` or `conversation-kept-<hex>.json` name. With a `hold` list, Tandem's own moved-aside file is
+    returned for the caller to restore or retire once its save commits. On filesystems without atomic no-replace
+    moves, `_move_new` uses plain rename to a free, unannounced name with 128 random bits, preserving open handles."""
     path = folder / name
     tmp = _stage_file(folder, name, data) if data is not None else None
     aside = None
@@ -749,6 +780,9 @@ def _swap_made(folder, expected, data, name=MADE, hold=None):
             raise _changed_while_saved(folder, name)
         return changed
     except BaseException:
+        if tmp is not None:
+            staged, tmp = tmp, None
+            _drop_staged(staged)
         if aside is not None:
             _keep_aside(folder, aside, name)
         raise
@@ -816,8 +850,9 @@ def _undo_conversation(folder, change):
     """#214 review round 3: the conversation put back as it was when project.json could not be written, so the folder
     never pairs the old project with the new song's conversation. Round 5: the new file is removed through the same
     checked swap (no staging, so a full disk cannot stop it), and the held original is linked or moved back
-    (`_put_back`), which writes no bytes; a file put there in between stays. A failure here leaves the save's own error
-    to be reported."""
+    (`_put_back`), which writes no bytes for rename or link. If conversation must be restored by a checked exclusive
+    copy, a later write through an old handle is lost. A file put there in between stays. A failure here leaves the
+    save's own error to be reported."""
     if not change:
         return
     try:
@@ -835,26 +870,30 @@ def _undo_conversation(folder, change):
 def _undo_first_save(folder, published):
     """#214 review round 16: the files a first save made in its folder before it stopped (recordings, tandem.json) are
     removed, so the folder is empty again as `prepare_save_folder` found it. Round 17: only the files this save put in
-    place (`published`, each an open descriptor of the file it wrote) that are still those files; a file that arrived
-    at one of Tandem's names meanwhile, from a sync or another app, stays."""
-    for name, held in published.items():
+    place (`published`, each an open descriptor and the bytes written) that are still those files; a file that arrived
+    at one of Tandem's names meanwhile, from a sync or another app, stays. Identity and exact bytes are checked before
+    moving each file aside, then checked again under the new name before removal. On volumes without atomic no-replace
+    moves, a plain rename to an unannounced 128-bit random name keeps the file and its open handles without needing
+    space."""
+    for name, (held, data) in published.items():
         path = folder / name
-        # #214 review round 19: the name is first moved to a private one, without replacing anything, and only then
-        # checked, so a file a sync puts at Tandem's name meanwhile is never the one removed; a file there that is not
-        # this save's goes back where it was (or is kept beside it), never deleted.
-        # JAM.1a: through `_move_new`, so where rename cannot refuse to replace, the private name is reserved first and a
-        # file already there (an interrupted rollback, a sync) is never replaced; a taken name is skipped for another.
+        # Check before moving too: on volumes without hard links, another app's replacement must stay at its own name.
+        if not (_same_file(held, path) and _read_fd(held) == data):
+            continue
         try:
             aside = _move_new(path, _hidden(folder, "undo", name=name))
         except OSError:
             continue
         try:
-            info = os.lstat(aside)
-            ours = stat.S_ISREG(info.st_mode) and os.path.samestat(os.fstat(held), info)
-        except OSError:
+            ours = (_same_file(held, aside) and _read_fd(held) == data == _read_plain(aside, folder.name, MAX_BYTES)
+                    and _same_file(held, aside))
+        except (OSError, ProjectError):
             ours = False
         if ours:
-            aside.unlink(missing_ok=True)
+            try:
+                aside.unlink(missing_ok=True)
+            except OSError:
+                continue
         else:
             _put_back(aside, path)
 
@@ -902,7 +941,8 @@ def _write_in_order(folder, files, order, made, talk, bound, talk_sha):
 def write_folder(folder, files):
     """Write a project's files into its folder. Each file is written beside its final name and moved
     into place, recordings first and the project last; Tandem's files the project no longer has (a
-    tuned take that was dropped) are removed, and every other file in the folder is left alone."""
+    tuned take that was dropped) are removed, and every other file in the folder is left alone. A failed first
+    save rolls back unchanged files if the project has not yet been published."""
     folder = Path(folder)
     files = dict(files)
     made = files.pop(MADE, None)
@@ -943,12 +983,13 @@ def write_folder(folder, files):
         _write_in_order(folder, files, order, made, talk, bound, talk_sha)
     except BaseException:
         if first and not os.path.lexists(folder / FILES["project"]):
-            _undo_first_save(folder, {name: published[name] for name in [*_recordings(files), FILES["meta"]]
+            _undo_first_save(folder, {name: published[name] for name in [*_recordings(files), CONVERSATION,
+                                                                          FILES["project"], FILES["meta"]]
                                       if name in published})
         raise
     finally:
         _PUBLISHED.reset(token)
-        for held in published.values():
+        for held, _ in published.values():
             os.close(held)
     for name in RECORDINGS:
         if name not in files:
