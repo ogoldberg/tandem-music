@@ -534,7 +534,7 @@ function studioTalk(stored) {
     if (ok) { store.value = storedConversation(next, "song"); resolve(next); } else reject(new Error("write aborted"));
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
-  const body = [line("function talkWrite("), line("const talkBad="), line("function talkUnsaved("), line("function talkOpen("),
+  const body = [line("function talkWrite("), line("const talkBad="), line("function talkUnsaved("),
     line("function talkRescue("), line("function keepReply("), line("function keepNotes("), line("function keepRestored("), line("async function storedChat(")].join("\n");
   const make = new Function("env", "withReply", "replyWrites", "notesWrites", "mergeNotes", "mergeNoteLines", "withPending",
     "latestFor", "NOTES_MAX", "conversationKeys", "notesText", "restoreWrites", "cleanConversation", `
@@ -542,7 +542,7 @@ function studioTalk(stored) {
     const recoveringChat = null, songId = () => "song", held = p => p, talkLost = e => env.lost.push(e), renderChat = () => {}, rescueRefresh = () => {}, wasRefresh = () => {};
     const $ = () => ({ value: "" });
     ${body}
-    return { keepReply, keepNotes, keepRestored, storedChat, talkUnsaved, talkOpen, talkRescue, now: () => chatNow,
+    return { keepReply, keepNotes, keepRestored, storedChat, talkUnsaved, talkRescue, now: () => chatNow,
       setSerial: s => { songSerial = s; }, setKv: v => { kv = v; }, setNow: c => { chatNow = c; } };`);
   return Object.assign(env, make(env, withReply, replyWrites, notesWrites, mergeNotes, mergeNoteLines, withPending, latestFor,
     NOTES_MAX, conversationKeys, notesText, restoreWrites, cleanConversation));
@@ -725,10 +725,10 @@ test("#214 review round 19: recovery closes once a lost edit is kept by a later 
   await t.run(false);
   assert.equal(t.talkUnsaved(), true);
   t.keepNotes([...t.now().notes, "More"], t.now().notes);
-  assert.equal(t.talkOpen(1), true);
+  assert.equal(t.talkEdits.of(1).length > 0, true);
   await t.run();
   assert.equal(t.talkUnsaved(), false);
-  assert.equal(t.talkOpen(1), false);
+  assert.equal(t.talkEdits.of(1).length > 0, false);
   assert.deepEqual(cleanConversation(t.store.value).notes, ["Base", "Mine", "More"]);
 });
 
@@ -736,9 +736,9 @@ test("#214 review round 19: an edit still on its way is not a lost one", async (
   const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
   t.keepNotes(["Base", "Mine"], ["Base"]);
   assert.equal(t.talkUnsaved(), false);
-  assert.equal(t.talkOpen(1), true);
+  assert.equal(t.talkEdits.of(1).length > 0, true);
   await t.run();
-  assert.equal(t.talkOpen(1), false);
+  assert.equal(t.talkEdits.of(1).length > 0, false);
 });
 
 test("#214 review round 19: Undo back to a song keeps a note whose write failed", async () => {
@@ -770,12 +770,16 @@ test("JAM.1a: a reply that arrives after Undo queued the restore is kept once", 
 test("JAM.1a: a note kept while a refresh reads the stored conversation is not replaced by the older row", async () => {
   const t = studioTalk(storedConversation({ turns: [], notes: ["Base"] }, "song"));
   t.setNow({ turns: [], notes: ["Base"] });
-  let read;
-  t.setKv({ ...t.kv, getMany: () => new Promise(resolve => { read = resolve; }) });
+  const reads = [], older = () => [storedConversation({ turns: [], notes: ["Base"] }, "song"), undefined];
+  t.setKv({ ...t.kv, getMany: () => new Promise(resolve => { reads.push(resolve); }) });
   const refresh = t.storedChat();
   // While the read is in flight the person keeps a note; the read then resolves with the row from before it.
   t.keepNotes(["Base", "Mine"], ["Base"]);
-  read([storedConversation({ turns: [], notes: ["Base"] }, "song"), undefined]);
+  reads[0](older());
+  // JAM.1b: the conversation changed meanwhile, so it is read again, and the note still being written is laid over that row.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 2);
+  reads[1](older());
   await refresh;
   assert.deepEqual(t.now().notes, ["Base", "Mine"]);
   await t.run();

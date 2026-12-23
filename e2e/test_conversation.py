@@ -1005,6 +1005,47 @@ def test_a_chat_request_never_sends_a_note_another_tab_cleared(studio):
     assert not problems, "\n".join(problems)
 
 
+@pytest.mark.parametrize("write", ["on its way", "lost"])
+def test_a_chat_request_sent_with_a_notes_edit_pending_leaves_out_a_note_another_tab_cleared(studio, write):
+    # JAM.1b: tabs A and B show a note; A clears it, and B, which has not seen that, adds a note and asks before its own
+    # write is done (or after it failed). B sent its own copy, the cleared note included.
+    import tandem_backend as server
+    a = studio
+    show_part(a, "song")
+    keep_notes(a, "Do not send again")
+    b, problems = second_tab(a)
+    expect(b.locator("#chatnotes")).to_have_value("Do not send again")
+    keep_notes(a, "")
+    assert stored_notes(a, []) == []
+    sent = []
+    b.route("**/api/chat", lambda route: sent.append(route))
+    edit = "() => { const n = document.getElementById('chatnotes'); n.value = 'Do not send again\\nNew idea'; n.dispatchEvent(new Event('change')); }"
+    submit = "() => { document.getElementById('prompt').value = 'brighter'; document.getElementById('chatform').requestSubmit(); }"
+    if write == "lost":
+        b.evaluate(FAIL_TALK)
+        b.evaluate(edit)
+        expect(b.locator("#status")).to_contain_text("Could not keep the conversation on this device")
+        b.evaluate("() => { window.fix17FailTalk = false; }")
+        b.evaluate(submit)
+    else:
+        # In one turn of the page, so the edit's write cannot finish before the question is asked.
+        b.evaluate("() => { (" + edit + ")(); (" + submit + ")(); }")
+    for _ in range(200):
+        if sent:
+            break
+        b.wait_for_timeout(25)
+    assert sent, "the chat request was not sent"
+    req = server.ChatRequest.model_validate(json.loads(sent[0].request.post_data))
+    assert req.notes == ["New idea"]
+    expect(b.locator("#chatnotes")).to_have_value("New idea")
+    sent[0].fulfill(status=200, json=server.chat_plan(json.dumps({"reply": "Brighter.", "actions": []}), req))
+    expect(b.locator("#chat .bubble")).to_have_text([WELCOME, "brighter", "Brighter."])
+    assert stored_notes(b, ["New idea"]) == ["New idea"]
+    talk = b.evaluate(DRAFT_TALK)
+    assert [t["content"] for t in talk["turns"]] == ["brighter", "Brighter."]
+    assert not problems, "\n".join(problems)
+
+
 def test_an_edit_in_a_stale_notes_box_never_brings_back_a_note_another_tab_cleared(studio):
     # #214 review round 13: tabs A and B show two notes; A removes the first, and B, which has not seen that, adds a third
     # line to its box and leaves it. B's edit is applied to the notes as stored, so the removed note stays gone, in B's
@@ -1169,29 +1210,47 @@ NOTED_SONGS = """() => new Promise((resolve, reject) => {
 })"""
 
 
-def test_two_tabs_starting_together_on_a_draft_without_a_song_keep_one_song(studio):
+# The draft as a Tandem from before JAM.1 leaves it: no song id, digest or stamp beside it.
+DRAFT_ALONE = """draft => new Promise(resolve => {
+  const open = indexedDB.open('tandem');
+  open.onsuccess = () => {
+    const tx = open.result.transaction('kv', 'readwrite'), s = tx.objectStore('kv');
+    s.put(draft, 'draft');
+    for (const k of ['draft-song', 'draft-song-digest', 'draft-song-stamp', 'draft-song-was']) s.delete(k);
+    tx.oncomplete = () => { open.result.close(); resolve(true); };
+  };
+})"""
+# JAM.1b: aborts this tab's first `times` claims of the draft (start-up's writes of the draft's song id).
+FAIL_CLAIMS = """(() => {
+  let left = TIMES;
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) {
+    const req = put.call(this, value, key);
+    if (key === 'draft-song' && left > 0) { left--; window.claimsFailed = (window.claimsFailed || 0) + 1; this.transaction.abort(); }
+    return req;
+  };
+})()"""
+
+
+@pytest.mark.parametrize("fails", [0, 1])
+def test_two_tabs_starting_together_on_a_draft_without_a_song_keep_one_song(studio, fails):
     # #214 review round 33: each tab reading a draft with no song id of its own made an id and claimed the draft for it,
     # and the tab whose claim lost went on with its own id, so its startup save and its notes went under another song.
+    # JAM.1b: with the first tab's first claim aborted too, which start-up counted as won.
     a = studio
     url = a.url
     base = url.split("/?")[0].split("#")[0].rstrip("/")
     draft = a.evaluate("async () => (await (" + IDB_GET + ")('draft'))")
     draft["bpm"] = 113
     # The draft as a Tandem from before JAM.1 leaves it: no song id, digest or stamp beside it.
-    assert a.evaluate("""draft => new Promise(resolve => {
-      const open = indexedDB.open('tandem');
-      open.onsuccess = () => {
-        const tx = open.result.transaction('kv', 'readwrite'), s = tx.objectStore('kv');
-        s.put(draft, 'draft');
-        for (const k of ['draft-song', 'draft-song-digest', 'draft-song-stamp', 'draft-song-was']) s.delete(k);
-        tx.oncomplete = () => { open.result.close(); resolve(true); };
-      };
-    })""", draft)
+    assert a.evaluate(DRAFT_ALONE, draft)
     a.goto("about:blank")
     holder = a.context.new_page()
     holder.goto(base + "/api/health")
     assert holder.evaluate(HOLD_STARTUP)
     a.context.add_init_script(SEE_STARTUP_READ)
+    if fails:
+        a.add_init_script(FAIL_CLAIMS.replace("TIMES", str(fails)))
     b = a.context.new_page()
     problems = []
     for p in (a, b):
@@ -1207,7 +1266,67 @@ def test_two_tabs_starting_together_on_a_draft_without_a_song_keep_one_song(stud
         expect(p.locator("#bpm")).to_have_value("113")
         show_part(p, "song")
         keep_notes(p, text)
+    assert (a.evaluate("window.claimsFailed") or 0) == fails
     song = a.evaluate("async () => (await (" + IDB_GET + ")('draft-song'))")
     noted = a.evaluate(NOTED_SONGS)
     assert list(noted) == ["conversation:" + song], noted
     assert not problems, "\n".join(problems)
+
+
+def test_a_claim_that_keeps_failing_is_said_and_the_draft_still_opens(studio):
+    # JAM.1b: start-up tries the claim five times; when every one is aborted the draft opens and the reason stays shown.
+    a = studio
+    draft = a.evaluate("async () => (await (" + IDB_GET + ")('draft'))")
+    draft["bpm"] = 113
+    assert a.evaluate(DRAFT_ALONE, draft)
+    a.add_init_script(FAIL_CLAIMS.replace("TIMES", "5"))
+    a.reload()
+    a.wait_for_function(STARTED)
+    assert a.evaluate("window.claimsFailed") == 5
+    expect(a.locator("#bpm")).to_have_value("113")
+    expect(a.locator("#status")).to_contain_text("Could not save which song the draft is on this device")
+    # A write that works later keeps the notes with the draft's song.
+    show_part(a, "song")
+    keep_notes(a, "Kept after all")
+    assert stored_notes(a, ["Kept after all"]) == ["Kept after all"]
+
+
+def test_a_claim_another_tab_makes_after_the_last_failed_try_is_kept(studio):
+    # #226 review round 2: when this tab's fifth claim aborted, start-up went on with an id of its own without reading the
+    # draft again, so a claim another tab committed next was replaced and that song's notes were left behind.
+    a = studio
+    draft = a.evaluate("async () => (await (" + IDB_GET + ")('draft'))")
+    draft["bpm"] = 113
+    assert a.evaluate(DRAFT_ALONE, draft)
+    # What the other tab commits: its claim of the same draft, and a note kept under its song.
+    claim = a.evaluate("""async draft => {
+      const c = await import('/conversation.js'), time = await (GET)('draft-changed');
+      return [...c.claimWrites(draft, undefined, draft, undefined, 'winner', time ?? null),
+        [c.conversationKey('winner'), c.storedConversation({notes: ['Kept by the other tab'], turns: []}, 'winner')]];
+    }""".replace("GET", IDB_GET), draft)
+    a.add_init_script("""(() => {
+      const claim = CLAIM, put = IDBObjectStore.prototype.put;
+      let left = 5;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const req = put.call(this, value, key);
+        if (key === 'draft-song' && left > 0) {
+          left--;
+          const db = this.transaction.db;
+          this.transaction.abort();
+          if (!left) {
+            window.otherClaimed = true;
+            const s = db.transaction('kv', 'readwrite').objectStore('kv');
+            for (const [k, v] of claim) put.call(s, v, k);
+          }
+        }
+        return req;
+      };
+    })()""".replace("CLAIM", json.dumps(claim)))
+    a.reload()
+    a.wait_for_function(STARTED)
+    assert a.evaluate("window.otherClaimed") is True
+    expect(a.locator("#bpm")).to_have_value("113")
+    expect(a.locator("#status")).not_to_contain_text("Could not save which song")
+    show_part(a, "song")
+    expect(a.locator("#chatnotes")).to_have_value("Kept by the other tab")
+    assert a.evaluate("async () => (await (" + IDB_GET + ")('draft-song'))") == "winner"

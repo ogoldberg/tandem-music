@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BLOCKED_ERROR,
   migrateLegacy, persistence, storageError, openKV, PERSISTENCE_TEXT, CAPTURE_PERSISTENCE_TEXT,
-  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, ownTime, stampWrites,
+  DRAFT_KEY, VERSIONS_KEY, LEGACY_DRAFT_KEY, LEGACY_DRAFT_MARK, LEGACY_VERSIONS_KEY, DRAFT_SONG_KEY, DRAFT_DIGEST_KEY, draftDigest, DRAFT_STAMP_KEY, DRAFT_TIME_KEY, DRAFT_LEGACY_KEY, ownTime, stampWrites,
 } from "../storage.js";
 import { memoryKV, memoryStorage } from "./memory-kv.mjs";
 
@@ -199,12 +199,17 @@ test("this release's draft time is never a whole millisecond (#214 review round 
 
 test("a legacy draft brought in is another song: it gets a song id of its own, in the same write (#214 review round 2)", async () => {
   const kv = memoryKV({ [DRAFT_KEY]: { ...draft, bpm: 90 }, [DRAFT_SONG_KEY]: "song-before" });
-  const writes = kv.writes;
-  await migrateLegacy(kv, memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) }));
+  const together = [];
+  const watched = { ...kv, updateMany: async (keys, fn) => {
+    const before = kv.data.get(DRAFT_SONG_KEY), out = await kv.updateMany(keys, fn);
+    if (kv.data.get(DRAFT_SONG_KEY) !== before) together.push(kv.data.get(DRAFT_KEY));
+    return out;
+  } };
+  await migrateLegacy(watched, memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) }));
   const id = kv.data.get(DRAFT_SONG_KEY);
   assert.equal(typeof id, "string");
   assert.ok(id && id !== "song-before");
-  assert.equal(kv.writes, writes + 1, "the draft and its song id are written together");
+  assert.deepEqual(together, [draft], "the draft and its song id are written together");
   // #214 review round 3: with the digest of the draft it was written with.
   assert.equal(kv.data.get(DRAFT_DIGEST_KEY), draftDigest(kv.data.get(DRAFT_KEY)));
   // Round 21: and the draft's time as it was, read in the same write (none here).
@@ -218,6 +223,171 @@ test("a legacy draft brought in is another song: it gets a song id of its own, i
   // Nothing brought in leaves the song id alone.
   await migrateLegacy(kv, memoryStorage());
   assert.equal(kv.data.get(DRAFT_SONG_KEY), id);
+});
+
+// JAM.1b: two tabs read the old draft before either removed it; the second to write gave the same draft another song id.
+test("two tabs bringing in the same legacy draft at once keep one song", async () => {
+  const kv = memoryKV({ [DRAFT_KEY]: { ...draft, bpm: 90 }, [DRAFT_SONG_KEY]: "song-before" });
+  const local = memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) });
+  // Both tabs' writes run before either removes the draft from the localStorage they share.
+  const ids = [], removed = [];
+  const tab = { ...kv, updateMany: async (keys, fn) => {
+    const out = await kv.updateMany(keys, fn);
+    if (keys.includes(DRAFT_TIME_KEY)) { ids.push(kv.data.get(DRAFT_SONG_KEY)); removed.push(local.getItem(LEGACY_DRAFT_KEY) === null); }
+    return out;
+  } };
+  const reports = await Promise.all([migrateLegacy(tab, local), migrateLegacy(tab, local)]);
+  assert.deepEqual(removed, [false, false], "the two overlapped");
+  assert.deepEqual(reports.map(r => r.draft), [true, false], "the second tab writes nothing");
+  assert.notEqual(ids[0], "song-before");
+  assert.equal(ids[1], ids[0]);
+  assert.equal(kv.data.get(DRAFT_SONG_KEY), ids[0]);
+  assert.equal(local.getItem(LEGACY_DRAFT_KEY), null);
+});
+
+// #226 review rounds 1 and 2: the mark beside the localStorage draft (LEGACY_DRAFT_MARK) lasts exactly as long as that draft,
+// and the receipt in IndexedDB (DRAFT_LEGACY_KEY) counts only while it names that mark.
+test("a legacy draft that could not be removed never comes back over later work (JAM.1b)", async () => {
+  for (const change of [
+    d => d.set(DRAFT_KEY, { ...draft, bpm: 77 }),
+    d => d.set(DRAFT_TIME_KEY, 1765000000000.5),
+    d => { d.set(DRAFT_KEY, { ...draft, notes: [] }); d.set(DRAFT_SONG_KEY, "a new song"); },
+  ]) {
+    const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) });
+    const stuck = { ...local, removeItem() { throw Error("no"); } };
+    assert.equal((await migrateLegacy(kv, stuck)).draft, true);
+    change(kv.data);
+    const kept = [...kv.data];
+    assert.equal((await migrateLegacy(kv, stuck)).draft, false);
+    assert.deepEqual([...kv.data], kept, "still not removed: nothing changes");
+    assert.equal((await migrateLegacy(kv, local)).draft, false);
+    assert.equal(local.getItem(LEGACY_DRAFT_KEY), null);
+    assert.equal(local.getItem(LEGACY_DRAFT_MARK), null, "removed at last: its mark goes with it");
+    assert.deepEqual([...kv.data], kept);
+  }
+});
+
+test("the same draft written again after the old one was removed is another song (JAM.1b)", async () => {
+  const raw = JSON.stringify(draft);
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: raw });
+  await migrateLegacy(kv, local);
+  const first = kv.data.get(DRAFT_SONG_KEY);
+  assert.equal(local.getItem(LEGACY_DRAFT_MARK), null);
+  local.setItem(LEGACY_DRAFT_KEY, raw);
+  assert.equal((await migrateLegacy(kv, local)).draft, true);
+  assert.notEqual(kv.data.get(DRAFT_SONG_KEY), first);
+});
+
+test("no write after the draft's own is needed to know a later draft from the one brought in (JAM.1b)", async () => {
+  // #226 review round 2: the receipt was removed in a transaction of its own; when that one failed, the same text written
+  // again by an older app was taken for the draft already brought in, and deleted.
+  const raw = JSON.stringify(draft);
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: raw });
+  const failing = { ...kv, updateMany: (keys, fn) => (keys.includes(DRAFT_TIME_KEY) ? kv.updateMany(keys, fn) : Promise.reject(Error("aborted"))) };
+  assert.equal((await migrateLegacy(failing, local)).draft, true);
+  const first = kv.data.get(DRAFT_SONG_KEY);
+  assert.equal(local.getItem(LEGACY_DRAFT_KEY), null);
+  local.setItem(LEGACY_DRAFT_KEY, raw);
+  assert.equal((await migrateLegacy(kv, local)).draft, true);
+  assert.notEqual(kv.data.get(DRAFT_SONG_KEY), first);
+});
+
+test("a mark left without its draft is dropped at the next start (JAM.1b)", async () => {
+  const raw = JSON.stringify(draft);
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: raw });
+  // The mark's removal fails, the draft's does not.
+  await migrateLegacy(kv, { ...local, removeItem: k => { if (k === LEGACY_DRAFT_MARK) throw Error("no"); local.removeItem(k); } });
+  assert.equal(local.getItem(LEGACY_DRAFT_KEY), null);
+  assert.notEqual(local.getItem(LEGACY_DRAFT_MARK), null);
+  await migrateLegacy(kv, local);
+  assert.equal(local.getItem(LEGACY_DRAFT_MARK), null);
+});
+
+test("a draft whose write failed is brought in at the next start (JAM.1b)", async () => {
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) });
+  kv.failWrites = Error("full");
+  await assert.rejects(migrateLegacy(kv, local));
+  assert.notEqual(local.getItem(LEGACY_DRAFT_KEY), null);
+  kv.failWrites = null;
+  assert.equal((await migrateLegacy(kv, local)).draft, true);
+  assert.deepEqual(kv.data.get(DRAFT_KEY), draft);
+});
+
+test("the same draft written again while a second tab finishes is left for the next start (JAM.1b)", async () => {
+  const raw = JSON.stringify(draft);
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: raw });
+  // This tab finds the draft already brought in; the other tab then removes it, and an older app writes it anew.
+  const stuck = { ...local, removeItem() { throw Error("no"); } };
+  await migrateLegacy(kv, stuck);
+  const second = { ...kv, updateMany: async (keys, fn) => {
+    const out = await kv.updateMany(keys, fn);
+    local.removeItem(LEGACY_DRAFT_KEY); local.removeItem(LEGACY_DRAFT_MARK); local.setItem(LEGACY_DRAFT_KEY, raw);
+    return out;
+  } };
+  assert.equal((await migrateLegacy(second, local)).draft, false);
+  assert.equal(local.getItem(LEGACY_DRAFT_KEY), raw);
+  assert.equal((await migrateLegacy(kv, local)).draft, true);
+});
+
+test("a legacy draft another tab moved and removed meanwhile never replaces what was made of it since (JAM.1b)", async () => {
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) });
+  const late = { ...kv, updateMany: async (keys, fn) => {
+    // The other tab moves the draft, removes the old one and changes its tempo before this tab's write starts.
+    await migrateLegacy(kv, local);
+    kv.data.set(DRAFT_KEY, { ...draft, bpm: 77 });
+    return kv.updateMany(keys, fn);
+  } };
+  const report = await migrateLegacy(late, local);
+  assert.equal(report.draft, false);
+  assert.equal(kv.data.get(DRAFT_KEY).bpm, 77);
+});
+
+test("a legacy draft an older app writes while this one is moved is left for the next start (JAM.1b)", async () => {
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) });
+  const newer = JSON.stringify({ ...draft, bpm: 66 });
+  const late = { ...kv, updateMany: (keys, fn) => { local.setItem(LEGACY_DRAFT_KEY, newer); return kv.updateMany(keys, fn); } };
+  await migrateLegacy(late, local);
+  assert.equal(local.getItem(LEGACY_DRAFT_KEY), newer);
+  assert.equal((await migrateLegacy(kv, local)).draft, true);
+  assert.equal(kv.data.get(DRAFT_KEY).bpm, 66);
+});
+
+test("a legacy draft an older app writes after this one was moved is not removed with it (JAM.1b)", async () => {
+  const kv = memoryKV(), local = memoryStorage({ [LEGACY_DRAFT_KEY]: JSON.stringify(draft) });
+  const newer = JSON.stringify({ ...draft, bpm: 66 });
+  // Written once, after the transaction that moved the first and before that one is removed from localStorage.
+  let writes = 0;
+  const late = { ...kv, updateMany: async (keys, fn) => {
+    const out = await kv.updateMany(keys, fn);
+    if (!writes++) local.setItem(LEGACY_DRAFT_KEY, newer);
+    return out;
+  } };
+  assert.equal((await migrateLegacy(late, local)).draft, true);
+  assert.equal(local.getItem(LEGACY_DRAFT_KEY), newer);
+  assert.equal((await migrateLegacy(kv, local)).draft, true);
+  assert.equal(kv.data.get(DRAFT_KEY).bpm, 66);
+});
+
+test("a legacy draft that only looks like the stored draft is still another song (JAM.1b)", async () => {
+  // The stored draft was not brought in from localStorage, or was written again since under another id or time.
+  const raw = { [LEGACY_DRAFT_KEY]: JSON.stringify(draft) };
+  const own = memoryKV({ [DRAFT_KEY]: draft, [DRAFT_SONG_KEY]: "mine", [DRAFT_DIGEST_KEY]: draftDigest(draft), [DRAFT_STAMP_KEY]: null });
+  await migrateLegacy(own, memoryStorage(raw));
+  assert.notEqual(own.data.get(DRAFT_SONG_KEY), "mine");
+  for (const change of [
+    d => d.set(DRAFT_SONG_KEY, "mine"),
+    d => d.set(DRAFT_TIME_KEY, 1765000000000),
+    d => d.set(DRAFT_KEY, { ...draft, bpm: 90 }),
+  ]) {
+    const kv = memoryKV();
+    await migrateLegacy(kv, memoryStorage(raw));
+    const id = kv.data.get(DRAFT_SONG_KEY);
+    change(kv.data);
+    await migrateLegacy(kv, memoryStorage(raw));
+    assert.notEqual(kv.data.get(DRAFT_SONG_KEY), id);
+    assert.notEqual(kv.data.get(DRAFT_SONG_KEY), "mine");
+    assert.deepEqual(kv.data.get(DRAFT_KEY), draft);
+  }
 });
 
 test("getMany reads and updateMany changes several keys in one transaction (#214 review round 2)", async () => {

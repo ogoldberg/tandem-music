@@ -60,8 +60,15 @@ export function draftDigest(draft) {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
 }
+// JAM.1b: the mark (LEGACY_DRAFT_MARK) of the legacy draft migrateLegacy last brought in, written with the draft, so a second
+// tab or a later start that finds that draft still in localStorage writes nothing, whatever became of the stored draft since.
+// #226 review round 2: a mark is a new id for each legacy draft and goes in the same step as that draft, so this never
+// names a draft written there later and never has to be removed.
+export const DRAFT_LEGACY_KEY = "draft-legacy";
 // Where versions before STORE.2a kept the draft and versions.
 export const LEGACY_DRAFT_KEY = "tandem-draft";
+// JAM.1b: beside it in localStorage while it is brought in: {id, digest}, an id for that one draft and the draft's digest.
+export const LEGACY_DRAFT_MARK = "tandem-draft-mark";
 export const LEGACY_VERSIONS_KEY = "tandem-versions";
 
 const done = req => new Promise((resolve, reject) => {
@@ -179,6 +186,8 @@ export async function openKV(indexedDB, { name = DB_NAME } = {}) {
   };
 }
 
+const markOf = text => { try { const m = JSON.parse(text); return typeof m?.id === "string" ? m : null; } catch { return null; } };
+
 // Brings in what an older version of the app left in localStorage, then removes it there. It runs
 // on every start, so data an old copy of the app (an old cached tab, say) writes later is also
 // picked up. Versions are merged by id (ones already here win); a legacy draft replaces the
@@ -193,17 +202,18 @@ export async function migrateLegacy(kv, local) {
   } catch {
     return report; // localStorage itself is unavailable: nothing to bring in.
   }
-  const writes = [], clear = [];
+  // JAM.1b: each with the text read here: one an older app wrote again meanwhile is left for the next start.
+  const clear = [];
+  let legacyDraft = null;
 
   if (rawDraft !== null) {
     let draft;
     try { draft = JSON.parse(rawDraft); } catch { draft = undefined; }
     if (draft && typeof draft === "object" && Array.isArray(draft.notes) && Array.isArray(draft.drums)) {
-      writes.push([DRAFT_KEY, draft], [DRAFT_SONG_KEY, newSongId()], [DRAFT_DIGEST_KEY, draftDigest(draft)]);
-      report.draft = true;
+      legacyDraft = draft;
     }
     // A draft the app could never open is dropped, as the old start-up code ignored it.
-    clear.push(LEGACY_DRAFT_KEY);
+    clear.push([LEGACY_DRAFT_KEY, rawDraft]);
   }
 
   let legacyVersions = null;
@@ -234,11 +244,38 @@ export async function migrateLegacy(kv, local) {
       report.problems.push(err.message);
       return 0;
     });
-    if (versionsMoved) clear.push(LEGACY_VERSIONS_KEY);
+    if (versionsMoved) clear.push([LEGACY_VERSIONS_KEY, rawVersions]);
   }
   // #214 review round 22: with the draft's time as it is now beside its song id (DRAFT_STAMP_KEY), read in the same write.
-  if (writes.length) await kv.updateMany([DRAFT_TIME_KEY], ([time]) => [[...writes, ...stampWrites(time)], null]);
-  for (const key of clear) { try { local.removeItem(key); } catch { /* keep going */ } }
+  // JAM.1b: another tab may have brought the same draft in since it was read above. Either it has removed the draft from
+  // localStorage by now, or the draft is still there with its mark, which the stored receipt names (DRAFT_LEGACY_KEY):
+  // then nothing is written, so the draft keeps that one song and every edit made to it since. The mark is looked at and
+  // made inside the transaction, where tabs take turns.
+  let mark = null;
+  if (legacyDraft) {
+    const digest = draftDigest(legacyDraft), song = newSongId();
+    report.draft = await kv.updateMany([DRAFT_TIME_KEY, DRAFT_LEGACY_KEY], ([time, brought]) => {
+      let raw = rawDraft;
+      try {
+        raw = local.getItem(LEGACY_DRAFT_KEY);
+        mark = local.getItem(LEGACY_DRAFT_MARK);
+        if (raw === rawDraft && markOf(mark)?.digest !== digest) {
+          mark = null;
+          const made = JSON.stringify({ id: newSongId(), digest });
+          local.setItem(LEGACY_DRAFT_MARK, made);
+          mark = made;
+        }
+      } catch { /* the draft as read above, with no mark */ }
+      if (raw !== rawDraft || (mark !== null && brought === markOf(mark).id)) return [[], false];
+      return [[[DRAFT_KEY, legacyDraft], [DRAFT_SONG_KEY, song], [DRAFT_DIGEST_KEY, digest], [DRAFT_LEGACY_KEY, markOf(mark)?.id], ...stampWrites(time)], true];
+    });
+  }
+  // The draft is removed only while it is the one looked at above: its text, and its mark when it has one (another tab may
+  // have removed it, and an older app written the same text anew).
+  const same = (key, raw) => local.getItem(key) === raw && (key !== LEGACY_DRAFT_KEY || mark === null || local.getItem(LEGACY_DRAFT_MARK) === mark);
+  for (const [key, raw] of clear) { try { if (same(key, raw)) local.removeItem(key); } catch { /* keep going */ } }
+  // A mark goes with its draft, in the same step; one left behind goes at the next start.
+  try { if (local.getItem(LEGACY_DRAFT_KEY) === null && local.getItem(LEGACY_DRAFT_MARK) !== null) local.removeItem(LEGACY_DRAFT_MARK); } catch { /* the next start */ }
   return report;
 }
 
