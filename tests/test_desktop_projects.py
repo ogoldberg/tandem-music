@@ -1900,6 +1900,34 @@ def test_a_conversation_still_in_icloud_is_asked_for_only_when_tandem_saved_one(
     assert (folder / ".conversation.json.icloud").exists()
 
 
+@pytest.mark.parametrize("arrives_during", ["project.json", "tandem.json"])
+def test_a_conversation_whose_tandem_json_arrives_during_open_is_opened_and_kept(tmp_path, monkeypatch, arrives_during):
+    # #225 review round 1: iCloud can put the committed tandem.json in place while the folder is being read. Deciding from
+    # an earlier read opened the song without its conversation, and the next save removed the file.
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    talk = b'{"format":"tandem-conversation","version":1,"notes":["keeper"]}'
+    pj.write_folder(folder, {"project.json": b'{"notes":[],"drums":[]}', "conversation.json": talk})
+    meta = folder / "tandem.json"
+    incoming = tmp_path / "incoming.json"
+    meta.rename(incoming)
+    meta.write_text("{}")
+    read = pj._read_plain
+
+    def sync(path, *args):
+        data = read(path, *args)
+        if path.name == arrives_during and incoming.exists():
+            incoming.replace(meta)
+        return data
+
+    monkeypatch.setattr(pj, "_read_plain", sync)
+    opened = pj.read_folder(folder)
+    monkeypatch.setattr(pj, "_read_plain", read)
+    assert opened["conversation.json"] == talk
+    pj.write_folder(folder, opened)
+    assert pj.read_folder(folder)["conversation.json"] == talk
+
+
 def test_a_conversation_beside_a_project_saved_without_one_is_not_read(tmp_path):
     # #214 review round 6: the last song's conversation.json coming back (from iCloud, or put back by hand) beside a
     # project whose save wrote none is not that project's: tandem.json says no conversation was saved.
