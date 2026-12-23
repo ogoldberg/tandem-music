@@ -42,15 +42,16 @@ test("a lone surrogate in a turn or a note is kept as the replacement character,
   assert.ok(turn.content.isWellFormed());
 });
 
-// JAM.1b: every order of a high half, a low half and a letter, five long, against the engine's own toWellFormed.
+// JAM.1b: every order, five long, of the first and last high half, the first and last low half and the characters just
+// outside them (#225 review round 2), against the engine's own toWellFormed.
 test("lone surrogates are replaced exactly as toWellFormed replaces them", () => {
-  const units = [String.fromCharCode(0xd83c), String.fromCharCode(0xdfb8), "a"];
+  const units = [0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000].map(c => String.fromCharCode(c));
   let texts = [""];
   for (let n = 0; n < 5; n++) {
     texts = texts.flatMap(t => units.map(u => t + u));
     for (const t of texts) assert.equal(cleanNote(t), t.toWellFormed(), JSON.stringify(t));
   }
-  assert.equal(texts.length, 243);
+  assert.equal(texts.length, 6 ** 5);
 });
 
 // JAM.1b: Safari and iOS WebKit before 16.4 cannot parse a regular-expression lookbehind, and one anywhere in a module a

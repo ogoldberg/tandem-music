@@ -1838,6 +1838,23 @@ def refuse_to_open(monkeypatch, path):
     monkeypatch.setattr(pj.os, "open", refuse)
 
 
+def test_a_folder_too_large_with_its_conversation_is_refused_and_keeps_it(tmp_path, monkeypatch):
+    # #225 review round 2: it opened without the conversation tandem.json names, and the next save there removed the file.
+    pj.write_folder(tmp_path, pj.files_from_bundle(bundle({"original.wav": wav_bytes(), "conversation.json": TALK})))
+    size = sum((tmp_path / name).stat().st_size for name in pj.NAMES if (tmp_path / name).exists())
+    monkeypatch.setattr(pj, "MAX_BYTES", size - 1)
+    with pytest.raises(pj.ProjectError, match="too large to open"):
+        pj.read_folder(tmp_path)
+    assert (tmp_path / "conversation.json").read_bytes() == TALK
+    # At the limit it opens with the conversation, and a save of what was opened keeps it.
+    monkeypatch.setattr(pj, "MAX_BYTES", size)
+    files = pj.read_folder(tmp_path)
+    assert files["conversation.json"] == TALK
+    monkeypatch.undo()
+    pj.write_folder(tmp_path, pj.files_from_bundle(pj.bundle_from_files(files)))
+    assert (tmp_path / "conversation.json").read_bytes() == TALK
+
+
 def test_an_unreadable_conversation_json_stops_open_only_when_tandem_saved_one(tmp_path, monkeypatch):
     # JAM.1b: a project saved before JAM.1 beside the person's own conversation.json, which Tandem may not read, opens
     # without it; one tandem.json names is the song's, so Open says why it cannot be read.
