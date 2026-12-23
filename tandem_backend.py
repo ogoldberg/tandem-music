@@ -1126,31 +1126,33 @@ CRAFT_NOTE=("When the request is about the song's craft (the hook, how a section
     "feeling at their core, the concrete images) when the project has lyrics. They are readings, not scores: nothing in "
     "them is good or bad, and the person decides. Do not change the melody because of them; suggest, and change the song "
     "only when asked.\n")
-# How far before a beat a time still counts as on it, in beats: a thirty-second note, as the scores (bars.js fromBarLine)
-# and the word stresses (prosody.js beatWeight) have it. The studio keeps times to the millisecond and Section Repeat adds
-# a block's rounded length each time, so in a song of 32 sections a bar line can be some 31 ms early; a thirty-second note
-# is at least 34 ms (220 BPM, the fastest a song can be).
-CRAFT_SLACK=1/8
-def _craft_beats(t: float, origin: float, bpm: float):
-    """The whole beats from the grid's first bar line to a time, a time up to CRAFT_SLACK
-    before a beat being on it; None before the first bar line (the pickup).
-    craft_bar and craft_beat both take it, so a time's bar and beat come from one decision about where it falls."""
+# How far before a bar line a time still counts as on it, in seconds. The studio keeps times to the millisecond and
+# Section Repeat adds a block's rounded length each time, so in a song of 32 sections, the most it can have, a bar line
+# can be some 31 ms early. The shortest pickup a score can hold, a thirty-second note, lasts 34 ms at 220 BPM, the
+# fastest a song can be, so a genuine pickup stays in the bar it is sung in.
+CRAFT_SLACK=0.032
+# The words' own rule, in beats: prosody.js beatWeight reads a syllable up to a thirty-second note before a beat as on it,
+# and a mark's reason speaks of that beat ("held on the downbeat"), so its place is told by the same rule.
+CRAFT_WORD_SLACK=1/8
+def _craft_beats(t: float, origin: float, bpm: float, slack: float):
+    """The whole beats from the grid's first bar line to a time, a time up to `slack` beats
+    before a beat being on it; None before the first bar line (the pickup)."""
     # The division's own rounding can land a beat line a hair under a whole number (175.99999999999997 beats at 165 BPM
     # from 0.0645 s), so a billionth of a beat is added before the floor: far below the slack, it moves only that drift.
-    n=math.floor((t-origin)/(60/bpm)+CRAFT_SLACK+1e-9)
+    n=math.floor((t-origin)/(60/bpm)+slack+1e-9)
     return n if n>=0 else None
 def craft_bar(t: float, origin: float, bpm: float):
     """The bar a time falls in, counting bar 1 from the grid's first bar line (4/4); 0 before it (the pickup)."""
-    n=_craft_beats(t,origin,bpm)
+    n=_craft_beats(t,origin,bpm,CRAFT_SLACK*bpm/60)
     return 0 if n is None else n//4+1
-def craft_beat(t: float, origin: float, bpm: float):
-    """The beat of its bar a time falls on, 1 to 4, on the same rule as craft_bar; None in the pickup."""
-    n=_craft_beats(t,origin,bpm)
-    return None if n is None else n%4+1
+def craft_word_place(t: float, origin: float, bpm: float):
+    """The bar and the beat of it (1 to 4) a marked syllable is on, both from one count of beats; None in the pickup."""
+    n=_craft_beats(t,origin,bpm,CRAFT_WORD_SLACK)
+    return None if n is None else (n//4+1,n%4+1)
 def _bars(a: float, b: float, origin: float, bpm: float):
     """The bars a stretch from a to b covers, in words: "bar 5" or "bars 5-6" (b itself is where the next one starts,
     so an end up to CRAFT_SLACK either side of a bar line stays out of that bar)."""
-    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-2*CRAFT_SLACK*60/bpm-1e-6),origin,bpm))
+    first=craft_bar(a,origin,bpm); last=max(first,craft_bar(max(a,b-2*CRAFT_SLACK-1e-6),origin,bpm))
     name=lambda n:"the pickup" if n==0 else str(n)
     if first==last: return "the pickup" if first==0 else f"bar {first}"
     return f"bars {name(first)}-{last}" if first else f"the pickup to bar {last}"
@@ -1177,8 +1179,8 @@ def craft_lines(craft: CraftReading, bpm: float, sections=()):
         out.append("Lift, section by section: "+" | ".join(craft.lift.sections))
         if craft.lift.changes: out.append("From each section to the next: "+" ".join(craft.lift.changes))
     for w in craft.words:
-        beat=craft_beat(w.t,o,bpm)
-        where=f"bar {craft_bar(w.t,o,bpm)} beat {beat}" if beat else "the pickup"
+        place=craft_word_place(w.t,o,bpm)
+        where=f"bar {place[0]} beat {place[1]}" if place else "the pickup"
         out.append(f"Words: \"{w.syllable}\" in \"{w.word}\" at {where} ({w.t:.2f} s) may be sung against its stress: {w.reason}")
     return "\n".join(out)+"\n"+CRAFT_NOTE
 def chat_messages(req: ChatRequest):

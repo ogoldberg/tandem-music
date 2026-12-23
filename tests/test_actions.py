@@ -409,8 +409,8 @@ def test_bars_count_from_the_grid_and_a_time_before_it_is_the_pickup():
 def test_a_time_the_studio_rounded_to_the_millisecond_keeps_its_bar_line():
     # 110 bpm: bar 4 starts at 6.5454... s, which the studio sends as 6.545 (craftSummary rounds to the ms).
     assert server.craft_bar(6.545, 0, 110) == 4 and server.craft_bar(6.546, 0, 110) == 4
-    # A thirty-second note (68 ms here) early is still on the line, as in the scores; a sixteenth early is not.
-    assert server.craft_bar(6.48, 0, 110) == 4 and server.craft_bar(6.47, 0, 110) == 3 and server.craft_bar(6.409, 0, 110) == 3
+    # The rounding of a song's repeats (up to 32 ms) early is still on the line; a thirty-second note early is not.
+    assert server.craft_bar(6.514, 0, 110) == 4 and server.craft_bar(6.513, 0, 110) == 3 and server.craft_bar(6.477, 0, 110) == 3
     # A stretch ending on the rounded bar line, either side of it, does not reach into bar 4.
     assert server._bars(2.182, 6.545, 0, 110) == "bars 2-3" and server._bars(2.182, 6.546, 0, 110) == "bars 2-3"
     reading = server.CraftReading.model_validate({"origin": 0, "arrival": {"hook_at": 6.545, "gaps": []},
@@ -422,6 +422,33 @@ def test_a_time_the_studio_rounded_to_the_millisecond_keeps_its_bar_line():
     assert "at bar 4 beat 1 (6.54 s)" in text and "at bar 4 beat 2 (7.09 s)" in text
 
 
+def test_a_pickup_before_a_bar_line_stays_in_the_bar_it_is_sung_in():
+    # Review round 12: 120 bpm, bars from 0, a hook that comes in 50 ms before the Chorus is sung from bar 1, the Verse's.
+    assert server.craft_bar(1.95, 0, 120) == 1
+    # The shortest pickup a score can hold, a thirty-second note, at the slowest and the fastest speed a song can have.
+    for bpm in (45, 120, 220): assert server.craft_bar(round(240 / bpm - 7.5 / bpm, 3), 0, bpm) == 1, bpm
+    phrase = lambda t: [{"m": 60, "t": t, "d": 0.2}, {"m": 64, "t": round(t + 0.25, 3), "d": 0.2}]
+    project = {"bpm": 120, "grid": {"origin": 0}, "uses": ["grid"], "notes": phrase(1.95) + phrase(3.95),
+               "sections": [{"name": "Verse", "from": 0, "to": 2}, {"name": "Chorus", "from": 2, "to": 6}]}
+    craft = studio_craft(project)
+    assert [(x["from"], x["section"]) for x in craft["hook"]["returns"]] == [(1.95, "Verse"), (3.95, "Chorus")]
+    prompt = server.chat_messages(server.ChatRequest(message="Where is my hook?", project=project, craft=craft))[-1]["content"]
+    assert "The hook is first heard at bar 1, 1.95 s in." in prompt, prompt
+    assert "heard 2 times: bars 1-2 (1.95 to 2.40 s, Verse)" in prompt and "bars 2-3 (3.95 to 4.40 s, Chorus)" in prompt, prompt
+    assert "Sections: Verse bar 1 (" in prompt and "; Chorus bars 2-3 (" in prompt, prompt
+
+
+def test_a_marked_word_is_placed_on_the_beat_its_reason_names():
+    # prosody.js reads a syllable up to a thirty-second note before a beat as on it, so its place is told on that beat:
+    # "a", 50 ms before bar 2, is marked as held on the downbeat.
+    project = {"bpm": 120, "grid": {"origin": 0}, "uses": ["grid"], "lyrics": "a-way",
+               "notes": [{"m": 60, "t": 1.95, "d": 0.5}, {"m": 62, "t": 2.5, "d": 0.25}]}
+    craft = studio_craft(project)
+    assert [(w["t"], w["kind"]) for w in craft["words"]] == [(1.95, "weak-held-downbeat"), (2.5, "stress-weak-beat")]
+    text = server.craft_lines(server.CraftReading.model_validate(craft), 120)
+    assert '"a" in "away" at bar 2 beat 1 (1.95 s)' in text and '"way" in "away" at bar 2 beat 2 (2.50 s)' in text, text
+
+
 def test_a_pinned_grid_at_a_fractional_time_keeps_its_bar_lines():
     # 110 bpm, the grid pinned at 0.1006 s: bar 3 starts at 4.46423... s, which the studio sends as 4.464.
     assert server.craft_bar(4.464, 0.1006, 110) == 3
@@ -431,10 +458,10 @@ def test_a_pinned_grid_at_a_fractional_time_keeps_its_bar_lines():
 
 def test_a_times_bar_and_beat_come_from_one_bar_line():
     # 72 bpm, the grid pinned at 0.1005 s: bar 4 starts at 10.1005 s, and a syllable held there is sent as 10.1.
-    assert (server.craft_bar(10.1, 0.1005, 72), server.craft_beat(10.1, 0.1005, 72)) == (4, 1)
+    assert server.craft_bar(10.1, 0.1005, 72) == 4 and server.craft_word_place(10.1, 0.1005, 72) == (4, 1)
     # Review round 7: the division's rounding put the downbeat of bar 45 at 165 BPM from 0.0645 s on beat 4 of bar 44.
-    assert (server.craft_bar(64.064, 0.0645, 165), server.craft_beat(64.064, 0.0645, 165)) == (45, 1)
-    assert (server.craft_bar(63.973, 0.0645, 165), server.craft_beat(63.973, 0.0645, 165)) == (44, 4)
+    assert server.craft_bar(64.064, 0.0645, 165) == 45 and server.craft_word_place(64.064, 0.0645, 165) == (45, 1)
+    assert server.craft_bar(63.973, 0.0645, 165) == 44 and server.craft_word_place(63.973, 0.0645, 165) == (44, 4)
     beat = 60 / 72
     notes = [{"m": 60, "t": 10.1004, "d": beat}, {"m": 62, "t": 10.1004 + beat, "d": beat / 2}]
     project = {"bpm": 72, "grid": {"origin": 0.1005}, "uses": ["grid"], "notes": notes, "lyrics": "a-way"}
