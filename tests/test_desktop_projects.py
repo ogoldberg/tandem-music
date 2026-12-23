@@ -1488,26 +1488,26 @@ def test_the_exclusive_copy_writes_every_byte_before_the_credits_count_as_saved(
     assert (folder / "made.txt").read_bytes() == b"Newer credits"
 
 
-def test_move_fallback_leaves_a_replaced_reservation_and_its_source(tmp_path, monkeypatch):
-    """With no atomic no-replace move, a sync replacing the O_EXCL reservation keeps its copy."""
-    source, target = tmp_path / "aside", tmp_path / "reserved"
-    source.write_bytes(b"edited credits")
-    real_open = pj.os.open
+def test_move_new_skips_a_taken_name_without_reserving_the_next_one(tmp_path, monkeypatch):
+    source, taken, target = tmp_path / "source", tmp_path / "taken", tmp_path / "target"
+    source.write_bytes(b"source bytes")
+    taken.write_bytes(b"another process's bytes")
+    candidates = iter((taken, target))
+    renames = []
+    rename = pj.os.rename
 
-    def replace_reservation(path, flags, *args, **kwargs):
-        fd = real_open(path, flags, *args, **kwargs)
-        if flags & os.O_EXCL:
-            replacement = tmp_path / "sync-copy"
-            replacement.write_bytes(b"synced credits")
-            replacement.replace(path)
-        return fd
+    def observe_rename(old, new):
+        assert not Path(new).exists()
+        renames.append(Path(new))
+        rename(old, new)
 
     exfat_volume(monkeypatch)
-    monkeypatch.setattr(pj.os, "open", replace_reservation)
-    with pytest.raises(OSError, match="changed during copy"):
-        pj._move_new(source, lambda: target)
-    assert source.read_bytes() == b"edited credits"
-    assert target.read_bytes() == b"synced credits"
+    monkeypatch.setattr(pj.os, "rename", observe_rename)
+    moved = pj._move_new(source, lambda: next(candidates))
+    assert moved == target
+    assert taken.read_bytes() == b"another process's bytes"
+    assert target.read_bytes() == b"source bytes"
+    assert renames == [target]
 
 
 @pytest.mark.parametrize("changed", ["conversation", "credits"])
@@ -1535,25 +1535,18 @@ def test_saves_with_no_links_or_atomic_move_publish_all_files_without_hidden_cop
         assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]
 
 
-def test_fallback_copy_keeps_bytes_written_into_new_name_after_exclusive_open(tmp_path, monkeypatch):
-    source, target = tmp_path / "source", tmp_path / "target"
-    source.write_bytes(b"source bytes")
-    open_file = pj.os.open
-    changed = b"another process's bytes"
-
-    def write_after_open(path, flags, *args, **kwargs):
-        fd = open_file(path, flags, *args, **kwargs)
-        if Path(path) == target and flags & os.O_EXCL:
-            with target.open("wb") as other:
-                other.write(changed)
-        return fd
-
-    exfat_volume(monkeypatch)
-    monkeypatch.setattr(pj.os, "open", write_after_open)
-    with pytest.raises(OSError, match="changed during copy"):
-        pj._move_new(source, lambda: target)
-    assert source.read_bytes() == b"source bytes"
-    assert target.read_bytes() == changed
+def test_exfat_credit_save_keeps_late_edit_through_an_open_handle(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    first = {"project.json": json.dumps(PROJECT).encode(), "original.wav": wav_bytes(), "made.txt": b"old credits"}
+    pj.write_folder(folder, first)
+    with (folder / "made.txt").open("r+b") as editor:
+        exfat_volume(monkeypatch)
+        pj.write_folder(folder, {**first, "made.txt": b"new credits"})
+        editor.seek(0)
+        editor.write(b"late edit")
+        editor.flush()
+    assert any(path.read_bytes().startswith(b"late edit") for path in folder.glob(".made.txt.*.hold"))
 
 
 def test_link_restore_keeps_edited_credits_aside_if_restored_name_is_removed(tmp_path, monkeypatch):
@@ -2722,53 +2715,82 @@ def test_three_exfat_saves_leave_only_the_current_files_and_two_old_credit_holds
     assert all((folder / name).read_bytes() == data for name, data in song.items())
 
 
-@pytest.mark.parametrize("partial", [False, True], ids=["no-bytes", "partial-write"])
-def test_a_full_disk_move_copy_keeps_source_and_removes_its_own_partial_target(tmp_path, monkeypatch, partial):
+@pytest.mark.parametrize("atomic", [True, False], ids=["atomic-move", "rename-fallback"])
+def test_full_disk_exclusive_copy_leaves_no_partial_target(tmp_path, monkeypatch, atomic):
     source, target = tmp_path / "source", tmp_path / "target"
     source.write_bytes(b"source payload")
-    exfat_volume(monkeypatch)
-    real_write = pj.os.write
-    written = {"once": False}
+    if not atomic:
+        exfat_volume(monkeypatch)
+    write = pj.os.write
+    calls = []
 
-    def full_write(fd, data):
-        if partial and not written["once"]:
-            written["once"] = True
-            return real_write(fd, bytes(data[:3]))
+    def partial_then_full(fd, data):
+        if not calls:
+            calls.append(True)
+            return write(fd, bytes(data[:3]))
         raise OSError(errno.ENOSPC, "disk full")
 
-    monkeypatch.setattr(pj.os, "write", full_write)
+    monkeypatch.setattr(pj.os, "write", partial_then_full)
     with pytest.raises(OSError) as error:
-        pj._move_new(source, lambda: target)
+        pj._copy_new(source, target)
     assert error.value.errno == errno.ENOSPC
-    monkeypatch.undo()
     assert source.read_bytes() == b"source payload"
     assert list(tmp_path.iterdir()) == [source]
 
 
-def test_a_full_disk_move_copy_keeps_a_partial_target_changed_by_another_process(tmp_path, monkeypatch):
+@pytest.mark.parametrize("atomic", [True, False], ids=["atomic-move", "rename-fallback"])
+def test_failed_exclusive_copy_keeps_bytes_another_process_wrote(tmp_path, monkeypatch, atomic):
     source, target = tmp_path / "source", tmp_path / "target"
     source.write_bytes(b"source payload")
-    exfat_volume(monkeypatch)
-    real_write, calls = pj.os.write, []
+    if not atomic:
+        exfat_volume(monkeypatch)
+    write, calls = pj.os.write, []
 
     def edit_then_full(fd, data):
         if not calls:
             calls.append(True)
-            return real_write(fd, bytes(data[:3]))
-        edit_fd = os.open(target, os.O_WRONLY | os.O_TRUNC)
-        try:
-            real_write(edit_fd, b"other process")
-        finally:
-            os.close(edit_fd)
+            return write(fd, bytes(data[:3]))
+        target.write_bytes(b"another process's bytes")
         raise OSError(errno.ENOSPC, "disk full")
 
     monkeypatch.setattr(pj.os, "write", edit_then_full)
     with pytest.raises(OSError) as error:
-        pj._move_new(source, lambda: target)
+        pj._copy_new(source, target)
     assert error.value.errno == errno.ENOSPC
-    monkeypatch.undo()
     assert source.read_bytes() == b"source payload"
-    assert target.read_bytes() == b"other process"
+    assert target.read_bytes() == b"another process's bytes"
+
+
+@pytest.mark.parametrize("atomic", [True, False], ids=["atomic-move", "rename-fallback"])
+def test_project_backup_full_disk_failure_leaves_no_partial_hold(tmp_path, monkeypatch, atomic):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    initial = {"project.json": json.dumps(PROJECT).encode(), "original.wav": wav_bytes()}
+    pj.write_folder(folder, initial)
+    if not atomic:
+        exfat_volume(monkeypatch)
+    write, calls = pj.os.write, []
+
+    def fail_backup(fd, data):
+        mine = os.fstat(fd)
+        for path in folder.glob("*project-backup*"):
+            there = path.stat()
+            if (mine.st_dev, mine.st_ino) != (there.st_dev, there.st_ino):
+                continue
+            if not calls:
+                calls.append(True)
+                return write(fd, bytes(data[:3]))
+            raise OSError(errno.ENOSPC, "disk full")
+        return write(fd, data)
+
+    monkeypatch.setattr(pj.os, "write", fail_backup)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, {**initial, "project.json": json.dumps({**PROJECT, "bpm": 123}).encode()})
+    assert error.value.errno == errno.ENOSPC
+    assert (folder / "project.json").read_bytes() == initial["project.json"]
+    assert not list(folder.glob(".*.hold"))
+    assert not [path for path in folder.iterdir() if ".project-backup" in path.name or path.name.endswith(".unmade")]
+    assert calls
 
 
 def test_a_failed_exclusive_copy_needs_no_space_to_remove_its_empty_target(tmp_path, monkeypatch):
@@ -2824,6 +2846,82 @@ def test_atomic_conversation_retirement_uses_hold_and_keeps_a_changed_file(tmp_p
     kept = [path for path in folder.iterdir() if path.name.startswith("conversation-kept-")]
     assert len(kept) == 1
     assert kept[0].read_bytes() == b"edited conversation"
+
+
+@pytest.mark.parametrize("atomic", [True, False], ids=["atomic-move", "rename-fallback"])
+def test_conversation_retirement_keeps_bytes_changed_after_the_move(tmp_path, monkeypatch, atomic):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".conversation.json.aside"
+    aside.write_bytes(TALK)
+    if not atomic:
+        exfat_volume(monkeypatch)
+    move, changed = pj._move_new, b"conversation edited before retirement check"
+
+    def edit_after_move(path, names):
+        result = move(path, names)
+        if Path(path) == aside:
+            result.write_bytes(changed)
+        return result
+
+    monkeypatch.setattr(pj, "_move_new", edit_after_move)
+    pj._retire_aside(folder, aside, hashlib.sha256(TALK).hexdigest(), pj.CONVERSATION)
+    kept = list(folder.glob("conversation-kept-*.json"))
+    assert len(kept) == 1
+    assert kept[0].read_bytes() == changed
+
+
+def test_undoing_new_chat_keeps_bytes_changed_during_the_move(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    chat = folder / pj.CONVERSATION
+    chat.write_bytes(NEWER_TALK)
+    changed = b"another app's chat"
+    move = pj._move_new
+
+    def edit_after_move(path, names):
+        result = move(path, names)
+        if Path(path) == chat:
+            result.write_bytes(changed)
+        return result
+
+    monkeypatch.setattr(pj, "_move_new", edit_after_move)
+    held = []
+    assert not pj._swap_made(folder, hashlib.sha256(NEWER_TALK).hexdigest(), None, pj.CONVERSATION, held)
+    assert any(path.read_bytes() == changed for path in folder.iterdir())
+
+
+@pytest.mark.parametrize("fail_at", [pj.CONVERSATION, "project.json"], ids=["new-chat", "project"])
+def test_exfat_later_save_full_disk_restores_old_chat_and_can_retry(tmp_path, monkeypatch, fail_at):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = {"project.json": json.dumps(PROJECT).encode(), "original.wav": wav_bytes(), "conversation.json": TALK}
+    pj.write_folder(folder, old)
+    newer = {**old, "project.json": json.dumps({**PROJECT, "bpm": 120}).encode(), "conversation.json": NEWER_TALK}
+    exfat_volume(monkeypatch)
+    write_file, stage_file = pj._write_file, pj._stage_file
+
+    def fail_at_target(where, name, data):
+        if name == fail_at:
+            raise OSError(errno.ENOSPC, "disk full")
+        write_file(where, name, data)
+
+    def fail_conversation_stage(where, name, data):
+        if fail_at == pj.CONVERSATION and name == pj.CONVERSATION:
+            raise OSError(errno.ENOSPC, "disk full")
+        return stage_file(where, name, data)
+
+    monkeypatch.setattr(pj, "_write_file", fail_at_target)
+    monkeypatch.setattr(pj, "_stage_file", fail_conversation_stage)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, newer)
+    assert error.value.errno == errno.ENOSPC
+    assert (folder / "conversation.json").read_bytes() == TALK
+    assert not list(folder.glob("conversation-kept-*.json"))
+    monkeypatch.undo()
+    pj.write_folder(folder, newer)
+    assert (folder / "conversation.json").read_bytes() == NEWER_TALK
+    assert json.loads((folder / "project.json").read_bytes())["bpm"] == 120
 
 
 def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():
