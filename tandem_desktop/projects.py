@@ -442,26 +442,33 @@ def _write_file(folder, name, data):
             raise _changed_while_saved(folder, name)
         backup = None
         backup_identity = None
+        backup_data = None
         if name == FILES["project"] and (folder / name).is_file() and not (folder / name).is_symlink():
+            backup_data = _read_plain(folder / name, folder.name, MAX_BYTES)
             backup = _hidden(folder, "project-backup", name=name)()
             _copy_new(folder / name, backup)
             info = os.lstat(backup)
             backup_identity = (info.st_dev, info.st_ino)
-        os.replace(tmp, folder / name)
+            if _read_plain(backup, folder.name, MAX_BYTES) != backup_data:
+                raise _changed_while_saved(folder, name)
+        try:
+            os.replace(tmp, folder / name)
+        except BaseException:
+            if backup is not None and _path_is(backup, backup_identity, backup_data):
+                backup.unlink(missing_ok=True)
+            raise
         if published is not None:
             old = published.pop(name, None)
             published[name], held = held, None
             if old is not None:
                 os.close(old)
         if not _staged_is_ours(tmp, folder / name):
+            if backup is not None:
+                raise ProjectError(f"{name} in {folder.name} was changed by another app while Tandem saved it; the previous project is kept at {backup.name}; save again.")
             raise _changed_while_saved(folder, name)
         if backup is not None:
-            try:
-                info = os.lstat(backup)
-                if (info.st_dev, info.st_ino) == backup_identity:
-                    os.unlink(backup)
-            except FileNotFoundError:
-                pass
+            if _path_is(backup, backup_identity, backup_data):
+                backup.unlink(missing_ok=True)
     finally:
         if held is not None:
             os.close(held)
@@ -548,12 +555,23 @@ def _same_file(fd, path):
     return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
 
 
+def _path_is(path, identity, data):
+    """Whether a path still names the given inode and holds the given bytes."""
+    try:
+        info = os.lstat(path)
+        return stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == identity and Path(path).read_bytes() == data
+    except OSError:
+        return False
+
+
 def _move_new(path, name):
     """Move path to a new name that no file has, never replacing one, and return that name; `name()` gives a fresh
     candidate each call (#198 review round 27: a short random suffix can repeat, and a hidden name an earlier save left,
     such as a late edit under `.made.txt.<hex>.aside`, must never be overwritten). A move without replace where the
-    system has one; else the candidate is reserved first as a new empty file created with O_EXCL, and the move replaces
-    only that reservation. A candidate taken is skipped for the next one. FileNotFoundError when path is gone."""
+    system has one; else it creates the target with O_EXCL, copies and syncs the source bytes through that descriptor,
+    checks both names and bytes, then removes the source only while it still has the copied identity and bytes. A failed
+    copy leaves the source and removes the target only while it still names this copy. A candidate taken is skipped.
+    FileNotFoundError when path is gone."""
     while True:
         target = name()
         try:
@@ -567,16 +585,31 @@ def _move_new(path, name):
         if not os.path.lexists(path):
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fd = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         except FileExistsError:
             continue
+        data = None
         try:
-            # A reservation followed by rename is not a no-replace operation: another process can
-            # replace the reservation between these calls. Leave the source in place on such volumes.
-            raise OSError(errno.ENOTSUP, "no atomic move without replace", str(target))
-        finally:
-            if _same_file(fd, target):
+            source_fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                data = _read_fd(source_fd)
+                if os.fstat(fd).st_size != 0:
+                    raise OSError(errno.EBUSY, "new name changed during copy", str(target))
+                _write_all(fd, data)
+                os.fsync(fd)
+                if not _same_file(fd, target) or _read_fd(fd) != data:
+                    raise OSError(errno.EBUSY, "new name changed during copy", str(target))
+                if not _same_file(source_fd, path) or _read_fd(source_fd) != data:
+                    raise OSError(errno.EBUSY, "source changed during copy", str(path))
+                os.unlink(path)
+                return target
+            finally:
+                os.close(source_fd)
+        except BaseException:
+            if data is not None and _same_file(fd, target) and _read_fd(fd) == data:
                 os.unlink(target)
+            raise
+        finally:
             os.close(fd)
 
 
@@ -711,6 +744,10 @@ def _retire_aside(folder, aside, ours, name=MADE):
     try:
         if not ours(_read_fd(fd)):
             _keep(folder, aside, name)
+            return
+        if name != MADE:
+            if _same_file(fd, aside) and ours(_read_fd(fd)):
+                aside.unlink(missing_ok=True)
             return
         try:
             hold = _move_new(aside, _hidden(folder, "hold", name=name))
@@ -872,7 +909,7 @@ def _undo_first_save(folder, published):
             continue
         try:
             info = os.lstat(aside)
-            ours = stat.S_ISREG(info.st_mode) and os.path.samestat(os.fstat(held), info)
+            ours = stat.S_ISREG(info.st_mode) and (os.path.samestat(os.fstat(held), info) or _read_plain(aside, folder.name, MAX_BYTES) == _read_fd(held))
         except OSError:
             ours = False
         if ours:
@@ -965,7 +1002,8 @@ def write_folder(folder, files):
         _write_in_order(folder, files, order, made, talk, bound, talk_sha)
     except BaseException:
         if first and not os.path.lexists(folder / FILES["project"]):
-            _undo_first_save(folder, {name: published[name] for name in [*_recordings(files), FILES["meta"]]
+            _undo_first_save(folder, {name: published[name] for name in [*_recordings(files), CONVERSATION,
+                                                                          FILES["project"], FILES["meta"]]
                                       if name in published})
         raise
     finally:
