@@ -1398,7 +1398,7 @@ def test_a_hidden_name_an_earlier_save_left_is_never_overwritten(tmp_path, monke
     assert earlier.read_bytes() == edit
     assert (folder / "made.txt").read_bytes() == b"New credits"
     hidden = {p.name: p.read_bytes() for p in folder.iterdir() if p.name.startswith(".")}
-    assert sorted(hidden.values()) == ([edit, b"Old credits"] if native else [edit]), hidden
+    assert sorted(hidden.values()) == [edit, b"Old credits"], hidden
 
 
 @pytest.mark.parametrize("native", [True, False])
@@ -1550,7 +1550,10 @@ def test_saves_with_no_links_or_atomic_move_publish_all_files_without_hidden_cop
     got = pj.read_folder(folder)
     assert {name: got[name] for name in saved if name != "made.txt"} == {name: value for name, value in saved.items() if name != "made.txt"}
     assert (folder / "made.txt").read_bytes() == saved["made.txt"]
-    assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]
+    if changed == "credits":
+        assert len(hidden_holds(folder, old_credits)) == 1
+    else:
+        assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]
 
 
 def test_fallback_copy_keeps_bytes_written_into_new_name_after_exclusive_open(tmp_path, monkeypatch):
@@ -2488,7 +2491,7 @@ def test_a_file_that_replaces_ours_while_a_failed_first_save_takes_it_back_stays
 
     def sync_after_move(src, dst, *args, **kwargs):
         rename(src, dst, *args, **kwargs)
-        if state["rolling"] and not state["fired"] and Path(src).name == "original.wav":
+        if src != dst and state["rolling"] and not state["fired"] and Path(src).name == "original.wav":
             state["fired"] = True
             Path(src).write_bytes(b"replacement")
 
@@ -2638,6 +2641,190 @@ def test_a_first_save_with_no_spare_descriptor_leaves_nothing_behind(tmp_path, m
     assert [p.name for p in folder.iterdir()] == []
     pj.write_folder(pj.prepare_save_folder(folder), song)
     assert pj.read_folder(folder)["original.wav"] == song["original.wav"]
+
+
+@pytest.mark.parametrize("full_at", ["original.wav", "project.json", "tandem.json"])
+@pytest.mark.parametrize("partial", [False, True], ids=["no-bytes", "partial-write"])
+def test_a_full_disk_without_moves_rolls_back_first_save_and_allows_retry(tmp_path, monkeypatch, full_at, partial):
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    song = {"project.json": b'{"notes":[],"drums":[]}', "original.wav": wav_bytes(0.2)}
+    if full_at == "tandem.json":
+        song["conversation.json"] = json.dumps({"format": "tandem-conversation", "notes": ["first"]}).encode()
+    no_hard_links(monkeypatch)
+    monkeypatch.setattr(pj, "_rename_noreplace", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOTSUP, "no atomic move")))
+    write_file, real_write = pj._write_file, pj.os.write
+    state = {"full": False, "partial_written": False}
+
+    def fail_writes(fd, data):
+        if state["full"]:
+            if partial and not state["partial_written"]:
+                state["partial_written"] = True
+                return real_write(fd, bytes(data[:max(1, len(data) // 2)]))
+            raise OSError(errno.ENOSPC, "disk full")
+        return real_write(fd, data)
+
+    def fill_at_name(where, name, data):
+        if name == full_at:
+            state["full"] = True
+            empty = where / ".empty-file-on-full-disk"
+            empty.touch()
+            empty.unlink()
+        return write_file(where, name, data)
+
+    monkeypatch.setattr(pj.os, "write", fail_writes)
+    monkeypatch.setattr(pj, "_write_file", fill_at_name)
+    with pytest.raises(OSError) as error:
+        pj.write_folder(folder, song)
+    assert error.value.errno == errno.ENOSPC
+    assert state["full"]
+    monkeypatch.undo()
+    assert list(folder.iterdir()) == []
+    pj.write_folder(pj.prepare_save_folder(folder), song)
+    assert pj.read_folder(folder)["original.wav"] == song["original.wav"]
+
+
+def test_a_full_disk_rollback_leaves_another_apps_replacement_at_a_tandem_name(tmp_path, monkeypatch):
+    folder = pj.prepare_save_folder(tmp_path / "Song")
+    song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
+    no_hard_links(monkeypatch)
+    monkeypatch.setattr(pj, "_rename_noreplace", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOTSUP, "no atomic move")))
+    write_file, real_write = pj._write_file, pj.os.write
+    state = {"full": False, "replaced": False}
+
+    def full_write(fd, data):
+        if state["full"]:
+            raise OSError(errno.ENOSPC, "disk full")
+        return real_write(fd, data)
+
+    def fill_then_replace(where, name, data):
+        if name == "project.json":
+            (where / "original.wav").unlink()
+            (where / "original.wav").write_bytes(b"another app's bytes")
+            state["replaced"] = True
+            state["full"] = True
+            raise OSError(errno.ENOSPC, "disk full")
+        return write_file(where, name, data)
+
+    monkeypatch.setattr(pj.os, "write", full_write)
+    monkeypatch.setattr(pj, "_write_file", fill_then_replace)
+    with pytest.raises(OSError):
+        pj.write_folder(folder, song)
+    monkeypatch.undo()
+    assert state["replaced"]
+    assert (folder / "original.wav").read_bytes() == b"another app's bytes"
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["no-bytes", "partial-write"])
+def test_a_full_disk_move_copy_keeps_source_and_removes_its_own_partial_target(tmp_path, monkeypatch, partial):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"source payload")
+    monkeypatch.setattr(pj, "_rename_noreplace", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOTSUP, "no atomic move")))
+    real_write = pj.os.write
+    written = {"once": False}
+
+    def full_write(fd, data):
+        if partial and not written["once"]:
+            written["once"] = True
+            return real_write(fd, bytes(data[:3]))
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(pj.os, "write", full_write)
+    with pytest.raises(OSError) as error:
+        pj._move_new(source, lambda: target)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert source.read_bytes() == b"source payload"
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_a_full_disk_move_copy_keeps_a_partial_target_changed_by_another_process(tmp_path, monkeypatch):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"source payload")
+    no_hard_links(monkeypatch)
+    monkeypatch.setattr(pj, "_rename_noreplace", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOTSUP, "no atomic move")))
+    real_write, calls = pj.os.write, []
+
+    def edit_then_full(fd, data):
+        if not calls:
+            calls.append(True)
+            return real_write(fd, bytes(data[:3]))
+        edit_fd = os.open(target, os.O_WRONLY | os.O_TRUNC)
+        try:
+            real_write(edit_fd, b"other process")
+        finally:
+            os.close(edit_fd)
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(pj.os, "write", edit_then_full)
+    with pytest.raises(OSError) as error:
+        pj._move_new(source, lambda: target)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert source.read_bytes() == b"source payload"
+    assert target.read_bytes() == b"other process"
+
+
+def test_a_failed_exclusive_copy_needs_no_space_to_remove_its_empty_target(tmp_path, monkeypatch):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"source payload")
+    no_hard_links(monkeypatch)
+    monkeypatch.setattr(pj, "_rename_noreplace", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOTSUP, "no atomic move")))
+    monkeypatch.setattr(pj.os, "write", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOSPC, "disk full")))
+    with pytest.raises(OSError) as error:
+        pj._copy_new(source, target)
+    assert error.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert source.read_bytes() == b"source payload"
+    assert not target.exists()
+
+
+def test_two_credit_changes_without_atomic_moves_leave_old_bytes_only_under_hidden_holds(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    first = {"project.json": json.dumps(PROJECT).encode(), "original.wav": wav_bytes(), "made.txt": b"credits one"}
+    pj.write_folder(folder, first)
+    no_hard_links(monkeypatch)
+    monkeypatch.setattr(pj, "_rename_noreplace", lambda *args, **kwargs: (_ for _ in ()).throw(
+        OSError(errno.ENOTSUP, "no atomic move")))
+    pj.write_folder(folder, {**first, "made.txt": b"credits two"})
+    pj.write_folder(folder, {**first, "made.txt": b"credits three"})
+    names = sorted(path.name for path in folder.iterdir())
+    holds = sorted((path.name, path.read_bytes()) for path in folder.iterdir() if path.name.endswith(".hold"))
+    assert len(names) == 6
+    assert sorted(data for _, data in holds) == [b"credits one", b"credits two"]
+    assert all(name.startswith(".made.txt.") for name, _ in holds)
+    assert not any("made-kept" in name for name in names)
+    assert {path.name: path.read_bytes() for path in folder.iterdir() if not path.name.endswith(".hold")} == {
+        "project.json": first["project.json"], "original.wav": first["original.wav"],
+        "made.txt": b"credits three", "tandem.json": (folder / "tandem.json").read_bytes()}
+
+
+def test_atomic_conversation_retirement_uses_hold_and_keeps_a_changed_file(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".conversation.json.aside"
+    aside.write_bytes(TALK)
+    rename, moves = pj._rename_noreplace, []
+
+    def record_move(source, target):
+        moves.append((Path(source).name, Path(target).name))
+        rename(source, target)
+        if Path(source) == aside and Path(target).name.endswith(".hold"):
+            Path(target).write_bytes(b"edited conversation")
+
+    monkeypatch.setattr(pj, "_rename_noreplace", record_move)
+    pj._retire_aside(folder, aside, hashlib.sha256(TALK).hexdigest(), pj.CONVERSATION)
+    assert any(src == aside.name and dst.startswith(".conversation.json.") and dst.endswith(".hold")
+               for src, dst in moves)
+    kept = [path for path in folder.iterdir() if path.name.startswith("conversation-kept-")]
+    assert len(kept) == 1
+    assert kept[0].read_bytes() == b"edited conversation"
 
 
 def test_a_tandem_file_that_cannot_say_which_conversation_was_committed_opens_without_one():

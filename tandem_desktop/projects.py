@@ -564,13 +564,27 @@ def _path_is(path, identity, data):
         return False
 
 
+def _atomic_move_available(path):
+    """Whether this path's file system supports the atomic no-replace move used by Tandem."""
+    try:
+        _rename_noreplace(path, path)
+        return True
+    except FileExistsError:
+        return True
+    except OSError as error:
+        if error.errno in (errno.ENOTSUP, errno.ENOENT):
+            return False
+        raise
+
+
 def _move_new(path, name):
     """Move path to a new name that no file has, never replacing one, and return that name; `name()` gives a fresh
     candidate each call (#198 review round 27: a short random suffix can repeat, and a hidden name an earlier save left,
     such as a late edit under `.made.txt.<hex>.aside`, must never be overwritten). A move without replace where the
     system has one; else it creates the target with O_EXCL, copies and syncs the source bytes through that descriptor,
     checks both names and bytes, then removes the source only while it still has the copied identity and bytes. A failed
-    copy leaves the source and removes the target only while it still names this copy. A candidate taken is skipped.
+    copy leaves the source and removes the target only while it still names this copy and holds exactly the bytes
+    written so far, including an empty target. A candidate taken is skipped.
     FileNotFoundError when path is gone."""
     while True:
         target = name()
@@ -589,13 +603,14 @@ def _move_new(path, name):
         except FileExistsError:
             continue
         data = None
+        progress = []
         try:
             source_fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             try:
                 data = _read_fd(source_fd)
                 if os.fstat(fd).st_size != 0:
                     raise OSError(errno.EBUSY, "new name changed during copy", str(target))
-                _write_all(fd, data)
+                _write_all(fd, data, progress)
                 os.fsync(fd)
                 if not _same_file(fd, target) or _read_fd(fd) != data:
                     raise OSError(errno.EBUSY, "new name changed during copy", str(target))
@@ -606,7 +621,8 @@ def _move_new(path, name):
             finally:
                 os.close(source_fd)
         except BaseException:
-            if data is not None and _same_file(fd, target) and _read_fd(fd) == data:
+            mine = data[:sum(progress)] if data is not None else b""
+            if _same_file(fd, target) and _read_fd(fd) == mine:
                 os.unlink(target)
             raise
         finally:
@@ -620,32 +636,35 @@ def _hidden(folder, kind, size=4, name=MADE):
 
 def _copy_new(source, target):
     """Write source's bytes into a new file at target, created with O_EXCL, so a file there is never replaced. #198
-    review round 22: every byte is written before it counts; when the copy fails, whatever is at target then is moved
-    aside in one step, and anything else (a file an editor put there meanwhile) is put back, or kept as
-    made-kept-<hex>.txt, never deleted. Round 23: the file this copy made is retired through `_retire_aside`, which
-    treats it as Tandem's only while it holds nothing but Tandem's own bytes (a part of them, when the write stopped
-    short), so an editor's in-place write to it is kept as made-kept-<hex>.txt. Round 24: Tandem's bytes are exactly the
-    ones this copy wrote (every byte once the write returned), so an editor's truncation to a first part of them is kept
-    too. Round 26: Tandem's own bytes stay under a hidden hold name, never unlinked, since an editor may hold the file."""
+    review round 22: every byte is written before it counts; when the copy fails, its held descriptor and the bytes
+    written so far identify its own target. Without an atomic move that file is unlinked in place, so cleanup needs no
+    extra space; changed bytes or a replacement are left. Where atomic moves exist, the target is moved aside and
+    checked through `_retire_aside`. Round 23: a file with bytes other than Tandem's (including an editor's in-place
+    write) is kept as made-kept-<hex>.txt. Round 26: Tandem's own bytes stay under a hidden hold name when moved aside,
+    since an editor may hold the file."""
     data = Path(source).read_bytes()
     target = Path(target)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    fd = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     progress = []
     try:
         _write_all(fd, data, progress)
         os.fsync(fd)
     except BaseException:
+        mine = data[:sum(progress)]
         try:
-            aside = _move_new(target, lambda: target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade"))
-        except OSError:
-            aside = None
-        try:
-            if aside is not None:
-                if _same_file(fd, aside):
-                    mine = data[: sum(progress)]
-                    _retire_aside(target.parent, aside, lambda got: got == mine)
-                else:
-                    _put_back(aside, target)
+            if not _atomic_move_available(target):
+                if _same_file(fd, target) and _read_fd(fd) == mine:
+                    os.unlink(target)
+            else:
+                try:
+                    aside = _move_new(target, lambda: target.with_name(f".{target.name}.{secrets.token_hex(4)}.unmade"))
+                except OSError:
+                    aside = None
+                if aside is not None:
+                    if _same_file(fd, aside):
+                        _retire_aside(target.parent, aside, lambda got: got == mine)
+                    else:
+                        _put_back(aside, target)
         finally:
             os.close(fd)
         raise
@@ -723,14 +742,13 @@ def _retire_aside(folder, aside, ours, name=MADE):
     is read through an open handle while it still has its name; changed bytes keep the file itself, renamed to
     made-kept-<hex>.txt (no copy, so a full disk cannot lose them). Round 24: the file gets a hidden name
     (`.made.txt.<hex>.hold`), and it is read again through the handle once it has it: a change seen there keeps the held
-    file itself as made-kept-<hex>.txt, every byte, with no copy. Round 26:
-    the hold, the file's last name, is never unlinked, on any volume: an editor that still holds the file open writes
-    into a file that is still in the folder, so no edit is lost however late it lands, however large, and however full
-    the disk (no clone, reserve or copy is needed to recover it). Tandem's old credits stay under the hidden `.hold`
+    file itself as made-kept-<hex>.txt, every byte, with no copy. Round 26: where the atomic move exists, the hold,
+    the file's last name, is never unlinked: an editor that still holds the file open writes into a file that is
+    still in the folder. Tandem's old credits stay under the hidden `.hold`
     name, one such small file for each save that changed the credits (a save whose credits are unchanged moves
-    nothing). Round 27: the aside is moved to its hold in one step, without replacing any file (`_move_new`), in place
-    of a second hard-linked name and an unlink of the first: the file has exactly one name throughout, on every volume,
-    so nothing that removes a name meanwhile can leave it with none, and nothing here is ever unlinked.
+    nothing). Round 27: where supported, the aside is moved to its hold in one step, without replacing any file
+    (`_move_new`), in place of a second hard-linked name and an unlink of the first. Without that move, a checked
+    aside is unlinked directly only for a Tandem-owned conversation; credits stay under a hidden hold name.
     #214 review round 2: a conversation.json (up to MAX_CONVERSATION, written on every save that changes the chat) is
     unlinked once its hold is checked as Tandem's own, so old conversations do not pile up in the folder; it is the
     file Tandem wrote, which the person has no reason to hold open in an editor."""
@@ -745,7 +763,7 @@ def _retire_aside(folder, aside, ours, name=MADE):
         if not ours(_read_fd(fd)):
             _keep(folder, aside, name)
             return
-        if name != MADE:
+        if name != MADE and not _atomic_move_available(aside):
             if _same_file(fd, aside) and ours(_read_fd(fd)):
                 aside.unlink(missing_ok=True)
             return
@@ -753,9 +771,9 @@ def _retire_aside(folder, aside, ours, name=MADE):
             hold = _move_new(aside, _hidden(folder, "hold", name=name))
         except OSError:
             return
-        if not _same_file(fd, hold) or not ours(_read_fd(fd)):
+        if not ours(_read_fd(fd)):
             _keep(folder, hold, name)
-        elif name != MADE:
+        elif name != MADE and _same_file(fd, hold):
             hold.unlink(missing_ok=True)
     finally:
         os.close(fd)
@@ -895,9 +913,18 @@ def _undo_first_save(folder, published):
     """#214 review round 16: the files a first save made in its folder before it stopped (recordings, tandem.json) are
     removed, so the folder is empty again as `prepare_save_folder` found it. Round 17: only the files this save put in
     place (`published`, each an open descriptor of the file it wrote) that are still those files; a file that arrived
-    at one of Tandem's names meanwhile, from a sync or another app, stays."""
+    at one of Tandem's names meanwhile, from a sync or another app, stays. Where atomic no-replace moves are missing,
+    identity and exact bytes are checked in place before unlinking, with no copy; where available, the file is moved
+    aside first and checked there."""
     for name, held in published.items():
         path = folder / name
+        if not _atomic_move_available(path):
+            try:
+                if _same_file(held, path) and _read_fd(held) == _read_plain(path, folder.name, MAX_BYTES):
+                    path.unlink()
+            except OSError:
+                pass
+            continue
         # #214 review round 19: the name is first moved to a private one, without replacing anything, and only then
         # checked, so a file a sync puts at Tandem's name meanwhile is never the one removed; a file there that is not
         # this save's goes back where it was (or is kept beside it), never deleted.
