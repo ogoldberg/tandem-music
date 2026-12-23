@@ -57,8 +57,11 @@ test("lone surrogates are replaced exactly as toWellFormed replaces them", () =>
 // page imports stops the whole page.
 test("no page or module the studio ships has a regular-expression lookbehind", () => {
   const root = new URL("../", import.meta.url);
-  const shipped = readdirSync(root).filter(name => /\.(js|html)$/.test(name));
+  // #225 review round 1: the vendored modules too (vendor/world-*/world.mjs is what the tune worker imports).
+  const scripts = (dir, options) => readdirSync(new URL(dir, root), options).filter(name => /\.(m?js|html)$/.test(name));
+  const shipped = [...scripts("./"), ...scripts("vendor/", { recursive: true }).map(name => "vendor/" + name)];
   for (const name of ["index.html", "capture.html", "conversation.js", "sw.js"]) assert.ok(shipped.includes(name), name);
+  for (const name of ["world.mjs", "basic-pitch.mjs"]) assert.ok(shipped.some(path => path.startsWith("vendor/") && path.endsWith("/" + name)), name);
   for (const name of shipped) assert.doesNotMatch(readFileSync(new URL(name, root), "utf8"), /\(\?<[=!]/, name);
 });
 
