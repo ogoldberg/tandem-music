@@ -1,0 +1,7 @@
+{
+  "task_id": "PROV.1b",
+  "agent_id": "agent-m5",
+  "branch": "fix/prov-1b-save-races",
+  "claimed_at": "2026-12-23T15:00:24Z",
+  "heartbeat": "2026-12-23T15:00:24Z"
+}
