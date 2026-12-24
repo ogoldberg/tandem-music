@@ -704,8 +704,7 @@ def _read_fd(fd):
 def _retire_aside(folder, aside, ours, name=MADE):
     """Retire old credits or chat. `ours` is the expected SHA-256 or a predicate on the bytes.
     Keep changed bytes under a kept name. Old credits stay under a hidden hold for late edits through an open
-    handle (#198 round 26). Where a hold requires a copy, `_copy_new` verifies it before removing the source.
-    Old conversations are removed after checking a hidden hold. `_move_new` uses an exclusive rename when available,
+    handle (#198 round 26). Old conversations are removed after checking a hidden hold. `_move_new` uses an exclusive rename when available,
     or a plain rename to an unannounced 128-bit random name when not; no reservation exists to replace."""
     if isinstance(ours, str):
         expected = ours

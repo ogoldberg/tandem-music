@@ -2559,13 +2559,13 @@ def test_swap_made_drops_staged_chat_before_putting_back_old_chat(tmp_path, monk
     old = folder / pj.CONVERSATION
     old.write_bytes(TALK)
     exfat_volume(monkeypatch)
-    put_back = pj._put_back
+    put_back, link_or_move = pj._put_back, pj._link_or_move
     stages = []
 
     def fail_publish(source, target, keep_inode=False):
         if Path(target) == old:
             raise OSError(errno.ENOSPC, "No space left on device")
-        return pj._link_or_move(source, target, keep_inode)
+        return link_or_move(source, target, keep_inode)
 
     def check_stage_is_dropped(aside, target):
         stages.extend(folder.glob(".conversation.json.*.tmp"))
