@@ -661,7 +661,7 @@ def _put_back(aside, target):
     """Restore an aside with an exclusive rename, then a hard link where available. If neither works for conversation,
     copy it into an exclusive target and retire the aside only after checking its bytes; a later write through an old
     handle is lost in that copy fallback. Otherwise keep the aside under a fresh kept name. A plain rename to an
-    unannounced 128-bit random name is safe because no reservation can be replaced before the rename."""
+    unannounced 128-bit random name is safe because no name is exposed before the rename."""
     try:
         try:
             _rename_noreplace(aside, target)
@@ -704,7 +704,7 @@ def _read_fd(fd):
 def _retire_aside(folder, aside, ours, name=MADE):
     """Retire old credits or chat. `ours` is the expected SHA-256 or a predicate on the bytes.
     Keep changed bytes under a kept name. Old credits stay under a hidden hold for late edits through an open
-    handle (#198 round 26). Where a hold requires a copy, `_move_new` verifies it before removing the source.
+    handle (#198 round 26). Where a hold requires a copy, `_copy_new` verifies it before removing the source.
     Old conversations are removed after checking a hidden hold. `_move_new` uses an exclusive rename when available,
     or a plain rename to an unannounced 128-bit random name when not; no reservation exists to replace."""
     if isinstance(ours, str):
