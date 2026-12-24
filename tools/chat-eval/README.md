@@ -1,9 +1,10 @@
 # Chat model evaluation (AI.5)
 
-`chat_eval.py` asks a model the 18 fixed cases in `CASES` through the studio's own chat path in
+`chat_eval.py` asks a model the 19 fixed cases in `CASES` through the studio's own chat path in
 `tandem_backend.py`: `chat_messages` (the project JSON, genre line and history the studio sends, and
 for AI.6's five cases the song summary in `SONGS`, the one `actions.js` `songSummary` gives; the 13 cases
-before AI.6 go without it so their scores compare with earlier runs),
+before AI.6 go without it so their scores compare with earlier runs; CRAFT.5's `craft-hook` case also carries the
+craft readings in `CRAFTS`, the ones `actions.js` `craftSummary` gives),
 `invoke_llm` (the system prompt, provider adapter and temperature 0.5) and `chat_plan` (JSON parse,
 action allowlist and clamps, melody lock). Every answer is scored on:
 
@@ -16,6 +17,10 @@ action allowlist and clamps, melody lock). Every answer is scored on:
   own check, such as a tempo of 125-135 for "about 130 BPM", or the melody's first seven notes
   unchanged for "delete the last note"). AI.6's `add_beat` is read as the studio plays it: the
   starter beat's hits (`GROOVE_BARS`, checked against `beats.js`), so "add a beat" passes with it.
+  CRAFT.5's `craft-hook` ("Where is my hook, and does the song get to it soon enough?", melody lock off) reads the
+  reply too. The question also asks for a last line `Hook bar: <number>`; the case passes when that line gives the bar the
+  readings give the hook's first hearing (bar 4), some advice comes before it and no action changes the melody. It does not
+  judge the advice itself (CRAFT.6).
 
 plus seconds to answer and tokens in and out.
 

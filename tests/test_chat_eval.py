@@ -37,6 +37,8 @@ GOOD = {
     "jazz": [{"type": "set_genre", "genre": "jazz"}],
     "chords-and-beat": [{"type": "generate_harmony", "style": "chords"}, {"type": "add_beat", "groove": "straight", "bars": 4}],
     "to-g-major": [{"type": "transpose", "semitones": 7}],
+    # CRAFT.5: the right answer is words and the readings' bar on the last line, with no edit.
+    "craft-hook": {"reply": "Your hook is the phrase that starts in bar 4; it comes back in bar 5 and again after a long rest.\nHook bar: 4", "actions": []},
 }
 
 
@@ -51,7 +53,7 @@ def scored(cid, raw):
 
 
 def answer(actions):
-    return json.dumps({"reply": "Done.", "actions": actions})
+    return json.dumps(actions if isinstance(actions, dict) else {"reply": "Done.", "actions": actions})
 
 
 def test_every_case_has_a_right_answer_that_scores_full_marks():
@@ -354,3 +356,71 @@ def test_the_short_evaluation_song_needs_the_studio_only_for_make_it_feel(monkey
     assert not asked
     scored("no-drums", answer([{"type": "set_feel", "feeling": "calm"}]))
     assert asked
+
+
+def test_each_case_craft_reading_is_the_one_the_studio_sends():
+    # CRAFT.5: actions.js craftSummary of the case's project, as the studio sends it with the chat request.
+    script = ("import {craftSummary} from './actions.js';"
+              "process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(p => craftSummary(p))))")
+    cases = [c for c in ev.CASES if c[0] in ev.CRAFTS]
+    assert len(cases) == 1
+    assert node_json(script, [c[2] for c in cases]) == [ev.CRAFTS[c[0]] for c in cases]
+    # And the bar the scorer looks for is the one the prompt gives the hook's first hearing.
+    prompt = server.chat_messages(ev.request(cases[0]))[-1]["content"]
+    assert "The hook is first heard at bar 4, 6.00 s in." in prompt and ev.CRAFT_HOOK_BAR == 4
+
+
+ADVICE = "Your hook is the rising phrase that opens the chorus, and it comes early enough."
+
+
+@pytest.mark.parametrize("reply, bar", [
+    (ADVICE + "\nHook bar: 4", 4),
+    (ADVICE + "\n\nHook bar: 9\n", 9),
+    (ADVICE + "\nhook bar: 14.", 14),
+    (ADVICE + "\n**Hook bar: 4**", 4),
+    (ADVICE + "\n**Hook bar:** 4", 4),
+    # The line counts, not the bars the advice names.
+    ("The guitar comes in at bar 9.\nHook bar: 4", 4),
+    ("The hook starts in bar 4.", None),
+    # Not the form asked for: no line of its own, not last, not one whole number.
+    (ADVICE + " Hook bar: 4", None),
+    (ADVICE + "\nHook bar: 4\nShall I add a beat?", None),
+    (ADVICE + "\nHook bar: 4-5", None),
+    (ADVICE + "\nHook bar: 4.5", None),
+    (ADVICE + "\nHook bar: 4 or 9", None),
+    (ADVICE + "\nHook bar: four", None),
+    (ADVICE + "\nHook bar: <number>", None),
+    # The line alone is no advice.
+    ("Hook bar: 4", None),
+    ("", None),
+])
+def test_the_hooks_bar_is_read_from_the_last_line(reply, bar):
+    assert ev.hook_bar(reply) == bar
+
+
+@pytest.mark.parametrize("bar, actions, did", [
+    (4, [], True),
+    (4, [{"type": "set_tempo", "bpm": 110}], True),
+    (5, [], False),
+    (40, [], False),
+    # Moving the melody for the reading is not what was asked.
+    (4, [{"type": "transpose", "semitones": 2}], False),
+])
+def test_the_craft_case_scores_the_hooks_own_bar(bar, actions, did):
+    got = scored("craft-hook", json.dumps({"reply": f"{ADVICE}\nHook bar: {bar}", "actions": actions}))
+    assert got["json"] and got["did"] is did, got
+
+
+def test_the_craft_case_asks_for_the_line_it_reads():
+    message = case("craft-hook")[1]
+    assert message.endswith(ev.CRAFT_ASK) and message in server.chat_messages(ev.request(case("craft-hook")))[-1]["content"]
+    line = ev.CRAFT_ASK.rsplit("first heard: ", 1)[1]
+    assert ev.hook_bar(ADVICE + "\n" + line.replace("<number>", "4")) == 4
+
+
+def test_the_craft_check_refuses_a_melody_edit_even_with_the_right_bar():
+    # The check is asked directly with an edit let through.
+    proj = ev.project()
+    assert ev.check_craft_hook([], proj, ADVICE + "\nHook bar: 4")
+    for edit in ({"type": "transpose", "semitones": 2}, {"type": "add_note", "m": 60, "t": 1, "d": 0.5}):
+        assert not ev.check_craft_hook([edit], proj, ADVICE + "\nHook bar: 4"), edit
