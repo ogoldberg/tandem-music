@@ -1,6 +1,6 @@
 // JAM.1: the conversation belongs to the song (conversation.js), and its request stays under the server's body cap.
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
 import * as conversation from "../conversation.js";
 import {
@@ -40,6 +40,30 @@ test("a lone surrogate in a turn or a note is kept as the replacement character,
   const [turn] = cleanTurns([{ role: "user", content: "old " + hi + " lyric " + lo + lo + hi }]);
   assert.equal(turn.content, "old \uFFFD lyric \uFFFD\uFFFD\uFFFD");
   assert.ok(turn.content.isWellFormed());
+});
+
+// JAM.1b: every order, five long, of the first and last high half, the first and last low half and the characters just
+// outside them (#225 review round 2), against the engine's own toWellFormed.
+test("lone surrogates are replaced exactly as toWellFormed replaces them", () => {
+  const units = [0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000].map(c => String.fromCharCode(c));
+  let texts = [""];
+  for (let n = 0; n < 5; n++) {
+    texts = texts.flatMap(t => units.map(u => t + u));
+    for (const t of texts) assert.equal(cleanNote(t), t.toWellFormed(), JSON.stringify(t));
+  }
+  assert.equal(texts.length, 6 ** 5);
+});
+
+// JAM.1b: Safari and iOS WebKit before 16.4 cannot parse a regular-expression lookbehind, and one anywhere in a module a
+// page imports stops the whole page.
+test("no page or module the studio ships has a regular-expression lookbehind", () => {
+  const root = new URL("../", import.meta.url);
+  // #225 review round 1: the vendored modules too (vendor/world-*/world.mjs is what the tune worker imports).
+  const scripts = (dir, options) => readdirSync(new URL(dir, root), options).filter(name => /\.(m?js|html)$/.test(name));
+  const shipped = [...scripts("./"), ...scripts("vendor/", { recursive: true }).map(name => "vendor/" + name)];
+  for (const name of ["index.html", "capture.html", "conversation.js", "sw.js"]) assert.ok(shipped.includes(name), name);
+  for (const name of ["world.mjs", "basic-pitch.mjs"]) assert.ok(shipped.some(path => path.startsWith("vendor/") && path.endsWith("/" + name)), name);
+  for (const name of shipped) assert.doesNotMatch(readFileSync(new URL(name, root), "utf8"), /\(\?<[=!]/, name);
 });
 
 test("an imported conversation with a lone surrogate in a turn is sent as well-formed text", async () => {
