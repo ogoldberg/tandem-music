@@ -7,6 +7,7 @@ private repository, so GitHub's CI has none and skips them; TANDEM_REQUIRE_LOOPK
 into a failure for a run that must check them.
 """
 import importlib.util
+import json
 import os
 import shutil
 import stat
@@ -128,3 +129,79 @@ def test_entry_point_hands_codex_work_to_the_codex_wrapper(stubbed):
     proc, called = stubbed()
     assert "LOOPKIT_WORKER_REFUSED=" not in proc.stdout, proc.stdout + proc.stderr
     assert [line.split()[0] for line in called] == ["codex-dispatch.sh"], proc.stdout + proc.stderr
+
+
+GOAL = "synthetic goal of the public cloud run test"
+ACTIVATE = "echo synthetic-activation"
+
+
+@pytest.fixture
+def public_cloud(dispatch, monkeypatch):
+    """loopkit's own cloud test bench: a stub codex CLI, a bare repository in place of GitHub, and
+    a gh that says this repository is public. The machine map names this repository. Nothing here
+    reaches the network."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import test_worker_dispatch as loopkit
+
+    class Bench(loopkit.CodexExecCloudTests):
+        def runTest(self):
+            pass
+
+    bench = Bench()
+    ready = False
+    try:
+        bench.setUp()
+        ready = True
+        bench.github_origin()
+        bench.git(bench.main, "remote", "set-url", "origin", "git@github.com:ogoldberg/tandem-music.git")
+        bench.gh_says("PUBLIC")
+        bench.env["STUB_WRITE"] = str(bench.wt / "a.txt")
+        Path(bench.env["LOOPKIT_CODEX_CLOUD_ENVS"]).write_text(json.dumps({"schema": 1, "repos": {
+            "ogoldberg/tandem-music": {"env": loopkit.SAVED_ENV, "activate": ACTIVATE}}}))
+        bench.saved_env = loopkit.SAVED_ENV
+
+        def run(config):
+            proc, out = bench.dispatch(
+                "--config", bench.config(config), "--wall-seconds", "20",
+                brief=["--goal", GOAL, "--spec", "docs/ROADMAP.md#route", "--allow", "a.txt",
+                       "--probe", "test -s a.txt"],
+                env={"STUB_EXEC_MODE": "good"})
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            return out
+
+        yield bench, run
+    finally:
+        if ready:
+            bench.tearDown()
+        bench.doCleanups()
+
+
+def test_implicit_dispatch_runs_in_the_cloud_with_the_saved_environment(public_cloud):
+    bench, run = public_cloud
+    out = run(CONFIG.read_text())
+    assert out["LOOPKIT_WORKER_RUNNER"] == "codex-cloud"
+    assert bench.argv()[2:4] == ["--env", bench.saved_env]
+    # What the comment at cloud_public_ok says becomes public.
+    (entry, events), = bench.cloud_records()
+
+    def published(commit, name):
+        return subprocess.check_output(
+            ["git", "--git-dir", str(bench.remote), "show", "%s:.loopkit-worker/%s" % (commit, name)],
+            text=True)
+
+    brief = published(entry["handle"]["brief_commit"], "brief.md")
+    assert GOAL in brief and ACTIVATE in brief
+    assert "## Status" in published(events[-1]["head"], "report.md")
+
+
+def test_without_the_opt_in_nothing_is_published_and_no_cloud_run_starts(public_cloud):
+    bench, run = public_cloud
+    config = CONFIG.read_text()
+    without = "".join(line for line in config.splitlines(keepends=True)
+                      if not line.lstrip().startswith("cloud_public_ok:"))
+    assert without != config
+    out = run(without)
+    assert out["LOOPKIT_WORKER_RUNNER"] == "codex-cli"
+    assert bench.remote_branches() == []
+    assert bench.cloud_records() == []
+    assert not (bench.tmp / "argv.json").exists()
