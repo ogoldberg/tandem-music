@@ -27,7 +27,12 @@ def test_codex_implements_and_is_the_only_worker_runner():
     routing = yaml.safe_load(CONFIG.read_text())["routing"]
     assert routing["implementer"]["default"] == "codex-cli"
     assert routing["workers"]["allowed_runners"] == ["codex-cloud", "codex-cli"]
-    assert routing["workers"]["codex_cloud_env"] == "6b04b8faf4a0819186db44e4e27475ea"
+    # The environment comes from the map on the machine that starts the run.
+    assert "codex_cloud_env" not in routing["workers"]
+
+
+def test_cloud_runs_are_allowed_in_this_public_repository():
+    assert yaml.safe_load(CONFIG.read_text())["routing"]["workers"]["cloud_public_ok"] is True
 
 
 @pytest.fixture(scope="module")

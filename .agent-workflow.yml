@@ -6,12 +6,14 @@ routing:
   implementer:
     default: codex-cli
   workers:
-    # Codex Cloud first, local Codex as the fallback (loopkit 0.0.403+ runs
-    # the cloud through `codex exec --cloud`). Cloud first means naming it:
-    # `worker-dispatch.sh --runner codex-cloud ...`; a dispatch without
-    # --runner uses implementer.default (codex-cli). When a cloud run fails,
-    # dispatch the same brief again with `--runner codex-cli`. Keep work that
-    # needs the model dependencies (requirements-models.txt) on codex-cli.
+    # Codex Cloud first, local Codex as the fallback: an implement dispatch
+    # without --runner tries the cloud and falls back to local Codex.
+    # `--runner codex-cloud` or `--runner codex-cli` uses only that one. Keep
+    # work that needs the model dependencies (requirements-models.txt) on
+    # codex-cli.
     allowed_runners: [codex-cloud, codex-cli]
-    # Legacy Codex Cloud environment for this repository (created 2026-11-23).
-    codex_cloud_env: 6b04b8faf4a0819186db44e4e27475ea
+    # The Codex Cloud environment is not named here: loopkit takes it from
+    # ~/.loopkit/codex-cloud-envs.json on the machine that starts the run.
+    # This repository is public, and so is the record of each cloud run on its
+    # coordination branch. The owner allows that (2026-12-26).
+    cloud_public_ok: true
