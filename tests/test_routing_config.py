@@ -3,8 +3,9 @@ local Codex as the fallback) may take worker briefs.
 
 The YAML checks always run. The dispatcher checks run loopkit's own worker-dispatch code against
 this file when a loopkit checkout is present (LOOPKIT_SCRIPTS, else the usual path). loopkit is a
-private repository, so GitHub's CI has none and skips them; TANDEM_REQUIRE_LOOPKIT=1 turns the skip
-into a failure for a run that must check them.
+private repository, so GitHub's CI has none and skips them; the two public cloud run tests also skip
+with a loopkit older than CLOUD_BENCH_SINCE. TANDEM_REQUIRE_LOOPKIT=1 turns each skip into a failure
+for a run that must check them.
 """
 import importlib.util
 import json
@@ -36,13 +37,18 @@ def test_cloud_runs_are_allowed_in_this_public_repository():
     assert yaml.safe_load(CONFIG.read_text())["routing"]["workers"]["cloud_public_ok"] is True
 
 
+def unavailable(why):
+    """Skip, or fail when this run must check the dispatcher."""
+    if os.environ.get("TANDEM_REQUIRE_LOOPKIT") == "1":
+        pytest.fail("TANDEM_REQUIRE_LOOPKIT=1 but " + why)
+    pytest.skip(why)
+
+
 @pytest.fixture(scope="module")
 def dispatch():
     module = SCRIPTS / "_worker_dispatch.py"
     if not module.is_file():
-        if os.environ.get("TANDEM_REQUIRE_LOOPKIT") == "1":
-            pytest.fail("TANDEM_REQUIRE_LOOPKIT=1 but no loopkit checkout at %s" % SCRIPTS)
-        pytest.skip("no loopkit checkout at %s" % SCRIPTS)
+        unavailable("no loopkit checkout at %s" % SCRIPTS)
     sys.path.insert(0, str(SCRIPTS))
     try:
         spec = importlib.util.spec_from_file_location("_worker_dispatch", module)
@@ -134,6 +140,30 @@ def test_entry_point_hands_codex_work_to_the_codex_wrapper(stubbed):
 GOAL = "synthetic goal of the public cloud run test"
 ACTIVATE = "echo synthetic-activation"
 
+# The first loopkit release with all that `public_cloud` and its tests use: the test bench's names
+# below, and the dispatcher's --wall-seconds (the last to come).
+CLOUD_BENCH_SINCE = "v0.0.427"
+BENCH_METHODS = ("setUp", "tearDown", "git", "github_origin", "gh_says", "config", "dispatch", "argv",
+                 "cloud_records", "remote_branches")
+
+
+def cloud_bench():
+    """loopkit's test_worker_dispatch module, once it is known to have what `public_cloud` uses."""
+    if (SCRIPTS / "test_worker_dispatch.py").is_file():
+        import test_worker_dispatch as loopkit
+        bench = getattr(loopkit, "CodexExecCloudTests", None)
+        missing = [name for name in ("CodexExecCloudTests", "SAVED_ENV") if not hasattr(loopkit, name)]
+        missing += [name for name in BENCH_METHODS if bench and not hasattr(bench, name)]
+        if '"--wall-seconds"' not in (SCRIPTS / "_worker_dispatch.py").read_text():
+            missing.append("--wall-seconds")
+        if not missing:
+            return loopkit
+    else:
+        missing = ["test_worker_dispatch.py"]
+    unavailable("the loopkit at %s has no %s: the public cloud run tests need loopkit %s or newer "
+                "(update that checkout, or point LOOPKIT_SCRIPTS at the plugin/scripts of a newer one)"
+                % (SCRIPTS, ", ".join(missing), CLOUD_BENCH_SINCE))
+
 
 @pytest.fixture
 def public_cloud(dispatch, monkeypatch, tmp_path):
@@ -147,7 +177,7 @@ def public_cloud(dispatch, monkeypatch, tmp_path):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.syspath_prepend(str(SCRIPTS))
-    import test_worker_dispatch as loopkit
+    loopkit = cloud_bench()
 
     class Bench(loopkit.CodexExecCloudTests):
         def runTest(self):
