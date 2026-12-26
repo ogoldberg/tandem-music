@@ -25,7 +25,9 @@ routing:
     # - on a loopkit-dispatch/* branch: the worker brief (the goal, the working
     #   directory contract and the environment's activation commands), the
     #   worker's report and its edits.
-    # Put nothing private in a brief. Without this setting no cloud run starts
-    # here. The owner allowed public run records on 2026-12-26, and the public
-    # briefs, reports and edits by merging this file.
+    # Put nothing private in a brief. Without this setting loopkit v0.0.420 or
+    # newer starts no cloud run here. An older loopkit does not know the setting
+    # and publishes either way: update it, or keep the work on the machine with
+    # `--runner codex-cli`. The owner allowed public run records on 2026-12-26,
+    # and the public briefs, reports and edits by merging this file.
     cloud_public_ok: true
