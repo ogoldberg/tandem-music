@@ -22,5 +22,6 @@ routing:
     #   directory contract and the environment's activation commands), the
     #   worker's report and its edits.
     # Put nothing private in a brief. Without this setting no cloud run starts
-    # here. The owner allows public cloud runs (2026-12-26).
+    # here. The owner allowed public run records on 2026-12-26, and the public
+    # briefs, reports and edits by merging this file.
     cloud_public_ok: true
