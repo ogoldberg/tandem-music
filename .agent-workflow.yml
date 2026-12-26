@@ -7,15 +7,19 @@ routing:
     default: codex-cli
   workers:
     # Codex Cloud first, local Codex as the fallback: an implement dispatch
-    # without --runner tries the cloud and falls back to local Codex. It tries
-    # the cloud only on a machine whose map (below) names this repository;
-    # elsewhere it starts local Codex at once.
+    # without --runner tries the cloud when it has an environment: the one given
+    # with `--cloud-env`, else the one the machine's map (below) names for this
+    # repository. With neither it starts local Codex at once.
+    # Local Codex takes over only when no cloud task can still be running. After
+    # a lost stream one may be: the dispatch then ends without a second runner,
+    # and the work is parked.
     # `--runner codex-cloud` or `--runner codex-cli` uses only that one. Keep
     # work that needs the model dependencies (requirements-models.txt) on
     # codex-cli.
     allowed_runners: [codex-cloud, codex-cli]
-    # The Codex Cloud environment is not named here: loopkit takes it from
-    # ~/.loopkit/codex-cloud-envs.json on the machine that starts the run.
+    # The Codex Cloud environment is not named here: without `--cloud-env`,
+    # loopkit takes it from ~/.loopkit/codex-cloud-envs.json on the machine that
+    # starts the run.
     # This repository is public, and so is what a cloud run pushes to it:
     # - its record on the coordination branch;
     # - on a loopkit-dispatch/* branch: the worker brief (the goal, the working

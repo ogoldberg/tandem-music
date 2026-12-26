@@ -136,10 +136,16 @@ ACTIVATE = "echo synthetic-activation"
 
 
 @pytest.fixture
-def public_cloud(dispatch, monkeypatch):
+def public_cloud(dispatch, monkeypatch, tmp_path):
     """loopkit's own cloud test bench: a stub codex CLI, a bare repository in place of GitHub, and
     a gh that says this repository is public. The machine map names this repository. Nothing here
     reaches the network."""
+    # The bench commits in setUp(). As in `stubbed`, nothing from the person's own git config runs here
+    # (a global commit-msg hook can refuse the commit). The bench copies this environment.
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import test_worker_dispatch as loopkit
 
