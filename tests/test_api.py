@@ -1469,6 +1469,8 @@ def test_app_icons_are_served_precached_and_listed_in_both_manifests(client):
     # iOS ignores manifest icons and reads apple-touch-icon from the page.
     for path in ("/","/capture"):
         assert '<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">' in run(client("GET",path)).text
+        # Without this a browser asks for /favicon.ico, gets a 404 and logs a console error.
+        assert '<link rel="icon" href="./icons/icon-192.png">' in run(client("GET",path)).text
 
 def test_icon_sources_are_in_the_repo():
     # MOB.2 acceptance: the icons are in the repo with their source and the script that renders them.
