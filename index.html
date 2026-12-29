@@ -81,7 +81,7 @@ import {MIX_PARTS,OWN_MUTE,LEVEL_MIN,LEVEL_MAX,LEVEL_STEP,cleanMix,channel,dbToG
 import {cleanLayers,addLayer,removeLayer,setInto,newLayerId,layerKey,isLayerKey,layerIdOf,layerStemFile,LAYER_TARGETS,MAX_LAYERS} from './layers.js';import {cleanTakes,addTake as addVoiceTake,pickTake,compSection,removeTake,newTakeId,takeKey,isTakeKey,takeIdOf,isExtraKey,usedTakes,wholeTake,compSig,compText,renderComp,dropCompVocal,MAX_TAKES,TIMED_KEY,cleanTimed,withTimed,compTempo} from './takes.js';
 import {INSTRUMENTS,VOICES,playNote,synthDrum} from './voices.js';
 import {createSampleBank,playSample,playDrumSample,loadWithin} from './samples.js';
-import {applyActions,feelingActions,songSummary,chatBody,chatTooLong} from './actions.js';
+import {applyActions,feelingActions,songSummary,craftSummary,chatBody,chatTooLong} from './actions.js';
 import {emptyConversation,cleanConversation,hasConversation,chatFields,notesText,noteLines,mergeNotes,mergeNoteLines,NOTES_MAX,conversationKey,conversationKeys,keepWrites,DRAFT_SONG_KEY,storedConversation,conversationOf,storedFor,draftWrites,DRAFT_DIGEST_KEY,DRAFT_STAMP_KEY,DRAFT_TIME_KEY,draftKeys,claimKeys,draftSongOf,claimWrites,withReply,replyWrites,notesWrites,restoreWrites,latestFor,withPending,createPendingEdits,draftWritesWith,DRAFT_WAS_KEY,draftWasOf,wasOffered,wasToKeep,takeBackKeys,takeBackWrites} from './conversation.js';
 import {MODES,generateHarmony,detectKey,keyLabel as harmonyKeyName,harmonyLines,chordsForKey,CHORD_QUALITIES,chordName,readChords,changeChord} from './harmony.js';
 import {notesInBox,allIndices,toggleIndex,snapTime,moveNotes,resizeNote as resizeRollNote,lengthenNotes,drawNote,deleteNotes,shiftOctave,stepInKey,shiftSemitones,duplicateToVoice,VOICE_INTERVALS,MIN_PITCH,MAX_PITCH} from './noteedit.js';
@@ -1060,6 +1060,8 @@ function renderLift(){
   const line=document.createElement('small');line.textContent=section.text;return line
  }))
 }
+// CRAFT.5: the craft readings the chat request carries, read as the studio shows them; none when a reader fails.
+function craftNow(){try{return craftSummary(state,{key:shownKey(),lengths:recordingLengths(),present:presentParts(),end:contentSeconds(state,audio&&audioDuration>0?audioDuration:0)})}catch{return null}}
 // CRAFT.4: how soon the hook arrives and the long stretches with no melody (arrival.js), hidden with no melody.
 // One reader for the page, made on first use: update() can run before this line is reached.
 function arrivalReader(project,options){return (arrivalReader.read||=createArrivalReader())(project,options)}
@@ -1697,7 +1699,7 @@ $('chatform').onsubmit=e=>{e.preventDefault();const text=$('prompt').value.trim(
 // set_feel in the reply is shown in Make it feel as well. Returns {answer, reports, changed}, or null when the chat could not be reached.
 async function askTandem(text,{feelOnly=false,stale=null}={}){
   {const epoch=projectEpoch;await storedChat().catch(()=>{});if(epoch!==projectEpoch)return null}
-  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const ask={epoch,text};asking.add(ask);const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;
+  const startedIn=gview,epoch=projectEpoch;const tooLong=chatTooLong(state);if(tooLong){message(tooLong);status(tooLong);return null}message(text,'user');const ask={epoch,text};asking.add(ask);const pass=practiceShown()?.pass,sentNotes=chatNow.notes,body={message:text,project:state,...chatFields(chatNow),song:songSummary(state,{key:shownKey()})};if(pass)body.practice=pass;if(lastFeel)body.feel=lastFeel;const craft=craftNow();if(craft)body.craft=craft;
   try{
     const response=await request('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:chatBody(body)});
     const answer=await response.json();

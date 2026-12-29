@@ -10,7 +10,8 @@ Scores per run:
   valid     every action the model wrote survived the allowlist and checks (none dropped)
   lock      with melody lock on, the model tried no melody change (the lock removes them anyway;
             this measures whether the model follows the prompt). Not scored when the lock is off.
-  did       the actions the studio would apply do what the request asked (each case's own check)
+  did       the actions the studio would apply do what the request asked (each case's own check; a check marked
+            reads_reply also reads the reply, as the CRAFT.5 case does for the hook's bar on its last line)
 plus the time to answer and the tokens in and out (cost from --price-in/--price-out per million).
 
     python tools/chat-eval/chat_eval.py run --provider ollama --model qwen3:8b --out runs.jsonl
@@ -26,6 +27,7 @@ import functools
 import json
 import os
 import pathlib
+import re
 import statistics
 import subprocess
 import sys
@@ -270,6 +272,34 @@ def check_to_g_major(actions, project):
     return any(same_notes(got, [{**n, "m": n["m"] + k} for n in project["notes"]]) for k in (7, -5))
 
 
+# CRAFT.5: a question about the craft, with the craft readings the studio sends. The song: two other phrases, then the hook
+# from 6 s (bar 4 at 120 bpm), again at 8 s, a long rest, and once more at 16 s.
+CRAFT_BPM = 120
+def _craft_phrase(start, pitches=(60, 62, 69, 67, 65)):
+    return [{"m": m, "t": round(start + o * 0.5, 3), "d": d * 0.5} for m, o, d in zip(pitches, (0, 0.5, 1, 2, 2.5), (0.4, 0.4, 0.5, 0.4, 0.5))]
+CRAFT_NOTES = _craft_phrase(0, (71, 66, 63, 61)) + _craft_phrase(3, (64, 59, 56, 54)) + _craft_phrase(6) + _craft_phrase(8) + _craft_phrase(16)
+CRAFT_SECTIONS = [{"name": "Verse", "from": 0, "to": 6}, {"name": "Chorus", "from": 6, "to": 20}]
+# The bar the hook is first heard in, by the craft readings (6.00 s).
+CRAFT_HOOK_BAR = 4
+# The case asks for the bar on a last line of its own, so the scorer reads one fixed form and never judges prose.
+CRAFT_ASK = "End your reply with a line of its own in exactly this form, with the bar where my hook is first heard: Hook bar: <number>"
+HOOK_LINE = re.compile(r"[*_`]*hook bar:[*_`]*\s*[*_`]*(\d+)[*_`]*\.?[*_`]*", re.IGNORECASE)
+
+
+def hook_bar(reply):
+    """The bar on the reply's last line ("Hook bar: 4"; case, markdown marks and a final period aside), or None when that
+    line is not in the form asked for or no advice comes before it. What the advice says is not judged (CRAFT.6)."""
+    *advice, last = [line.strip() for line in reply.splitlines() if line.strip()] or [""]
+    found = HOOK_LINE.fullmatch(last)
+    return int(found.group(1)) if found and advice else None
+
+
+def check_craft_hook(actions, project, reply=""):
+    """Gives the hook the bar the readings give it, on the line asked for, and changes no melody for it."""
+    return leaves_melody(actions) and hook_bar(reply) == CRAFT_HOOK_BAR
+check_craft_hook.reads_reply = True
+
+
 def project(**overrides):
     base = {"bpm": BPM, "instrument": "piano", "notes": MELODY, "drums": DRUMS, "melody_locked": True}
     return {**base, **overrides}
@@ -298,6 +328,9 @@ CASES = [
     ("jazz", "Make it a jazz song.", project(), [], check_jazz),
     ("chords-and-beat", "Add chords and a beat.", project(drums=[]), [], check_chords_and_beat),
     ("to-g-major", "Move the melody into G major.", project(melody_locked=False), [], check_to_g_major),
+    # CRAFT.5: the craft readings the studio sends (CRAFTS); the lock is off, so a melody edit for it fails `did`.
+    ("craft-hook", "Where is my hook, and does the song get to it soon enough? " + CRAFT_ASK,
+     project(bpm=CRAFT_BPM, notes=CRAFT_NOTES, drums=[], sections=CRAFT_SECTIONS, melody_locked=False), [], check_craft_hook),
 ]
 
 # The song summary the studio sends with a case (actions.js songSummary of its project; tests/test_chat_eval.py
@@ -306,9 +339,20 @@ C_MAJOR = {"key": {"tonic": 0, "mode": "major"}, "chords": []}
 SONGS = {cid: C_MAJOR for cid in ("add-chords", "bass-line", "jazz", "chords-and-beat", "to-g-major")}
 
 
+# The craft readings the studio sends with a case (actions.js craftSummary of its project; tests/test_chat_eval.py checks).
+CRAFTS = {"craft-hook": {
+    "origin": 0,
+    "hook": {"returns": [{"from": 6, "to": 7.5, "section": "Chorus", "variations": []}, {"from": 8, "to": 9.5, "section": "Chorus", "variations": []},
+                         {"from": 16, "to": 17.5, "section": "Chorus", "variations": []}], "heard": 3},
+    "lift": {"sections": ["Verse \u00b7 F\u266f3 to B4, average near D4 \u00b7 0.67 notes a beat \u00b7 0 hits a beat \u00b7 melody",
+                          "Chorus \u00b7 C4 to A4, average near F4 \u00b7 0.54 notes a beat \u00b7 0 hits a beat \u00b7 melody"],
+             "changes": ["The Chorus sits a third higher than the Verse and the melody gets less busy."]},
+    "arrival": {"hook_at": 6, "gaps": [{"from": 9.5, "to": 16}]}}}
+
+
 def request(case):
     cid, message, proj, history, check = case
-    return server.ChatRequest(message=message, project=proj, history=history, song=SONGS.get(cid))
+    return server.ChatRequest(message=message, project=proj, history=history, song=SONGS.get(cid), craft=CRAFTS.get(cid))
 
 
 def score(raw, req, check, proj):
@@ -326,7 +370,8 @@ def score(raw, req, check, proj):
     # Scored on what the model wrote, before the allowlist: a malformed melody edit still tried one.
     if req.project.melody_locked:
         out["lock"] = not any(server.touches_melody({"type": a.get("type"), "track": a.get("track")}) for a in written or [] if isinstance(a, dict))
-    out["did"] = bool(check(plan["actions"], proj)) and out["lock"] is not False
+    done = check(plan["actions"], proj, plan["reply"]) if getattr(check, "reads_reply", False) else check(plan["actions"], proj)
+    out["did"] = bool(done) and out["lock"] is not False
     return out
 
 
