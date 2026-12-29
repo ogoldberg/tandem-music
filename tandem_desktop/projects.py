@@ -91,6 +91,8 @@ def _recordings(names):
 MAX_BYTES = 512 * 1024 * 1024
 MAX_NAME = 60
 DEFAULT_NAME = "Tandem project"
+# #225 review round 3: how many times Open reads a folder whose files change while it reads them.
+OPEN_TRIES = 5
 # Files a folder may hold that do not make it "someone else's folder" when saving into it.
 IGNORABLE = frozenset({".DS_Store", "Icon\r", ".localized"})
 
@@ -1036,7 +1038,11 @@ def _folder_meta(folder):
 def _saved_conversation(folder):
     """#214 review round 5: whether the folder's tandem.json says Tandem saved a conversation.json beside the project.
     Round 14: or that a save was writing one (`CONVERSATION_PENDING_KEY`)."""
-    meta = _folder_meta(folder)
+    return _names_conversation(_folder_meta(folder))
+
+
+def _names_conversation(meta):
+    """`_saved_conversation` for a tandem.json already read (`_folder_meta`)."""
     if meta is None:
         return False
     pending = meta.get(CONVERSATION_PENDING_KEY)
@@ -1090,40 +1096,57 @@ def _tandem_project(data):
     return isinstance(project, dict)
 
 
+def _sidecar(folder):
+    """conversation.json's bytes when it is a plain file of Tandem's own, for a folder whose tandem.json says Tandem saved
+    one; None when there is none to read. One still in iCloud, or one that cannot be read, is an error."""
+    path = folder / CONVERSATION
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size > MAX_CONVERSATION)):
+        # #214 review round 2: past what Tandem writes, so the person's own file; it stays where it is. Round 3: so is
+        # a link, a folder or anything else that is not a plain file at this name: the folder opens without it, as
+        # it did before JAM.1.
+        return None
+    if not path.exists():
+        if (folder / f".{CONVERSATION}.icloud").exists():
+            raise ProjectError(f"{CONVERSATION} is still in iCloud and not on this Mac yet; download the folder in Finder, then open it again.")
+        return None
+    data = _read_plain(path, folder.name, MAX_BYTES)
+    # #214 review round 2: the save path's rule; a file without Tandem's mark is never the song's.
+    return data if _tandem_conversation(data) else None
+
+
 def read_folder(folder):
-    """A project folder's files, checked as a project, with tandem.json naming it after the folder."""
+    """A project folder's files, checked as a project, with tandem.json naming it after the folder. #225 review round 3:
+    a sync can replace the song's files between two reads, and one song's project.json or tandem.json beside another's
+    conversation.json opened without the conversation, which the next save then removed. So the folder is read again
+    when either is no longer what was read, and refused when it keeps changing."""
     folder = Path(folder)
     if not folder.is_dir():
         raise ProjectError(f"{folder.name} is not a folder.")
+    for _ in range(OPEN_TRIES):
+        files = _read_folder_once(folder)
+        if files is not None:
+            return files
+    raise ProjectError(f"{folder.name} kept changing while it was being opened (it may still be syncing); open it again in a moment.")
+
+
+def _read_folder_once(folder):
+    """`read_folder`'s files from one pass over the folder; None when project.json or tandem.json changed during it."""
     files = {}
     total = 0
-    found = None
     layers = sorted(p.name for p in folder.iterdir() if _extra(p.name))
     for name in sorted(NAMES) + layers:
         path = folder / name
-        if name == CONVERSATION and (path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size > MAX_CONVERSATION))):
-            # #214 review round 2: past what Tandem writes, so the person's own file; it stays where it is. Round 3: so is
-            # a link, a folder or anything else that is not a plain file at this name: the folder opens without it, as
-            # it did before JAM.1.
-            continue
+        if name == CONVERSATION:
+            continue  # read last, below
         # Only plain files in the folder are read: a link could point anywhere on the Mac (#61).
         if path.is_symlink():
             raise ProjectError(f"{name} in {folder.name} is a link, not a file; put the file itself in the folder.")
         if not path.exists():
-            # An iCloud Drive file not downloaded to this Mac is a placeholder named .<name>.icloud. #214 review round 5:
-            # for conversation.json only when tandem.json says Tandem saved one here; else it may be the person's own
-            # file, and the folder opens without it, as it did before JAM.1.
-            if (folder / f".{name}.icloud").exists() and (name != CONVERSATION or _saved_conversation(folder)):
+            # An iCloud Drive file not downloaded to this Mac is a placeholder named .<name>.icloud.
+            if (folder / f".{name}.icloud").exists():
                 raise ProjectError(f"{name} is still in iCloud and not on this Mac yet; download the folder in Finder, then open it again.")
             continue
         data = _read_plain(path, folder.name, MAX_BYTES - total)
-        if name == CONVERSATION:
-            # #214 review round 2: the save path's rule; a file without Tandem's mark is never the song's. Round 6: nor one
-            # beside a project whose save wrote no conversation (tandem.json says), such as the last song's coming back
-            # from iCloud after that save. Round 14: which conversation is the song's is decided below, from tandem.json.
-            if _tandem_conversation(data):
-                found = data
-            continue
         files[name] = data
         total += len(data)
     if FILES["project"] not in files:
@@ -1132,13 +1155,33 @@ def read_folder(folder):
     # stopped before its project was written (or a project.json changed by hand) opens without it. Round 14: tandem.json
     # names the conversation by its SHA-256 too, for the project as committed and for a save's pending pair, and a save
     # stopped midway opens with its own conversation, found where that save moved it aside (`_bound_conversation`).
-    talk = _opened_conversation(folder, _folder_meta(folder), _sha256(files[FILES["project"]]), found)
-    if talk is not None and total + len(talk) <= MAX_BYTES:
+    # #225 review round 1: tandem.json is read once, after the project, and that one reading decides both whether
+    # conversation.json is opened and which project it belongs to: with two, one put in place by iCloud between them
+    # opened the song without its conversation, and the next save removed the file.
+    # JAM.1b: when it does not say Tandem saved a conversation, a file at this name is the person's own. It is not opened,
+    # so one Tandem may not read does not stop the project, nor does one still in iCloud (#214 round 5).
+    meta = _folder_meta(folder)
+    found = _sidecar(folder) if _names_conversation(meta) else None
+    talk = _opened_conversation(folder, meta, _sha256(files[FILES["project"]]), found)
+    if _folder_meta(folder) != meta or not _still_holds(folder, FILES["project"], files[FILES["project"]]):
+        return None
+    if talk is not None:
+        # #225 review round 2: never opened without it, or the next save here would remove it.
+        if total + len(talk) > MAX_BYTES:
+            raise ProjectError("The project is too large to open.")
         files[CONVERSATION] = talk
     _check(files)
     # #214 review round 11: the Tandem file says it holds the conversation read here, so the studio keeps it.
     files[FILES["meta"]] = _meta(files, folder.name, talk=CONVERSATION in files)
     return files
+
+
+def _still_holds(folder, name, data):
+    """Whether the folder's file of this name still has these bytes."""
+    try:
+        return _read_plain(folder / name, folder.name, MAX_BYTES) == data
+    except ProjectError:
+        return False
 
 
 def bundle_from_files(files):
