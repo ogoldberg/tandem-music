@@ -2510,6 +2510,77 @@ def test_a_failed_first_save_is_taken_back_where_rename_cannot_refuse_to_replace
     assert pj.read_folder(folder)["original.wav"] == wav_bytes(0.2)
 
 
+def test_first_save_rollback_keeps_bytes_changed_after_the_rename_without_links(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    path = folder / "original.wav"
+    data, changed = wav_bytes(0.2), b"another app's replacement"
+    path.write_bytes(data)
+    held = os.open(path, os.O_RDONLY)
+    exfat_volume(monkeypatch)
+    move = pj._move_new
+
+    def edit_after_move(source, name):
+        aside = move(source, name)
+        if Path(source) == path:
+            aside.write_bytes(changed)
+        return aside
+
+    monkeypatch.setattr(pj, "_move_new", edit_after_move)
+    try:
+        pj._undo_first_save(folder, {"original.wav": (held, data)})
+    finally:
+        os.close(held)
+    assert changed in [entry.read_bytes() for entry in folder.iterdir()]
+
+
+def test_putting_back_copied_chat_keeps_bytes_changed_before_retiring_aside(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    aside = folder / ".conversation.json.aside"
+    aside.write_bytes(TALK)
+    changed = b"another app's changed conversation"
+    exfat_volume(monkeypatch)
+    retire = pj._retire_aside
+
+    def edit_before_retire(where, path, ours, name=pj.MADE):
+        if Path(path) == aside:
+            aside.write_bytes(changed)
+        return retire(where, path, ours, name)
+
+    monkeypatch.setattr(pj, "_retire_aside", edit_before_retire)
+    pj._put_back(aside, folder / pj.CONVERSATION)
+    assert changed in [entry.read_bytes() for entry in folder.iterdir()]
+
+
+def test_swap_made_drops_staged_chat_before_putting_back_old_chat(tmp_path, monkeypatch):
+    folder = tmp_path / "Song"
+    folder.mkdir()
+    old = folder / pj.CONVERSATION
+    old.write_bytes(TALK)
+    exfat_volume(monkeypatch)
+    put_back, link_or_move = pj._put_back, pj._link_or_move
+    stages = []
+
+    def fail_publish(source, target, keep_inode=False):
+        if Path(target) == old:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return link_or_move(source, target, keep_inode)
+
+    def check_stage_is_dropped(aside, target):
+        stages.extend(folder.glob(".conversation.json.*.tmp"))
+        assert not stages
+        return put_back(aside, target)
+
+    monkeypatch.setattr(pj, "_link_or_move", fail_publish)
+    monkeypatch.setattr(pj, "_put_back", check_stage_is_dropped)
+    with pytest.raises(OSError) as error:
+        pj._swap_made(folder, hashlib.sha256(TALK).hexdigest(), NEWER_TALK, pj.CONVERSATION)
+    assert error.value.errno == errno.ENOSPC
+    assert stages == []
+    assert old.read_bytes() == TALK
+
+
 def test_a_first_save_that_cannot_write_its_project_with_no_links_or_atomic_move_can_retry(tmp_path, monkeypatch):
     folder = pj.prepare_save_folder(tmp_path / "Song")
     song = {**_blank_song("first"), "original.wav": wav_bytes(0.2)}
